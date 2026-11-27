@@ -47,6 +47,8 @@ Returns the user, interface settings, and saved commands:
 }
 ```
 
+`name` is the machine's display name: `name` in the configuration, or the
+hostname. The interface shows it in the header.
 `admin` tells whether the user is an admin: they may open a shell, run admin
 commands, save personal commands, and keep a terminal private. Only the
 commands the user may run appear in `global_buttons`; `buttons` is empty for

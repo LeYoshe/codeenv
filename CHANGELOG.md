@@ -4,7 +4,7 @@ What changed in each version, and what to do when upgrading. The documents in
 `docs/` describe the current version only; anything that depends on a
 particular version belongs here.
 
-## Unreleased
+## 0.3.0 - 2026-11-27
 
 ### Upgrading
 

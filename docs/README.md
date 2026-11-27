@@ -1,6 +1,8 @@
 # Documentation
 
 Start with the [project README](../README.md) for features and shortcuts.
+These documents describe the current version. What changed in each version,
+and what to do when upgrading, is in the [changelog](../CHANGELOG.md).
 
 - [Deploy on a VPS](deployment.md): build, configuration, systemd service,
   and Cloudflare access.
@@ -8,6 +10,8 @@ Start with the [project README](../README.md) for features and shortcuts.
   check for each symptom.
 - [HTTP API](api.md): requests, responses, and limits for scripts or frontend
   changes.
+- [Conversation view](chat.md): the experimental chat view, its gateway, what
+  it stores, and how to add an agent.
 - [Releases and site maintenance](releasing.md): GitHub setup, CI binaries, Pages,
   and release publishing.
 - [Terminal daemon protocol](protocol.md): communication between codeenv and

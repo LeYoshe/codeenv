@@ -4,10 +4,12 @@
 //! screen state for reconnecting clients. See docs/protocol.md for the format.
 
 use std::collections::HashMap;
+use std::fs::File;
 use std::io::{Read, Write};
+use std::os::fd::{AsRawFd, FromRawFd, OwnedFd};
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::{Arc, Mutex};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::{Arc, Mutex, OnceLock};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use anyhow::{Context, Result, anyhow, bail};
@@ -18,7 +20,11 @@ use tokio::net::{UnixListener, UnixStream};
 use tokio::sync::mpsc;
 
 /// Bumped on any incompatible change of the messages below.
-pub const PROTOCOL: u32 = 1;
+pub const PROTOCOL: u32 = 5;
+
+/// The first protocol whose daemon can replace itself with a newer binary
+/// (`upgrade`). Older daemons have to be stopped, which ends their terminals.
+pub const MIN_UPGRADABLE_PROTOCOL: u32 = 2;
 
 pub const KIND_JSON: u8 = 1;
 pub const KIND_DATA: u8 = 2;
@@ -37,10 +43,30 @@ pub enum Request {
         id: String,
         title: String,
     },
+    /// Lets every signed-in user see and attach to the terminal, or not.
+    Share {
+        id: String,
+        shared: bool,
+    },
     Attach {
         id: String,
         cols: u16,
         rows: u16,
+    },
+    /// Replace the daemon with the binary at `exe`, keeping every terminal.
+    Upgrade {
+        exe: PathBuf,
+        scrollback: usize,
+    },
+    /// Types `data` into the terminal, as if from an attached client but
+    /// without attaching (so without resizing it).
+    Input {
+        id: String,
+        data: String,
+    },
+    /// The text on the visible screen, one entry per row.
+    Screen {
+        id: String,
     },
     /// Only valid on an attached stream.
     Resize {
@@ -55,9 +81,16 @@ pub struct CreateRequest {
     pub title: String,
     pub cwd: PathBuf,
     pub shell: String,
+    /// Values may contain `{id}`, which becomes the terminal's id.
     pub env: Vec<(String, String)>,
-    /// Typed into the shell once it is started.
+    /// Run by the shell (`-c`) instead of an interactive session. The
+    /// terminal ends with the command.
     pub command: Option<String>,
+    #[serde(default)]
+    pub shared: bool,
+    /// The command is a coding agent: the terminal gets the conversation view.
+    #[serde(default)]
+    pub agent: bool,
     pub cols: u16,
     pub rows: u16,
 }
@@ -80,6 +113,12 @@ pub struct TerminalInfo {
     /// Pid of the shell. Defaulted so a ptyd that predates it still parses.
     #[serde(default)]
     pub pid: u32,
+    /// Visible to, and attachable by, every user.
+    #[serde(default)]
+    pub shared: bool,
+    /// Runs a coding agent, so it has the conversation view.
+    #[serde(default)]
+    pub agent: bool,
 }
 
 #[derive(Debug, Default, Serialize, Deserialize)]
@@ -91,10 +130,16 @@ pub struct Response {
     pub protocol: Option<u32>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub version: Option<String>,
+    /// Random per process start; changes when the daemon replaces itself.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub instance: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub terminals: Option<Vec<TerminalInfo>>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub id: Option<String>,
+    /// Rows of text on the screen, answering `Screen`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub screen: Option<Vec<String>>,
     /// Sent on an attached stream when the terminal's program has exited.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub event: Option<String>,
@@ -166,20 +211,55 @@ enum TerminalEvent {
 struct Screen {
     parser: vt100::Parser,
     clients: Vec<mpsc::Sender<TerminalEvent>>,
+    /// Set while the daemon prepares to replace itself: the reader thread
+    /// stops, so what is left unread stays in the kernel's PTY buffer.
+    frozen: bool,
+    /// Identifies the current reader thread; a stale one exits quietly.
+    epoch: u64,
 }
 
 struct Session {
     id: String,
     owner: String,
     title: Mutex<String>,
+    shared: AtomicBool,
+    agent: bool,
     created: u64,
-    master: Mutex<Box<dyn MasterPty + Send>>,
-    writer: Mutex<std::fs::File>,
+    /// The PTY master. Kept as a plain descriptor so that it can be passed
+    /// to the next daemon across `exec`.
+    master: OwnedFd,
+    writer: Mutex<File>,
     screen: Mutex<Screen>,
     activity: AtomicU64,
     pid: Option<u32>,
     /// Cleared after the child is reaped; checked before delayed SIGKILL.
-    alive: std::sync::atomic::AtomicBool,
+    alive: AtomicBool,
+}
+
+impl Session {
+    /// Process group in the foreground of the terminal.
+    fn foreground_group(&self) -> Option<libc::pid_t> {
+        // SAFETY: tcgetpgrp only reads from an open descriptor.
+        let group = unsafe { libc::tcgetpgrp(self.master.as_raw_fd()) };
+        (group > 0).then_some(group)
+    }
+
+    fn set_size(&self, size: PtySize) -> std::io::Result<()> {
+        let window = libc::winsize {
+            ws_row: size.rows,
+            ws_col: size.cols,
+            ws_xpixel: 0,
+            ws_ypixel: 0,
+        };
+        // SAFETY: TIOCSWINSZ reads a winsize from the pointer.
+        let status =
+            unsafe { libc::ioctl(self.master.as_raw_fd(), libc::TIOCSWINSZ as _, &window) };
+        if status < 0 {
+            Err(std::io::Error::last_os_error())
+        } else {
+            Ok(())
+        }
+    }
 }
 
 type Sessions = Arc<Mutex<HashMap<String, Arc<Session>>>>;
@@ -188,7 +268,7 @@ type Sessions = Arc<Mutex<HashMap<String, Arc<Session>>>>;
 /// browser reconnects and gets a fresh snapshot instead of a stalled stream.
 const CLIENT_QUEUE: usize = 1024;
 
-pub async fn run(socket: &Path, scrollback: usize) -> Result<()> {
+pub async fn run(socket: &Path, scrollback: usize, restore_from: Option<&Path>) -> Result<()> {
     // One daemon per socket: the lock is held for the life of the process.
     let lock_path = socket.with_extension("lock");
     let lock = std::fs::OpenOptions::new()
@@ -202,6 +282,15 @@ pub async fn run(socket: &Path, scrollback: usize) -> Result<()> {
     if unsafe { libc::flock(lock.as_raw_fd(), libc::LOCK_EX | libc::LOCK_NB) } != 0 {
         tracing::info!("another ptyd already serves {}", socket.display());
         return Ok(());
+    }
+    let sessions: Sessions = Arc::new(Mutex::new(HashMap::new()));
+    // Terminals handed over by the daemon this one replaces. They are adopted
+    // before the socket exists, so no request can see a half-restored daemon.
+    if let Some(path) = restore_from {
+        match restore(path, &sessions, scrollback) {
+            Ok(count) => tracing::info!("restored {count} terminal(s) from the previous ptyd"),
+            Err(e) => tracing::error!("restoring terminals from {}: {e:#}", path.display()),
+        }
     }
     // We hold the lock, so an existing socket file is a leftover.
     let _ = std::fs::remove_file(socket);
@@ -218,12 +307,13 @@ pub async fn run(socket: &Path, scrollback: usize) -> Result<()> {
         socket.display()
     );
 
-    let sessions: Sessions = Arc::new(Mutex::new(HashMap::new()));
+    let socket: Arc<PathBuf> = Arc::new(socket.to_path_buf());
     loop {
         let (stream, _) = listener.accept().await?;
         let sessions = sessions.clone();
+        let socket = socket.clone();
         tokio::spawn(async move {
-            if let Err(e) = handle(stream, sessions, scrollback).await {
+            if let Err(e) = handle(stream, sessions, scrollback, socket).await {
                 tracing::debug!("ptyd connection: {e:#}");
             }
         });
@@ -263,7 +353,12 @@ fn peer_uid(stream: &UnixStream) -> Option<u32> {
     }
 }
 
-async fn handle(mut stream: UnixStream, sessions: Sessions, scrollback: usize) -> Result<()> {
+async fn handle(
+    mut stream: UnixStream,
+    sessions: Sessions,
+    scrollback: usize,
+    socket: Arc<PathBuf>,
+) -> Result<()> {
     // Only our own uid may drive the daemon. The socket is already 0600, but
     // this also rejects a root process and makes the trust boundary explicit:
     // whoever connects controls every terminal.
@@ -286,6 +381,7 @@ async fn handle(mut stream: UnixStream, sessions: Sessions, scrollback: usize) -
         Request::Hello => Response {
             protocol: Some(PROTOCOL),
             version: Some(env!("CARGO_PKG_VERSION").into()),
+            instance: Some(instance().into()),
             ..Response::ok()
         },
         Request::List => {
@@ -316,6 +412,13 @@ async fn handle(mut stream: UnixStream, sessions: Sessions, scrollback: usize) -
             }
             None => Response::err("no such terminal"),
         },
+        Request::Share { id, shared } => match sessions.lock().unwrap().get(&id) {
+            Some(session) => {
+                session.shared.store(shared, Ordering::Relaxed);
+                Response::ok()
+            }
+            None => Response::err("no such terminal"),
+        },
         Request::Attach { id, cols, rows } => {
             let session = sessions.lock().unwrap().get(&id).cloned();
             return match session {
@@ -323,9 +426,38 @@ async fn handle(mut stream: UnixStream, sessions: Sessions, scrollback: usize) -
                 None => write_json(&mut stream, &Response::err("no such terminal")).await,
             };
         }
+        Request::Upgrade {
+            exe,
+            scrollback: new_scrollback,
+        } => return upgrade(stream, sessions, &socket, exe, new_scrollback).await,
+        Request::Input { id, data } => match sessions.lock().unwrap().get(&id).cloned() {
+            Some(session) => match session.writer.lock().unwrap().write_all(data.as_bytes()) {
+                Ok(()) => Response::ok(),
+                Err(e) => Response::err(format!("writing to the terminal: {e}")),
+            },
+            None => Response::err("no such terminal"),
+        },
+        Request::Screen { id } => match sessions.lock().unwrap().get(&id).cloned() {
+            Some(session) => {
+                let screen = session.screen.lock().unwrap();
+                let cols = screen.parser.screen().size().1;
+                Response {
+                    screen: Some(screen.parser.screen().rows(0, cols).collect()),
+                    ..Response::ok()
+                }
+            }
+            None => Response::err("no such terminal"),
+        },
         Request::Resize { .. } => Response::err("resize outside of attach"),
     };
     write_json(&mut stream, &resp).await
+}
+
+/// Identifies this process. A daemon that replaces itself keeps its pid, so
+/// clients tell the new one apart by this value.
+fn instance() -> &'static str {
+    static INSTANCE: OnceLock<String> = OnceLock::new();
+    INSTANCE.get_or_init(new_id)
 }
 
 fn now() -> u64 {
@@ -366,11 +498,33 @@ const ENV_ALLOW: &[&str] = &[
     "SSH_AUTH_SOCK",
 ];
 
+/// Name of the environment variable that holds the terminal id.
+pub const TERMINAL_ENV: &str = "CODEENV_TERMINAL";
+
+/// Set once the daemon starts preparing to replace itself. New terminals are
+/// refused from then on, so none is lost in the switch.
+static UPGRADING: AtomicBool = AtomicBool::new(false);
+
 fn create(sessions: &Sessions, request: CreateRequest, scrollback: usize) -> Result<String> {
+    if UPGRADING.load(Ordering::SeqCst) {
+        bail!("ptyd is restarting; try again");
+    }
+    let id = new_id();
     let dimensions = pty_size(request.cols, request.rows);
     let pair = native_pty_system().openpty(dimensions).context("openpty")?;
     let mut cmd = CommandBuilder::new(&request.shell);
     cmd.arg("-l");
+    if let Some(command) = request
+        .command
+        .as_deref()
+        .filter(|command| !command.trim().is_empty())
+    {
+        // Interactive, so that the shell reads the same startup files as in a
+        // plain terminal and the command finds the same PATH.
+        cmd.arg("-i");
+        cmd.arg("-c");
+        cmd.arg(command);
+    }
     cmd.cwd(&request.cwd);
     // Start from a clean environment, keep only what a shell needs, then add
     // the per-terminal vars the client asked for.
@@ -384,83 +538,142 @@ fn create(sessions: &Sessions, request: CreateRequest, scrollback: usize) -> Res
         }
     }
     for (key, value) in &request.env {
-        cmd.env(key, value);
+        cmd.env(key, value.replace("{id}", &id));
     }
-    let mut child = pair
+    // Inherited by everything started here, even a server that detaches from
+    // the shell. The ports panel reads it to find the terminal of a listener.
+    cmd.env(TERMINAL_ENV, &id);
+    let child = pair
         .slave
         .spawn_command(cmd)
         .with_context(|| format!("starting {}", request.shell))?;
+    let pid = child.process_id();
+    // The child is reaped by `wait_for_exit`, which only needs the pid. Unlike
+    // the handle, the pid can be saved and used again by the next daemon.
+    drop(child);
     drop(pair.slave);
-    let master = pair.master;
-    let mut reader = master.try_clone_reader()?;
-    let mut writer = dup_writer(master.as_ref())?;
-    if let Some(command) = request
-        .command
-        .as_deref()
-        .filter(|command| !command.trim().is_empty())
-    {
-        // Typed ahead: the shell reads it once its prompt is ready, so it
-        // lands in the history and Ctrl-C returns to a prompt.
-        writer.write_all(format!("{command}\r").as_bytes())?;
-    }
+    let master = own_master(pair.master.as_ref())?;
+    drop(pair.master);
+    let writer = File::from(master.try_clone().context("dup PTY master")?);
 
-    let id = new_id();
     let session = Arc::new(Session {
         id: id.clone(),
         owner: request.owner,
         title: Mutex::new(request.title),
+        shared: AtomicBool::new(request.shared),
+        agent: request.agent,
         created: now(),
-        pid: child.process_id(),
-        master: Mutex::new(master),
+        pid,
+        master,
         writer: Mutex::new(writer),
         screen: Mutex::new(Screen {
             parser: vt100::Parser::new(dimensions.rows, dimensions.cols, scrollback),
             clients: Vec::new(),
+            frozen: false,
+            epoch: 0,
         }),
         activity: AtomicU64::new(now()),
-        alive: std::sync::atomic::AtomicBool::new(true),
+        alive: AtomicBool::new(true),
     });
     sessions.lock().unwrap().insert(id.clone(), session.clone());
+    if UPGRADING.load(Ordering::SeqCst) {
+        // The upgrade listed the sessions before this one was added.
+        hang_up(&session);
+        bail!("ptyd is restarting; try again");
+    }
+    spawn_reader(session, sessions.clone(), 0)?;
+    Ok(id)
+}
 
-    let sessions = sessions.clone();
-    std::thread::Builder::new()
-        .name(format!("pty-{id}"))
-        .spawn(move || {
-            let mut buf = vec![0u8; 64 * 1024];
-            loop {
+/// Reads the terminal's output into its screen and to its clients, then
+/// cleans up after the program exits.
+///
+/// Reading happens under the screen lock, after `poll` reports data. A
+/// snapshot taken under the same lock therefore never misses bytes that were
+/// read but not yet processed, which the upgrade relies on.
+fn spawn_reader(session: Arc<Session>, sessions: Sessions, epoch: u64) -> Result<()> {
+    let mut reader = File::from(session.master.try_clone().context("dup PTY master")?);
+    let name = format!("pty-{}", session.id);
+    std::thread::Builder::new().name(name).spawn(move || {
+        let mut buf = vec![0u8; 64 * 1024];
+        loop {
+            wait_readable(&reader);
+            let bytes_read = {
+                let mut screen = session.screen.lock().unwrap();
+                if screen.frozen || screen.epoch != epoch {
+                    // Handed over to the next daemon, or replaced by a newer
+                    // reader after an upgrade was abandoned.
+                    return;
+                }
                 match reader.read(&mut buf) {
-                    Ok(0) | Err(_) => break,
+                    Ok(0) | Err(_) => 0,
                     Ok(bytes_read) => {
                         let data: Arc<[u8]> = Arc::from(&buf[..bytes_read]);
                         session.activity.store(now(), Ordering::Relaxed);
                         // Parse and fan out under one lock, so an attaching client
                         // gets a snapshot and then exactly the bytes after it.
-                        let mut screen = session.screen.lock().unwrap();
                         screen.parser.process(&data);
                         screen.clients.retain(|client| {
                             client.try_send(TerminalEvent::Data(data.clone())).is_ok()
                         });
+                        bytes_read
                     }
                 }
+            };
+            if bytes_read == 0 {
+                break;
             }
-            // All slave fds are closed: the program and everything it started
-            // on this terminal are gone.
-            let _ = child.wait();
-            // Reaped: the pid may now be reused, so forbid any later SIGKILL.
-            session.alive.store(false, Ordering::SeqCst);
-            sessions.lock().unwrap().remove(&session.id);
-            for client in session.screen.lock().unwrap().clients.drain(..) {
-                let _ = client.try_send(TerminalEvent::Exit);
-            }
-            tracing::info!("terminal {} exited", session.id);
-        })?;
-    Ok(id)
+        }
+        // All slave fds are closed: the program and everything it started
+        // on this terminal are gone.
+        if let Some(pid) = session.pid {
+            wait_for_exit(pid);
+        }
+        // Reaped: the pid may now be reused, so forbid any later SIGKILL.
+        session.alive.store(false, Ordering::SeqCst);
+        sessions.lock().unwrap().remove(&session.id);
+        for client in session.screen.lock().unwrap().clients.drain(..) {
+            let _ = client.try_send(TerminalEvent::Exit);
+        }
+        tracing::info!("terminal {} exited", session.id);
+    })?;
+    Ok(())
+}
+
+/// Blocks until the descriptor has data to read or has hung up.
+fn wait_readable(file: &File) {
+    let mut poll = libc::pollfd {
+        fd: file.as_raw_fd(),
+        events: libc::POLLIN,
+        revents: 0,
+    };
+    loop {
+        // SAFETY: `poll` is a valid pollfd and the count is 1.
+        let status = unsafe { libc::poll(&mut poll, 1, -1) };
+        if status >= 0 || std::io::Error::last_os_error().kind() != std::io::ErrorKind::Interrupted
+        {
+            return;
+        }
+    }
+}
+
+/// Collects the exit status of the shell, which is our child.
+fn wait_for_exit(pid: u32) {
+    let mut status = 0;
+    loop {
+        // SAFETY: waitpid writes the status through a valid pointer.
+        let result = unsafe { libc::waitpid(pid as libc::pid_t, &mut status, 0) };
+        if result >= 0 || std::io::Error::last_os_error().kind() != std::io::ErrorKind::Interrupted
+        {
+            return;
+        }
+    }
 }
 
 /// Like closing a terminal window: SIGHUP to the shell and to the foreground
 /// job; the shell forwards it to its other jobs.
 fn hang_up(session: &Arc<Session>) {
-    let foreground_group = session.master.lock().unwrap().process_group_leader();
+    let foreground_group = session.foreground_group();
     // SAFETY: plain signal sends to pids/process groups of this terminal.
     unsafe {
         if let Some(pid) = session.pid {
@@ -480,7 +693,7 @@ fn hang_up(session: &Arc<Session>) {
             if !session.alive.load(Ordering::SeqCst) {
                 return;
             }
-            let foreground_group = session.master.lock().unwrap().process_group_leader();
+            let foreground_group = session.foreground_group();
             unsafe {
                 if let Some(group_id) = foreground_group {
                     libc::kill(-group_id, libc::SIGKILL);
@@ -497,8 +710,7 @@ fn hang_up(session: &Arc<Session>) {
 }
 
 fn terminal_info(session: &Session) -> TerminalInfo {
-    let foreground_group = session.master.lock().unwrap().process_group_leader();
-    let foreground_pid = foreground_group.map(|p| p as u32).or(session.pid);
+    let foreground_pid = session.foreground_group().map(|p| p as u32).or(session.pid);
     let clients = session.screen.lock().unwrap().clients.len() as u32;
     TerminalInfo {
         id: session.id.clone(),
@@ -515,6 +727,8 @@ fn terminal_info(session: &Session) -> TerminalInfo {
         clients,
         activity: session.activity.load(Ordering::Relaxed),
         pid: session.pid.unwrap_or(0),
+        shared: session.shared.load(Ordering::Relaxed),
+        agent: session.agent,
     }
 }
 
@@ -591,7 +805,7 @@ async fn attach(stream: UnixStream, session: Arc<Session>, cols: u16, rows: u16)
 /// The terminal takes the size of the most recent client to attach or resize.
 fn resize(session: &Session, cols: u16, rows: u16) {
     let dimensions = pty_size(cols, rows);
-    if let Err(e) = session.master.lock().unwrap().resize(dimensions) {
+    if let Err(e) = session.set_size(dimensions) {
         tracing::warn!("terminal {}: resize: {e}", session.id);
     }
     session
@@ -610,7 +824,13 @@ pub fn snapshot(parser: &mut vt100::Parser) -> Vec<u8> {
     let (rows, cols) = screen.size();
     let mut bytes = Vec::new();
     if screen.alternate_screen() {
-        // Full-screen program: its screen has no scrollback.
+        // Save the hidden normal screen too: leaving a full-screen program
+        // after an upgrade must restore the shell and its history. Work on a
+        // copy so the live parser (including an incomplete escape) is untouched.
+        let mut normal = vt100::Parser::new(rows, cols, 0);
+        *normal.screen_mut() = screen.clone();
+        normal.process(b"\x1b[?1049l");
+        bytes.extend_from_slice(&snapshot(&mut normal));
         bytes.extend_from_slice(b"\x1b[?1049h");
     } else {
         screen.set_scrollback(usize::MAX);
@@ -636,20 +856,328 @@ pub fn snapshot(parser: &mut vt100::Parser) -> Vec<u8> {
     bytes
 }
 
-/// A writer on the PTY master. Not `take_writer()`: its Drop writes "\n" +
-/// VEOF into the terminal, i.e. sends EOF to the program.
-fn dup_writer(master: &dyn MasterPty) -> Result<std::fs::File> {
-    use std::os::fd::FromRawFd;
+/// A private duplicate of the PTY master that the daemon owns.
+///
+/// It is not `take_writer()` or the original descriptor: the writer's Drop
+/// writes "\n" + VEOF into the terminal, i.e. sends EOF to the program.
+fn own_master(master: &dyn MasterPty) -> Result<OwnedFd> {
     let fd = master
         .as_raw_fd()
         .ok_or_else(|| anyhow!("PTY master has no file descriptor"))?;
     // SAFETY: `fd` is open and owned by `master`; the duplicate is owned by
-    // the returned File.
+    // the returned OwnedFd.
     let dup = unsafe { libc::fcntl(fd, libc::F_DUPFD_CLOEXEC, 0) };
     if dup < 0 {
         return Err(std::io::Error::last_os_error()).context("dup PTY master");
     }
-    Ok(unsafe { std::fs::File::from_raw_fd(dup) })
+    Ok(unsafe { OwnedFd::from_raw_fd(dup) })
+}
+
+// ---------------------------------------------------------------- upgrade
+//
+// The daemon replaces itself without ending any terminal. The old process
+// stops reading, writes what it knows about each terminal to a state file,
+// and `exec`s the new binary. `exec` keeps the pid, so the shells stay its
+// children, and it keeps the PTY master descriptors that were left open. The
+// kernel buffers whatever the programs print in between.
+
+const STATE_MAGIC: &[u8; 8] = b"CEPTYD\0\x01";
+const STATE_VERSION: u32 = 1;
+
+#[derive(Serialize, Deserialize)]
+struct SavedState {
+    version: u32,
+    sessions: Vec<SavedSession>,
+}
+
+#[derive(Serialize, Deserialize)]
+struct SavedSession {
+    id: String,
+    owner: String,
+    title: String,
+    shared: bool,
+    #[serde(default)]
+    agent: bool,
+    created: u64,
+    activity: u64,
+    pid: Option<u32>,
+    /// The PTY master, inherited through `exec`.
+    fd: i32,
+    rows: u16,
+    cols: u16,
+    /// Length of this terminal's screen bytes in the state file.
+    screen_len: u64,
+}
+
+/// Layout: magic, JSON length (u32, big-endian), JSON, then the screen bytes
+/// of each terminal, one after the other, in the order of the JSON.
+fn write_state(path: &Path, sessions: Vec<(SavedSession, Vec<u8>)>) -> Result<()> {
+    use std::os::unix::fs::OpenOptionsExt;
+    let (saved, screens): (Vec<_>, Vec<_>) = sessions.into_iter().unzip();
+    let json = serde_json::to_vec(&SavedState {
+        version: STATE_VERSION,
+        sessions: saved,
+    })?;
+    let temp = path.with_extension("state.tmp");
+    let mut file = std::fs::OpenOptions::new()
+        .write(true)
+        .create(true)
+        .truncate(true)
+        .mode(0o600)
+        .open(&temp)
+        .with_context(|| format!("creating {}", temp.display()))?;
+    file.write_all(STATE_MAGIC)?;
+    file.write_all(&u32::try_from(json.len())?.to_be_bytes())?;
+    file.write_all(&json)?;
+    for screen in screens {
+        file.write_all(&screen)?;
+    }
+    file.sync_all()?;
+    std::fs::rename(&temp, path).with_context(|| format!("writing {}", path.display()))?;
+    Ok(())
+}
+
+fn read_state(path: &Path) -> Result<Vec<(SavedSession, Vec<u8>)>> {
+    let data = std::fs::read(path).with_context(|| format!("reading {}", path.display()))?;
+    let rest = data
+        .strip_prefix(STATE_MAGIC)
+        .ok_or_else(|| anyhow!("not a ptyd state file"))?;
+    let (len, rest) = rest
+        .split_first_chunk::<4>()
+        .ok_or_else(|| anyhow!("truncated state file"))?;
+    let len = u32::from_be_bytes(*len) as usize;
+    if rest.len() < len {
+        bail!("truncated state file");
+    }
+    let (json, mut screens) = rest.split_at(len);
+    let state: SavedState = serde_json::from_slice(json)?;
+    if state.version != STATE_VERSION {
+        bail!("state version {} is not supported", state.version);
+    }
+    let mut sessions = Vec::new();
+    for saved in state.sessions {
+        let len = usize::try_from(saved.screen_len)?;
+        if screens.len() < len {
+            bail!("truncated state file");
+        }
+        let (screen, tail) = screens.split_at(len);
+        sessions.push((saved, screen.to_vec()));
+        screens = tail;
+    }
+    Ok(sessions)
+}
+
+fn set_inheritable(fd: i32, inheritable: bool) -> std::io::Result<()> {
+    // SAFETY: fcntl on a descriptor number; failure is reported by the result.
+    unsafe {
+        let flags = libc::fcntl(fd, libc::F_GETFD);
+        if flags < 0 {
+            return Err(std::io::Error::last_os_error());
+        }
+        let flags = if inheritable {
+            flags & !libc::FD_CLOEXEC
+        } else {
+            flags | libc::FD_CLOEXEC
+        };
+        if libc::fcntl(fd, libc::F_SETFD, flags) < 0 {
+            return Err(std::io::Error::last_os_error());
+        }
+    }
+    Ok(())
+}
+
+/// Adopts the terminals of the previous daemon.
+fn restore(path: &Path, sessions: &Sessions, scrollback: usize) -> Result<usize> {
+    let saved = read_state(path)?;
+    // Back to close-on-exec first: shells started from now on must not
+    // inherit the masters of other terminals.
+    for (saved, _) in &saved {
+        if let Err(e) = set_inheritable(saved.fd, false) {
+            tracing::warn!("terminal {}: descriptor {}: {e}", saved.id, saved.fd);
+        }
+    }
+    let mut count = 0;
+    for (saved, screen_bytes) in saved {
+        // SAFETY: the previous daemon left this descriptor open for us and
+        // nothing else in this process uses it.
+        let master = unsafe { OwnedFd::from_raw_fd(saved.fd) };
+        let writer = match master.try_clone() {
+            Ok(duplicate) => File::from(duplicate),
+            Err(e) => {
+                tracing::warn!("terminal {}: lost its PTY: {e}", saved.id);
+                continue;
+            }
+        };
+        let mut parser = vt100::Parser::new(saved.rows, saved.cols, scrollback);
+        parser.process(&screen_bytes);
+        let session = Arc::new(Session {
+            id: saved.id,
+            owner: saved.owner,
+            title: Mutex::new(saved.title),
+            shared: AtomicBool::new(saved.shared),
+            agent: saved.agent,
+            created: saved.created,
+            master,
+            writer: Mutex::new(writer),
+            screen: Mutex::new(Screen {
+                parser,
+                clients: Vec::new(),
+                frozen: false,
+                epoch: 0,
+            }),
+            activity: AtomicU64::new(saved.activity),
+            pid: saved.pid,
+            alive: AtomicBool::new(true),
+        });
+        sessions
+            .lock()
+            .unwrap()
+            .insert(session.id.clone(), session.clone());
+        spawn_reader(session, sessions.clone(), 0)?;
+        count += 1;
+    }
+    std::fs::remove_file(path).with_context(|| format!("removing {}", path.display()))?;
+    Ok(count)
+}
+
+/// Stops reading every terminal, writes the state file and lets the
+/// descriptors cross `exec`. Undoes everything if any step fails.
+fn prepare_upgrade(sessions: &Sessions, state_path: &Path) -> Result<Vec<Arc<Session>>> {
+    // A terminal created after this point sees the flag and refuses itself.
+    let list: Vec<Arc<Session>> = sessions.lock().unwrap().values().cloned().collect();
+    let prepared = (|| {
+        let mut saved = Vec::new();
+        for session in &list {
+            let mut screen = session.screen.lock().unwrap();
+            screen.frozen = true;
+            let (rows, cols) = screen.parser.screen().size();
+            let screen_bytes = snapshot(&mut screen.parser);
+            drop(screen);
+            saved.push((
+                SavedSession {
+                    id: session.id.clone(),
+                    owner: session.owner.clone(),
+                    title: session.title.lock().unwrap().clone(),
+                    shared: session.shared.load(Ordering::Relaxed),
+                    agent: session.agent,
+                    created: session.created,
+                    activity: session.activity.load(Ordering::Relaxed),
+                    pid: session.pid,
+                    fd: session.master.as_raw_fd(),
+                    rows,
+                    cols,
+                    screen_len: screen_bytes.len() as u64,
+                },
+                screen_bytes,
+            ));
+        }
+        write_state(state_path, saved)?;
+        for session in &list {
+            set_inheritable(session.master.as_raw_fd(), true)?;
+        }
+        anyhow::Ok(())
+    })();
+    match prepared {
+        Ok(()) => Ok(list),
+        Err(e) => {
+            cancel_upgrade(sessions, &list, state_path);
+            Err(e)
+        }
+    }
+}
+
+/// The new daemon did not start: go on serving as before.
+fn cancel_upgrade(sessions: &Sessions, list: &[Arc<Session>], state_path: &Path) {
+    let _ = std::fs::remove_file(state_path);
+    for session in list {
+        let _ = set_inheritable(session.master.as_raw_fd(), false);
+        let epoch = {
+            let mut screen = session.screen.lock().unwrap();
+            screen.frozen = false;
+            screen.epoch += 1;
+            screen.epoch
+        };
+        // A reader that was waiting when the terminal froze sees the new
+        // epoch and exits; this one takes over.
+        if let Err(e) = spawn_reader(session.clone(), sessions.clone(), epoch) {
+            tracing::error!("terminal {}: cannot resume reading: {e:#}", session.id);
+        }
+    }
+    UPGRADING.store(false, Ordering::SeqCst);
+}
+
+async fn upgrade(
+    mut stream: UnixStream,
+    sessions: Sessions,
+    socket: &Path,
+    exe: PathBuf,
+    scrollback: usize,
+) -> Result<()> {
+    use std::os::unix::fs::PermissionsExt;
+    let runnable = std::fs::metadata(&exe)
+        .is_ok_and(|metadata| metadata.is_file() && metadata.permissions().mode() & 0o111 != 0);
+    if !runnable {
+        let message = format!("{} is not an executable file", exe.display());
+        return write_json(&mut stream, &Response::err(message)).await;
+    }
+    if UPGRADING
+        .compare_exchange(false, true, Ordering::SeqCst, Ordering::SeqCst)
+        .is_err()
+    {
+        return write_json(&mut stream, &Response::err("an upgrade is already running")).await;
+    }
+    let state_path = socket.with_extension("state");
+    let prepared = {
+        let (sessions, state_path) = (sessions.clone(), state_path.clone());
+        tokio::task::spawn_blocking(move || prepare_upgrade(&sessions, &state_path)).await?
+    };
+    let list = match prepared {
+        Ok(list) => list,
+        Err(e) => return write_json(&mut stream, &Response::err(format!("{e:#}"))).await,
+    };
+    // The answer goes out before the process is replaced: the connection
+    // closes during `exec`.
+    if let Err(e) = write_json(&mut stream, &Response::ok()).await {
+        cancel_upgrade(&sessions, &list, &state_path);
+        return Err(e);
+    }
+    let error = exec_daemon(&exe, socket, scrollback, &state_path);
+    tracing::error!("starting {}: {error}; keeping this daemon", exe.display());
+    cancel_upgrade(&sessions, &list, &state_path);
+    Ok(())
+}
+
+/// Replaces this process. Only returns, with the error, when that fails.
+///
+/// Calls `execv` itself. `Command::exec` goes through `execvp`, which runs a
+/// file that is not a program with `/bin/sh`: the daemon would then turn into
+/// a shell that exits at once, taking every terminal with it.
+fn exec_daemon(exe: &Path, socket: &Path, scrollback: usize, state_path: &Path) -> std::io::Error {
+    use std::ffi::CString;
+    use std::os::unix::ffi::OsStrExt;
+    let arguments = [
+        exe.as_os_str().to_owned(),
+        "ptyd".into(),
+        "--socket".into(),
+        socket.as_os_str().to_owned(),
+        "--scrollback".into(),
+        scrollback.to_string().into(),
+        "--restore".into(),
+        state_path.as_os_str().to_owned(),
+    ];
+    let Ok(arguments) = arguments
+        .iter()
+        .map(|argument| CString::new(argument.as_bytes()))
+        .collect::<Result<Vec<_>, _>>()
+    else {
+        return std::io::Error::new(std::io::ErrorKind::InvalidInput, "NUL in an argument");
+    };
+    let mut argv: Vec<*const libc::c_char> = arguments.iter().map(|a| a.as_ptr()).collect();
+    argv.push(std::ptr::null());
+    // SAFETY: argv is a NULL-terminated array of valid C strings that outlive
+    // the call. On success this does not return.
+    unsafe { libc::execv(arguments[0].as_ptr(), argv.as_ptr()) };
+    std::io::Error::last_os_error()
 }
 
 #[cfg(test)]
@@ -716,12 +1244,16 @@ mod tests {
         let history = restored.screen().contents();
         assert!(history.starts_with("line 0"), "{history:?}");
 
-        // Alternate screen: switched to, drawn, no history replay.
+        // Both screen buffers survive, including returning to the shell.
         let mut original = vt100::Parser::new(5, 20, 100);
         original.process(b"history\r\n\x1b[?1049h\x1b[2;3Hvim");
         let mut restored = vt100::Parser::new(5, 20, 100);
         restored.process(&snapshot(&mut original));
         assert!(restored.screen().alternate_screen());
         assert_eq!(restored.screen().contents(), original.screen().contents());
+        original.process(b"\x1b[?1049l");
+        restored.process(b"\x1b[?1049l");
+        assert_eq!(restored.screen().contents(), original.screen().contents());
+        assert!(restored.screen().contents().contains("history"));
     }
 }

@@ -76,6 +76,25 @@ pub fn ppid(pid: u32) -> Option<u32> {
         .ok()
 }
 
+/// Value of an environment variable of a process we may inspect (same user).
+/// Not available on macOS, where callers fall back to the process tree.
+#[cfg(target_os = "linux")]
+pub fn env_var(pid: u32, key: &str) -> Option<String> {
+    let raw = std::fs::read(format!("/proc/{pid}/environ")).ok()?;
+    raw.split(|b| *b == 0).find_map(|entry| {
+        let entry = std::str::from_utf8(entry).ok()?;
+        entry
+            .strip_prefix(key)?
+            .strip_prefix('=')
+            .map(str::to_string)
+    })
+}
+
+#[cfg(not(target_os = "linux"))]
+pub fn env_var(_: u32, _: &str) -> Option<String> {
+    None
+}
+
 #[cfg(target_os = "linux")]
 pub fn cmdline(pid: u32) -> Option<String> {
     let raw = std::fs::read(format!("/proc/{pid}/cmdline")).ok()?;
@@ -143,6 +162,31 @@ pub fn descends_from(pid: u32, ancestor: u32) -> bool {
 
 #[cfg(test)]
 mod tests {
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn environment_of_another_process() {
+        let mut child = std::process::Command::new("sleep")
+            .arg("5")
+            .env("CODEENV_PROBE", "abc")
+            .spawn()
+            .unwrap();
+        // Until the child has executed `sleep`, /proc shows the parent's
+        // environment, so wait for the new one.
+        let mut value = None;
+        for _ in 0..100 {
+            value = super::env_var(child.id(), "CODEENV_PROBE");
+            if value.is_some() {
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(20));
+        }
+        assert_eq!(value.as_deref(), Some("abc"));
+        // A longer name that merely starts with the key is not a match.
+        assert_eq!(super::env_var(child.id(), "CODEENV_PRO"), None);
+        child.kill().unwrap();
+        child.wait().unwrap();
+    }
+
     #[test]
     fn own_process() {
         let pid = std::process::id();

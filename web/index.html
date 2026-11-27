@@ -155,10 +155,15 @@
   <form method="dialog" id="button-form">
     <h2 id="button-dialog-title">New command</h2>
     <label>Name<input name="name" required maxlength="40" placeholder="e.g. Dev server"></label>
-    <label>Command<textarea name="command" required rows="3" spellcheck="false" placeholder="e.g. npm run dev"></textarea></label>
+    <label>Command<textarea name="command" required rows="3" spellcheck="false" placeholder="e.g. npm run dev"></textarea>
+      <small class="muted"><code>{name}</code> becomes the name you give when it starts, e.g. <code>claude --name {name}</code>.</small>
+    </label>
     <label>Folder
       <input name="cwd" spellcheck="false" placeholder="empty = selected explorer folder">
       <small class="muted">Absolute, <code>~/…</code>, or relative to the root.</small>
+    </label>
+    <label class="check"><input type="checkbox" name="agent"> Coding agent (Claude Code)
+      <small class="muted">Shows the conversation view next to the terminal.</small>
     </label>
     <fieldset class="colors"><legend>Color</legend></fieldset>
     <div class="dialog-actions">
@@ -166,6 +171,24 @@
       <span class="spacer"></span>
       <button type="button" class="ghost-btn" value="cancel" id="button-cancel">Cancel</button>
       <button type="submit" class="primary-btn" value="save">Save</button>
+    </div>
+  </form>
+</dialog>
+
+<dialog id="session-dialog">
+  <form method="dialog" id="session-form">
+    <h2>New terminal</h2>
+    <section id="session-resume" hidden>
+      <div class="dialog-label">Resume a terminal that is already running</div>
+      <ul id="session-resume-list" class="list"></ul>
+      <div class="dialog-label">Or start a new one</div>
+    </section>
+    <label>Name<input name="label" required maxlength="80" spellcheck="false" autocomplete="off"></label>
+    <label class="check"><input type="checkbox" name="shared"><span>Share with everyone who can open this workspace</span></label>
+    <div class="dialog-actions">
+      <span class="spacer"></span>
+      <button type="button" class="ghost-btn" id="session-cancel">Cancel</button>
+      <button type="submit" class="primary-btn">Create</button>
     </div>
   </form>
 </dialog>
@@ -183,6 +206,7 @@
 <script src="/assets/vendor/addon-web-links.js"></script>
 <script src="/assets/vendor/addon-unicode11.js"></script>
 <script src="/assets/vendor/addon-webgl.js"></script>
+<script src="/assets/chat.js"></script>
 <script src="/assets/app.js"></script>
 </body>
 </html>

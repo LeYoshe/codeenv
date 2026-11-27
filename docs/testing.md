@@ -8,7 +8,7 @@ Tests use temporary files and local servers, not a Cloudflare account.
 
 - Access JWT validation and authentication on HTTP and WebSocket routes.
 - Host restrictions, cross-origin writes, cross-site reads, and WebSocket origins.
-- Refusal to list, rename, delete, or attach another user's terminal. This test
+- Refusal to list, rename, delete, or attach another user's private terminal. This test
   uses a daemon fixture that only accepts list requests; the browser suite
   exercises a real daemon separately.
 - HTTP forwarding to a local server, request bodies and query strings,
@@ -22,6 +22,14 @@ Tests use temporary files and local servers, not a Cloudflare account.
 The browser suite runs against the release binary on Linux AMD64. It checks
 terminal reconnection, editor interactions, transfers, search, and selected
 error states. See [browser checks](../tools/browser/README.md).
+
+The browser suite also checks that the chat keeps unsent text while disconnected,
+retains expanded tools during streaming, handles file drops without forwarding
+them to the terminal, and keeps other attachments when a removed upload fails.
+The gateway integration tests check image membership and sharing revocation.
+WebSocket tests cover revocation during the opening handshake, closure of an
+already connected terminal, and the absence of periodic access checks while idle.
+Conversation persistence tests exercise rapid saves and reloading the latest state.
 
 ## Coverage report
 

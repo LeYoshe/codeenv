@@ -5,12 +5,30 @@ use std::time::Duration;
 
 use anyhow::{Context, Result, anyhow, bail};
 use tokio::net::UnixStream;
+use tokio::sync::broadcast;
 
 use crate::ptyd::{self, CreateRequest, PROTOCOL, Request, Response, TerminalInfo};
+
+/// What a new terminal runs, and for whom.
+pub struct NewTerminal<'a> {
+    pub owner: &'a str,
+    pub title: &'a str,
+    pub cwd: &'a Path,
+    /// Run by the shell; the terminal ends with it. None: a plain shell.
+    pub command: Option<&'a str>,
+    pub shared: bool,
+    /// A coding agent, which gets the conversation view.
+    pub agent: bool,
+    /// Variables added to the terminal's environment.
+    pub env: Vec<(String, String)>,
+}
 
 pub struct PtyClient {
     socket: PathBuf,
     shell: String,
+    /// Sent when a terminal is shared, made private or ended, so open views
+    /// check their access again.
+    access_changes: broadcast::Sender<()>,
 }
 
 /// sun_path is 104 bytes on macOS, 108 on Linux.
@@ -22,6 +40,7 @@ impl PtyClient {
         Self {
             socket,
             shell: "/bin/bash".into(),
+            access_changes: broadcast::channel(16).0,
         }
     }
 
@@ -34,21 +53,35 @@ impl PtyClient {
                 socket.display()
             );
         }
-        let client = Self { socket, shell };
-        let hello = match client.request(&Request::Hello).await {
+        let client = Self {
+            socket,
+            shell,
+            access_changes: broadcast::channel(16).0,
+        };
+        let mut hello = match client.request(&Request::Hello).await {
             Ok(response) => response,
             Err(_) => {
                 spawn_daemon(&client.socket, data_dir, scrollback)?;
                 client.wait_ready().await?
             }
         };
-        let protocol = hello.protocol.unwrap_or(0);
-        if protocol != PROTOCOL {
-            bail!(
-                "the running ptyd (version {}) speaks protocol {protocol}, this codeenv needs {PROTOCOL}. \
-                 Stop it to upgrade — this ends all terminals: pkill -f 'codeenv ptyd'",
-                hello.version.unwrap_or_default()
+        if !is_current(&hello) {
+            let protocol = hello.protocol.unwrap_or(0);
+            let version = hello.version.clone().unwrap_or_default();
+            // An older daemon that can replace itself keeps its terminals. A
+            // newer one is a downgrade, which the state format does not cover.
+            if !(ptyd::MIN_UPGRADABLE_PROTOCOL..=PROTOCOL).contains(&protocol) {
+                bail!(
+                    "the running ptyd (version {version}) speaks protocol {protocol}, this codeenv needs {PROTOCOL} \
+                     and the daemon cannot replace itself. \
+                     Stop it to upgrade — this ends all terminals: pkill -f 'codeenv ptyd'"
+                );
+            }
+            tracing::info!(
+                "replacing ptyd {version} with {}, keeping its terminals",
+                env!("CARGO_PKG_VERSION")
             );
+            hello = client.upgrade(&hello, scrollback).await?;
         }
         tracing::info!(
             "ptyd {} on {}",
@@ -56,6 +89,32 @@ impl PtyClient {
             client.socket.display()
         );
         Ok(client)
+    }
+
+    /// Asks the running daemon to replace itself with this binary and waits
+    /// for the new one to answer.
+    pub async fn upgrade(&self, before: &Response, scrollback: usize) -> Result<Response> {
+        let exe = std::env::current_exe().context("locating the codeenv binary")?;
+        self.request(&Request::Upgrade { exe, scrollback })
+            .await
+            .context("ptyd refused to upgrade")?;
+        for _ in 0..100 {
+            tokio::time::sleep(Duration::from_millis(100)).await;
+            // Until the old process is gone, it still answers.
+            if let Ok(hello) = self.request(&Request::Hello).await
+                && hello.instance != before.instance
+            {
+                if is_current(&hello) {
+                    return Ok(hello);
+                }
+                bail!(
+                    "ptyd restarted as version {}, protocol {}",
+                    hello.version.unwrap_or_default(),
+                    hello.protocol.unwrap_or(0)
+                );
+            }
+        }
+        bail!("ptyd did not come back after the upgrade (see ptyd.log in data_dir)")
     }
 
     async fn wait_ready(&self) -> Result<Response> {
@@ -97,54 +156,92 @@ impl PtyClient {
         Ok(response)
     }
 
-    pub async fn list_for(&self, owner: &str) -> Result<Vec<TerminalInfo>> {
+    pub async fn live_ids(&self) -> Result<Vec<String>> {
+        Ok(self
+            .request(&Request::List)
+            .await?
+            .terminals
+            .unwrap_or_default()
+            .into_iter()
+            .map(|terminal| terminal.id)
+            .collect())
+    }
+
+    /// Terminals `user` may see and attach to: their own and shared ones.
+    pub async fn list_visible(&self, user: &str) -> Result<Vec<TerminalInfo>> {
         let mut terminals: Vec<TerminalInfo> = self
             .request(&Request::List)
             .await?
             .terminals
             .unwrap_or_default()
             .into_iter()
-            .filter(|terminal| terminal.owner == owner)
+            .filter(|terminal| terminal.shared || terminal.owner == user)
             .collect();
         terminals.sort_by(|a, b| a.created.cmp(&b.created).then_with(|| a.id.cmp(&b.id)));
         Ok(terminals)
     }
 
-    /// The terminal if it exists and belongs to `owner`.
-    pub async fn get(&self, owner: &str, id: &str) -> Result<Option<TerminalInfo>> {
+    /// Number of terminals `owner` created, shared or not.
+    pub async fn count_owned(&self, owner: &str) -> Result<usize> {
         Ok(self
-            .list_for(owner)
+            .list_visible(owner)
+            .await?
+            .iter()
+            .filter(|terminal| terminal.owner == owner)
+            .count())
+    }
+
+    /// The terminal if `user` may attach to it.
+    pub async fn get_visible(&self, user: &str, id: &str) -> Result<Option<TerminalInfo>> {
+        Ok(self
+            .list_visible(user)
             .await?
             .into_iter()
             .find(|terminal| terminal.id == id))
     }
 
-    pub async fn create(
-        &self,
-        owner: &str,
-        title: &str,
-        cwd: &Path,
-        command: Option<&str>,
-    ) -> Result<String> {
-        let env = vec![
+    pub async fn create(&self, terminal: NewTerminal<'_>) -> Result<String> {
+        let mut env = vec![
             ("TERM".into(), "xterm-256color".into()),
             ("COLORTERM".into(), "truecolor".into()),
             ("CODEENV".into(), "1".into()),
-            ("CODEENV_USER".into(), owner.into()),
+            ("CODEENV_USER".into(), terminal.owner.into()),
         ];
+        env.extend(terminal.env);
         let response = self
             .request(&Request::Create(CreateRequest {
-                owner: owner.into(),
-                title: clean_title(title),
-                cwd: cwd.into(),
+                owner: terminal.owner.into(),
+                title: clean_title(terminal.title),
+                cwd: terminal.cwd.into(),
                 shell: self.shell.clone(),
                 env,
-                command: command.map(String::from),
+                command: terminal.command.map(String::from),
+                shared: terminal.shared,
+                agent: terminal.agent,
                 cols: 120,
                 rows: 32,
             }))
             .await?;
         response.id.ok_or_else(|| anyhow!("ptyd returned no id"))
+    }
+
+    /// Types `data` into a terminal without attaching to it.
+    pub async fn input(&self, id: &str, data: &str) -> Result<()> {
+        self.request(&Request::Input {
+            id: id.into(),
+            data: data.into(),
+        })
+        .await
+        .map(|_| ())
+    }
+
+    /// The text on a terminal's screen, one entry per row.
+    pub async fn screen(&self, id: &str) -> Result<Vec<String>> {
+        Ok(self
+            .request(&Request::Screen { id: id.into() })
+            .await?
+            .screen
+            .unwrap_or_default())
     }
 
     pub async fn rename(&self, id: &str, title: &str) -> Result<()> {
@@ -156,10 +253,25 @@ impl PtyClient {
         .map(|_| ())
     }
 
+    pub async fn share(&self, id: &str, shared: bool) -> Result<()> {
+        self.request(&Request::Share {
+            id: id.into(),
+            shared,
+        })
+        .await?;
+        let _ = self.access_changes.send(());
+        Ok(())
+    }
+
     pub async fn kill(&self, id: &str) -> Result<()> {
-        self.request(&Request::Kill { id: id.into() })
-            .await
-            .map(|_| ())
+        self.request(&Request::Kill { id: id.into() }).await?;
+        let _ = self.access_changes.send(());
+        Ok(())
+    }
+
+    /// Receives a message whenever who may see a terminal can have changed.
+    pub fn access_changes(&self) -> broadcast::Receiver<()> {
+        self.access_changes.subscribe()
     }
 
     /// An attached stream: first frame is the snapshot, then live output.
@@ -187,6 +299,36 @@ impl PtyClient {
         }
         Ok(stream)
     }
+}
+
+/// Whether a daemon speaks this codeenv's protocol and runs its version.
+fn is_current(hello: &Response) -> bool {
+    hello.protocol == Some(PROTOCOL) && hello.version.as_deref() == Some(env!("CARGO_PKG_VERSION"))
+}
+
+/// `codeenv ptyd-upgrade`: replaces the running daemon with this binary, even
+/// when the versions match, without ending any terminal.
+pub async fn upgrade_daemon(socket: &Path, scrollback: usize) -> Result<()> {
+    let client = PtyClient {
+        socket: socket.to_path_buf(),
+        shell: String::new(),
+        access_changes: broadcast::channel(1).0,
+    };
+    let before = client
+        .request(&Request::Hello)
+        .await
+        .context("no ptyd is running")?;
+    let protocol = before.protocol.unwrap_or(0);
+    if !(ptyd::MIN_UPGRADABLE_PROTOCOL..=PROTOCOL).contains(&protocol) {
+        bail!("the running ptyd speaks protocol {protocol} and cannot replace itself");
+    }
+    let after = client.upgrade(&before, scrollback).await?;
+    println!(
+        "ptyd {} replaced by {}",
+        before.version.unwrap_or_default(),
+        after.version.unwrap_or_default()
+    );
+    Ok(())
 }
 
 /// Starts `codeenv ptyd` in its own session so that it survives codeenv

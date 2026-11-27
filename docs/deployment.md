@@ -204,10 +204,13 @@ sudo mv /usr/local/bin/codeenv.new /usr/local/bin/codeenv
 sudo systemctl restart codeenv
 ```
 
-Reload the browser page. Terminals keep running in the old daemon. If the new
-version changes the protocol incompatibly, codeenv refuses to start and
-reports the mismatch. Stop the daemon, which closes its terminals, then
-restart the service. See [protocol versions](protocol.md#versions-and-updates).
+Reload the browser page. Terminals keep running. If the daemon runs another
+version than the new binary, codeenv asks it to replace itself and keeps every
+terminal, which the log reports as `replacing ptyd`. Connected browsers
+reconnect on their own. A daemon that cannot replace itself has to be stopped,
+which closes its terminals. See
+[protocol versions](protocol.md#versions-and-updates). The
+[changelog](../CHANGELOG.md) lists what to do for a given version.
 
 Back up `data_dir/users` to preserve personal commands. Back up projects
 separately. Terminal state is held in memory and does not survive a VPS reboot.

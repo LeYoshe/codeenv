@@ -55,7 +55,7 @@ async function waitFor(check, child) {
   await waitFor(async () => (await fetch(url + '/api/me')).ok, server);
   const response = await fetch(url + '/api/terminals', {
     method: 'POST', headers: { Origin: url, 'Content-Type': 'application/json' },
-    body: JSON.stringify({ title: 'Project shell', command: 'python3 -m unittest -v' }),
+    body: JSON.stringify({ title: 'Project shell' }),
   });
   assert(response.ok);
   const terminal = await response.json();
@@ -66,6 +66,9 @@ async function waitFor(check, child) {
   await page.goto(url);
   await page.locator('#term-list li', { hasText: 'Project shell' }).click();
   await page.locator('.xterm-screen').waitFor();
+  await page.locator('.xterm-helper-textarea').focus();
+  await page.keyboard.type('python3 -m unittest -v');
+  await page.keyboard.press('Enter');
   await pause(1400);
   await page.screenshot({ path: path.join(media, 'terminal.png') });
   await page.locator('.node.file .name', { hasText: /^server.py$/ }).click();

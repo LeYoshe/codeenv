@@ -24,13 +24,21 @@ pub struct Config {
     /// (re)attaches.
     #[serde(default = "default_scrollback")]
     pub scrollback: usize,
+    /// Emails allowed to keep a terminal private. Everyone else's terminals
+    /// are shared. Empty means no restriction: anyone may keep one private.
+    #[serde(default)]
+    pub admins: Vec<String>,
     /// Maximum number of live terminals per user.
     #[serde(default = "default_max_terminals")]
     pub max_terminals: usize,
     pub auth: AuthConfig,
     #[serde(default)]
     pub ports: PortsConfig,
-    /// Buttons visible to every user (read-only in the UI).
+    /// Experimental conversation view.
+    #[serde(default)]
+    pub chat: ChatConfig,
+    /// The commands users can run. Only admins can also open a plain shell
+    /// or add their own.
     #[serde(default)]
     pub buttons: Vec<Button>,
 }
@@ -76,6 +84,47 @@ impl Default for PortsConfig {
     }
 }
 
+/// The conversation view shows what a coding agent says and does as a chat.
+/// It needs the agent's API traffic, so new terminals point the agent at a
+/// local gateway that relays the requests unchanged.
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ChatConfig {
+    /// Starts the gateway and offers the view. Off by default.
+    #[serde(default)]
+    pub enabled: bool,
+    /// Writes conversations to `data_dir/conversations`, so they survive a
+    /// restart of codeenv and are kept after their terminal ends. Off by
+    /// default: conversations then live in memory only.
+    #[serde(default)]
+    pub keep: bool,
+    /// Where the gateway listens. Loopback only; the port is chosen at start
+    /// when it is 0.
+    #[serde(default = "default_gateway_listen")]
+    pub listen: String,
+    /// Where requests are relayed, for a corporate proxy or a test.
+    #[serde(default = "default_anthropic_upstream")]
+    pub anthropic_upstream: String,
+}
+
+impl Default for ChatConfig {
+    fn default() -> Self {
+        Self {
+            enabled: false,
+            keep: false,
+            listen: default_gateway_listen(),
+            anthropic_upstream: default_anthropic_upstream(),
+        }
+    }
+}
+
+fn default_gateway_listen() -> String {
+    "127.0.0.1:0".into()
+}
+fn default_anthropic_upstream() -> String {
+    "https://api.anthropic.com".into()
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Button {
@@ -89,6 +138,14 @@ pub struct Button {
     pub cwd: String,
     #[serde(default)]
     pub color: String,
+    /// Only admins see and run it. Without this, every user can. Ignored on
+    /// personal buttons, which only admins have.
+    #[serde(default)]
+    pub admin: bool,
+    /// The command is a coding agent (Claude Code): its terminal gets the
+    /// conversation view, when enabled. Without this, there is no chat view.
+    #[serde(default)]
+    pub agent: bool,
 }
 
 fn default_listen() -> String {

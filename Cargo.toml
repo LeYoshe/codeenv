@@ -11,6 +11,7 @@ readme = "README.md"
 [dependencies]
 anyhow = "1.0.104"
 axum = { version = "0.8.9", features = ["ws"] }
+base64 = "0.22.1"
 clap = { version = "4.6.7", features = ["derive", "env"] }
 futures-util = { version = "0.3.34", features = ["sink"] }
 grep-matcher = "0.1.9"
@@ -22,9 +23,10 @@ ignore = "0.4.33"
 jsonwebtoken = { version = "11.1.0", features = ["aws_lc_rs"] }
 libc = "0.2.190"
 mime_guess = "2.0.5"
+notify = "9.0.0"
 portable-pty = "0.9.0"
 rand = "0.10.3"
-reqwest = { version = "0.13.5", default-features = false, features = ["rustls-no-provider", "json"] }
+reqwest = { version = "0.13.5", default-features = false, features = ["rustls-no-provider", "json", "stream"] }
 rust-embed = "8.13.0"
 rustls = { version = "0.23.46", default-features = false, features = ["ring", "std", "tls12"] }
 serde = { version = "1.0.229", features = ["derive"] }

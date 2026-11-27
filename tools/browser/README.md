@@ -23,9 +23,11 @@ No machine-specific browser paths are stored in the scripts.
 npm run capture
 ```
 
-This creates `site/media/workspace.png`, `terminal.png`, `search.png`, and
-`demo.webm`. It starts a local daemon and server, uses a shell without profile
+This creates `site/media/workspace.png`, `terminal.png`, `search.png`,
+`chat.png`, and `demo.webm`. It starts a local daemon and server, uses a shell without profile
 files, runs real Python tests, edits a file, and searches the sample project.
+The conversation view is recorded with a scripted stand-in for the agent
+(`demo-agent.py`) and a scripted model, so no account or network is needed.
 Processes and temporary data are cleaned up when it finishes.
 
 Create an MP4 alternative with FFmpeg, from the repository root:

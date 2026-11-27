@@ -68,7 +68,7 @@ def main():
     with tempfile.TemporaryDirectory(prefix="codeenv-package-") as temporary:
         folder = Path(temporary) / name
         folder.mkdir()
-        for filename in ["LICENSE", "README.md", "CONTRIBUTING.md", "SECURITY.md", "THIRD_PARTY_NOTICES.md", "config.example.toml"]:
+        for filename in ["LICENSE", "README.md", "CHANGELOG.md", "CONTRIBUTING.md", "SECURITY.md", "THIRD_PARTY_NOTICES.md", "config.example.toml"]:
             shutil.copy2(ROOT / filename, folder / filename)
         shutil.copy2(binary, folder / "codeenv")
         for directory in ["docs", "deploy"]:

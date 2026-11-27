@@ -60,6 +60,7 @@ jobs:
         run: |
           cargo fmt --check
           node --check web/app.js
+          node --check web/chat.js
           node --check tools/codemirror/entry.js
           python3 scripts/check-project.py
       - name: Check editor bundle and licenses

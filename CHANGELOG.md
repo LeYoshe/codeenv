@@ -1,0 +1,67 @@
+# Changes
+
+What changed in each version, and what to do when upgrading. The documents in
+`docs/` describe the current version only; anything that depends on a
+particular version belongs here.
+
+## Unreleased
+
+### Upgrading
+
+- The daemon of v0.2.0 (protocol 1) cannot replace itself, so this version
+  cannot keep its terminals. Stop it once, which closes its terminals, and
+  restart the service: see
+  [Restart the daemon](docs/troubleshooting.md#restart-the-daemon).
+  From this version on, installing a newer binary keeps the terminals.
+- The daemon protocol is now 5: it carries the `shared` field and the
+  `upgrade`, `input` and `screen` requests, and a `command` is now run by the
+  shell instead of typed into it.
+- Only admins can open a plain shell or add commands. Everyone else runs the
+  commands of the configuration. Add `admin = true` to a command to restrict it
+  to admins. With no `admins` configured, everyone is an admin, as before. The
+  personal commands of users who are not admins stay in their files but no
+  longer appear. `POST /api/terminals` takes `button` (a command id) in place
+  of `command`, and `/api/me` returns `admin` in place of `private_terminals`.
+
+### Added
+
+- A command marked `agent = true` is a coding agent. Only its terminal gets the
+  conversation view and the gateway address; other terminals have neither.
+  Terminals started before this version have no view.
+- A session ends with its command: quitting the program (for example `exit` in
+  an agent) closes the terminal and frees its name, instead of leaving a
+  shell.
+- Terminals can be shared. Shared terminals appear by name in every user's
+  list, and anyone can attach to, rename, or end them. `admins` in the
+  configuration lists the users who may keep a terminal private; with no
+  `admins`, everyone may.
+- A dialog on every new terminal asks for a name and whether to share it. It
+  first offers to resume a terminal that is already running.
+- `{name}` in a command becomes the name given at launch, for example
+  `claude --name {name}`.
+- The explorer updates by itself when files or folders change, through the new
+  `GET /api/fs/watch` WebSocket.
+- The daemon replaces itself with a newer binary without ending terminals.
+  codeenv does it when it finds a daemon of another version, and
+  `codeenv ptyd-upgrade` does it on demand.
+
+- An experimental conversation view, off by default, which opens first when
+  enabled (`[chat]` in the
+  configuration): a chat drawn from the traffic between Claude Code and its
+  model, with questions to choose from, pictures in both directions, and
+  permission prompts. Agent terminals created while it is enabled have
+  `ANTHROPIC_BASE_URL` set to a gateway on loopback; terminals that already
+  run are not connected. `chat.keep` writes conversations to
+  `data_dir/conversations`; by default they stay in memory. See
+  [docs/chat.md](docs/chat.md). It shows sub-agents under their call, slash
+  commands and compactions as events, every form of question Claude Code asks,
+  and accepts files of any type (up to 100 MiB).
+
+### Changed
+
+- Closing a terminal's tab only hides it. A terminal ends when someone ends it
+  from the Terminals list.
+- The Ports panel lists every listener, without a folded section. On Linux a
+  server is matched to its terminal even when it detaches from the shell, using
+  the new `CODEENV_TERMINAL` variable.
+- `max_terminals` counts the terminals a user owns.

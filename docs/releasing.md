@@ -57,7 +57,8 @@ rather than dropping its attribution.
 ## Publish a version
 
 1. Update `version` in `Cargo.toml`, run `cargo check` to update `Cargo.lock`,
-   and include any protocol or deployment changes in the docs.
+   and move the "Unreleased" entries of `CHANGELOG.md` under the new version,
+   with any upgrade steps. The docs describe the current version only.
 2. Merge after CI passes.
 3. Tag that commit with the matching version and push the tag:
 

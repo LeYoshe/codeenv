@@ -59,6 +59,10 @@ particular version belongs here.
 
 ### Changed
 
+- The machine's name (`name` in the configuration, by default the hostname)
+  is shown in the header as a coloured pill, with a colour taken from the
+  name, so several machines are easy to tell apart. It also stays visible on
+  narrow screens.
 - Closing a terminal's tab only hides it. A terminal ends when someone ends it
   from the Terminals list.
 - The Ports panel lists every listener, without a folded section. On Linux a

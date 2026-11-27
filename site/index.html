@@ -3,7 +3,7 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <meta name="description" content="Persistent terminals, a file editor, and local development servers in your browser. Self-host codeenv on your own machine behind Cloudflare Access.">
+  <meta name="description" content="Persistent shared terminals, a file editor, and local development servers in your browser. Self-host codeenv on your own machine behind Cloudflare Access.">
   <meta name="theme-color" content="#f4f3ed">
   <meta property="og:title" content="codeenv — your dev server, in the browser">
   <meta property="og:description" content="Pick up where you left off. Persistent terminals, files, and development apps on your own server.">
@@ -27,7 +27,7 @@
     <section class="hero wrap">
       <p class="eyebrow"><span class="status-dot"></span> Self-hosted · Open source · MIT</p>
       <h1>Your dev server.<br><span>One browser tab.</span></h1>
-      <p class="intro">Open a terminal, edit a file, check your app. Keep your work on your own server and pick it up from any browser.</p>
+      <p class="intro">Open a terminal, edit a file, check your app. Keep your work on your own server, share it with your team, and pick it up from any browser.</p>
       <div class="actions">
         <a class="button primary" href="https://github.com/leyoshe/codeenv/releases">Get codeenv <span aria-hidden="true">↓</span></a>
         <a class="button secondary" href="#tour">See it in action <span aria-hidden="true">↗</span></a>
@@ -54,6 +54,9 @@
         <article><span class="number">01 / TERMINALS</span><h3>Leave. Come back. Keep going.</h3><p>Shells survive browser disconnects and web server restarts. Reconnect to the screen and scrollback you left behind.</p></article>
         <article><span class="number">02 / FILES</span><h3>A quick edit, right here.</h3><p>Browse files, search the project, and save with conflict detection. Upload a folder or download it as a ZIP.</p></article>
         <article><span class="number">03 / LOCAL APPS</span><h3>Open the server you just started.</h3><p>Forward a local development port through its own subdomain. WebSockets work too, including live reload.</p></article>
+        <article><span class="number">04 / SHARED</span><h3>One workspace, several people.</h3><p>Terminals are shared by name: anyone can attach, rename, or end one. Admins can keep a terminal private. A new codeenv binary replaces the terminal daemon without ending your sessions.</p></article>
+        <article><span class="number">05 / COMMANDS</span><h3>Everyone runs what you allow.</h3><p>Define commands as buttons. Admins can open a shell; everyone else runs only the commands you list, and a session ends with its command. The server receives a command id, never command text.</p></article>
+        <article><span class="number">06 / CONVERSATION · EXPERIMENTAL</span><h3>A chat for your coding agent.</h3><p>Switch a Claude Code terminal to a chat view with Markdown, tool calls, sub-agents, files, and questions to answer with a click. It is off by default and reconstructed from the agent's traffic, so the terminal stays the reference.</p></article>
       </div>
     </section>
 

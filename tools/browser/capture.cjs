@@ -61,7 +61,10 @@ async function waitFor(check, child) {
   const terminal = await response.json();
   browser = await chromium.launch({ executablePath: process.env.CHROME_PATH, headless: true });
   // First prepare a clean initial state without recording startup screens.
+  // The ports of the machine running the capture are not demo content.
+  const hidePorts = `localStorage.setItem('codeenv:demo@example.com:collapsed', JSON.stringify({ ports: true }))`;
   const context = await browser.newContext({ viewport: { width: 1440, height: 900 }, deviceScaleFactor: 1 });
+  await context.addInitScript(hidePorts);
   const page = await context.newPage();
   await page.goto(url);
   await page.locator('#term-list li', { hasText: 'Project shell' }).click();
@@ -81,6 +84,7 @@ async function waitFor(check, child) {
     viewport: { width: 1440, height: 900 }, deviceScaleFactor: 1,
     recordVideo: { dir: path.join(temporary, 'video'), size: { width: 1440, height: 900 } },
   });
+  await recording.addInitScript(hidePorts);
   const demo = await recording.newPage();
   const errors = [];
   demo.on('pageerror', error => errors.push(error.message));

@@ -40,9 +40,11 @@ pub struct MenuOption {
 const CURSORS: [char; 4] = ['❯', '›', '▶', '>'];
 const FRAME: [char; 3] = ['│', '┃', '|'];
 const BORDERS: &str = "╭╮╰╯─━═┌┐└┘├┤│┃|";
+/// Key hints that menus draw. "esc to interrupt" is not one: the agent shows
+/// it under its prompt on every running turn.
 const HINTS: [&str; 8] = [
     "enter to",
-    "esc to",
+    "esc to cancel",
     "to navigate",
     "to select",
     "to confirm",
@@ -334,6 +336,24 @@ mod tests {
 
     fn rows(text: &str) -> Vec<String> {
         text.lines().map(String::from).collect()
+    }
+
+    #[test]
+    fn a_message_in_the_history_is_not_a_menu_while_the_agent_works() {
+        // The agent's own screen: a past message with a cursor, tool lines
+        // under it, and the "esc to interrupt" hint of a running turn.
+        let screen = "\
+❯ add the backup on shutdown
+  ⎿  Read 2 files
+  ⎿  Updated tracker/README.md +4 -1
+
+✻ Working… (12s · esc to interrupt)
+
+────────────────────────────────
+❯ 
+────────────────────────────────
+  ⏵⏵ bypass permissions on";
+        assert_eq!(find(&rows(screen)), None);
     }
 
     #[test]

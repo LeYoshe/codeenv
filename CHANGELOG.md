@@ -59,6 +59,11 @@ particular version belongs here.
 
 ### Changed
 
+- Dependencies are up to date. The terminal emulator (`vt100` 0.18) now
+  moves rows into the scrollback when a terminal gets shorter, and pulls them
+  back when it gets taller, as xterm does. Four advisories in `rustls-webpki`,
+  `webpki-root-certs`, `url` and `tokio` no longer apply. A dependency audit
+  runs in CI.
 - The machine's name (`name` in the configuration, by default the hostname)
   is shown in the header as a coloured pill, with a colour taken from the
   name, so several machines are easy to tell apart. It also stays visible on

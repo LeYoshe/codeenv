@@ -19,9 +19,11 @@ These settings cannot be enabled just by adding files to the repository:
 6. Check the `github-pages` environment. Its deployment branch rules should
    allow `main`.
 
-Dependabot version update PRs are paused with `open-pull-requests-limit: 0`
-in `.github/dependabot.yml`. Set a positive limit for each ecosystem when
-repository setup is complete.
+Dependabot keeps at most five version update PRs open per ecosystem, checking
+weekly (`.github/dependabot.yml`). The **Dependency audit** workflow checks `Cargo.lock`
+against the RustSec advisory database on changes to it and every Monday. A
+failure there means a published advisory applies to a locked version: update
+that crate with `cargo update -p <crate>`.
 
 The site workflow deploys only `site/`, not the running terminal app. It has
 no backend and needs no Cloudflare setup. Relative asset paths work under

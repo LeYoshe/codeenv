@@ -156,7 +156,8 @@ previews use a CSP `sandbox` policy.
 ## Contributing and license
 
 See [CONTRIBUTING.md](CONTRIBUTING.md) for local development, issue reports,
-and pull requests. Report vulnerabilities through the private channel in
+and pull requests, and the [code of conduct](CODE_OF_CONDUCT.md) for how we
+work together. Report vulnerabilities through the private channel in
 [SECURITY.md](SECURITY.md).
 
 codeenv is [MIT licensed](LICENSE). Bundled dependencies retain their own

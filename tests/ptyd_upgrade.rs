@@ -40,9 +40,11 @@ fn request(socket: &Path, request: Value) -> Option<Value> {
 }
 
 /// Reads terminal output from an attached stream until `needle` shows up.
+/// The deadline only stops a hung test. A script that starts a process per
+/// line, like the counting loop below, takes several seconds on a slow runner.
 fn read_until(stream: &mut UnixStream, needle: &str) -> String {
     let mut seen = String::new();
-    let deadline = Instant::now() + Duration::from_secs(10);
+    let deadline = Instant::now() + Duration::from_secs(60);
     while Instant::now() < deadline {
         match receive(stream) {
             Some((DATA, data)) => {

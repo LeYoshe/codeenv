@@ -15,7 +15,8 @@ use serde_json::json;
 use crate::App;
 use crate::auth::{User, same_origin};
 use crate::config::Button;
-use crate::{files, ports, ptyd, search, transfer};
+use crate::pty::NewTerminal;
+use crate::{chat, files, ports, ptyd, search, transfer};
 
 pub fn routes() -> Router<Arc<App>> {
     Router::new()
@@ -37,6 +38,7 @@ pub fn routes() -> Router<Arc<App>> {
             "/api/fs/upload",
             axum::routing::put(fs_upload).delete(fs_upload_abort),
         )
+        .route("/api/fs/watch", get(fs_watch))
         .route("/api/fs/download", get(fs_download))
         .route("/api/fs/raw", get(fs_raw))
         .route("/api/search/text", get(search_text))
@@ -44,9 +46,16 @@ pub fn routes() -> Router<Arc<App>> {
         .route("/api/terminals", get(terminals).post(create_terminal))
         .route(
             "/api/terminals/{id}",
-            patch(rename_terminal).delete(kill_terminal),
+            patch(update_terminal).delete(kill_terminal),
         )
         .route("/api/terminals/{id}/ws", get(terminal_ws))
+        .route("/api/terminals/{id}/chat", get(chat_ws))
+        .route("/api/terminals/{id}/media/{media}", get(chat_media))
+        .route(
+            "/api/terminals/{id}/upload",
+            axum::routing::post(chat_upload)
+                .layer(axum::extract::DefaultBodyLimit::max(chat::view::MAX_UPLOAD)),
+        )
         .route("/api/buttons", axum::routing::put(set_buttons))
         .route("/api/ports", get(list_ports))
         // Harden every API response, then reject cross-site callers. Order:
@@ -109,23 +118,43 @@ struct UserInfo {
     root: String,
     home: String,
     shell: String,
+    /// The commands this user may run, shared by everyone.
     global_buttons: Vec<Button>,
+    /// Personal commands. Only admins have them.
     buttons: Vec<Button>,
+    /// Admins may open a plain shell, add commands and keep a terminal
+    /// private.
+    admin: bool,
     /// Subdomain template for port forwarding, or null when it is disabled.
     port_host_template: Option<String>,
+    /// Whether the experimental conversation view is available.
+    chat: bool,
 }
 
 async fn me(State(app): State<Arc<App>>, Extension(user): Extension<User>) -> ApiResult<UserInfo> {
-    let data = app.store.load(&user.email).await?;
+    let admin = app.is_admin(&user.email);
+    let buttons = if admin {
+        app.store.load(&user.email).await?.buttons
+    } else {
+        Vec::new()
+    };
     Ok(Json(UserInfo {
         email: user.email,
         name: app.name.clone(),
         root: app.root.to_string_lossy().into_owned(),
         home: app.home.to_string_lossy().into_owned(),
         shell: app.pty.shell().to_string(),
-        global_buttons: app.config.buttons.clone(),
-        buttons: data.buttons,
+        global_buttons: app
+            .config
+            .buttons
+            .iter()
+            .filter(|button| admin || !button.admin)
+            .cloned()
+            .collect(),
+        buttons,
+        admin,
         port_host_template: app.host_template.as_ref().map(|t| t.template()),
+        chat: app.chat.is_some(),
     }))
 }
 
@@ -147,11 +176,15 @@ async fn fs_list(
     Ok(Json(listing))
 }
 
+async fn fs_watch(State(app): State<Arc<App>>, ws: WebSocketUpgrade) -> Response {
+    ws.on_upgrade(move |socket| crate::watch::serve(app, socket))
+}
+
 async fn terminals(
     State(app): State<Arc<App>>,
     Extension(user): Extension<User>,
 ) -> ApiResult<Vec<ptyd::TerminalInfo>> {
-    Ok(Json(app.pty.list_for(&user.email).await?))
+    Ok(Json(app.pty.list_visible(&user.email).await?))
 }
 
 #[derive(Deserialize)]
@@ -160,8 +193,41 @@ struct CreateTerminal {
     title: String,
     #[serde(default)]
     cwd: String,
+    /// Id of the command to run. Admins may leave it out to open a shell.
+    button: Option<String>,
     #[serde(default)]
-    command: String,
+    shared: bool,
+}
+
+/// The command a user asked to run. Users never send command text: only a
+/// command from the configuration (or, for an admin, one of their own) runs.
+async fn find_button(app: &App, user: &User, id: &str) -> Result<Button, ApiError> {
+    let admin = app.is_admin(&user.email);
+    let denied = || ApiError(StatusCode::FORBIDDEN, "this command is for admins".into());
+    if let Some(button) = app.config.buttons.iter().find(|button| button.id == id) {
+        return if admin || !button.admin {
+            Ok(button.clone())
+        } else {
+            Err(denied())
+        };
+    }
+    if admin
+        && let Some(button) = app
+            .store
+            .load(&user.email)
+            .await?
+            .buttons
+            .into_iter()
+            .find(|button| button.id == id)
+    {
+        return Ok(button);
+    }
+    Err(ApiError(StatusCode::NOT_FOUND, "no such command".into()))
+}
+
+/// Single-quoted for a POSIX shell.
+fn shell_quote(text: &str) -> String {
+    format!("'{}'", text.replace('\'', "'\\''"))
 }
 
 async fn create_terminal(
@@ -169,15 +235,6 @@ async fn create_terminal(
     Extension(user): Extension<User>,
     Json(request): Json<CreateTerminal>,
 ) -> ApiResult<ptyd::TerminalInfo> {
-    if app.pty.list_for(&user.email).await?.len() >= app.config.max_terminals {
-        return Err(ApiError(
-            StatusCode::TOO_MANY_REQUESTS,
-            format!(
-                "limit of {} terminals reached; close some before opening more",
-                app.config.max_terminals
-            ),
-        ));
-    }
     let cwd = files::terminal_cwd(&app.root, &app.home, &request.cwd)
         .map_err(|e| bad_request(format!("{e:#}")))?;
     let title = if request.title.trim().is_empty() {
@@ -187,25 +244,107 @@ async fn create_terminal(
     } else {
         request.title
     };
-    let command = Some(request.command.as_str()).filter(|c| !c.trim().is_empty());
-    let id = app.pty.create(&user.email, &title, &cwd, command).await?;
-    let info = app.pty.get(&user.email, &id).await?.ok_or_else(not_found)?;
+    let (command, agent) = match &request.button {
+        Some(id) => {
+            let button = find_button(&app, &user, id).await?;
+            // {name} stands for the session's name.
+            (
+                Some(button.command.replace("{name}", &shell_quote(&title))),
+                button.agent,
+            )
+        }
+        None if app.is_admin(&user.email) => (None, false),
+        None => {
+            return Err(ApiError(
+                StatusCode::FORBIDDEN,
+                "pick one of the commands".into(),
+            ));
+        }
+    };
+    // Keep the count and creation together across concurrent requests.
+    static CREATE_LOCK: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+    let _creation = CREATE_LOCK.lock().await;
+    if app.pty.count_owned(&user.email).await? >= app.config.max_terminals {
+        return Err(ApiError(
+            StatusCode::TOO_MANY_REQUESTS,
+            format!(
+                "limit of {} terminals reached; close some before opening more",
+                app.config.max_terminals
+            ),
+        ));
+    }
+    // Terminals are shared unless the user is allowed to keep them private.
+    let shared = request.shared || !app.is_admin(&user.email);
+    // Agents are pointed at the gateway, for the chat view. Other commands are
+    // not: they have no chat view.
+    let chat_env = match &app.chat {
+        Some(chat) if agent => chat.terminal_env(),
+        _ => Vec::new(),
+    };
+    let id = app
+        .pty
+        .create(NewTerminal {
+            owner: &user.email,
+            title: &title,
+            cwd: &cwd,
+            command: command.as_deref(),
+            shared,
+            agent: agent && app.chat.is_some(),
+            env: chat_env,
+        })
+        .await?;
+    let info = app
+        .pty
+        .get_visible(&user.email, &id)
+        .await?
+        .ok_or_else(not_found)?;
     Ok(Json(info))
 }
 
 #[derive(Deserialize)]
-struct RenameTerminal {
-    title: String,
+struct UpdateTerminal {
+    title: Option<String>,
+    shared: Option<bool>,
 }
 
-async fn rename_terminal(
+/// A terminal the user can see. Anyone who sees a terminal may rename or end
+/// it; only its owner decides whether it is shared.
+async fn visible_terminal(
+    app: &App,
+    user: &User,
+    id: &str,
+) -> Result<ptyd::TerminalInfo, ApiError> {
+    app.pty
+        .get_visible(&user.email, id)
+        .await?
+        .ok_or_else(not_found)
+}
+
+async fn update_terminal(
     State(app): State<Arc<App>>,
     Extension(user): Extension<User>,
     Path(id): Path<String>,
-    Json(request): Json<RenameTerminal>,
+    Json(request): Json<UpdateTerminal>,
 ) -> ApiResult<serde_json::Value> {
-    app.pty.get(&user.email, &id).await?.ok_or_else(not_found)?;
-    app.pty.rename(&id, &request.title).await?;
+    let terminal = visible_terminal(&app, &user, &id).await?;
+    if request.shared.is_some() && terminal.owner != user.email {
+        return Err(ApiError(
+            StatusCode::FORBIDDEN,
+            format!("only {} can change who sees this terminal", terminal.owner),
+        ));
+    }
+    if request.shared == Some(false) && !app.is_admin(&user.email) {
+        return Err(ApiError(
+            StatusCode::FORBIDDEN,
+            "terminals of this workspace are shared with everyone".into(),
+        ));
+    }
+    if let Some(title) = request.title {
+        app.pty.rename(&id, &title).await?;
+    }
+    if let Some(shared) = request.shared {
+        app.pty.share(&id, shared).await?;
+    }
     Ok(Json(json!({})))
 }
 
@@ -214,8 +353,11 @@ async fn kill_terminal(
     Extension(user): Extension<User>,
     Path(id): Path<String>,
 ) -> ApiResult<serde_json::Value> {
-    app.pty.get(&user.email, &id).await?.ok_or_else(not_found)?;
+    visible_terminal(&app, &user, &id).await?;
     app.pty.kill(&id).await?;
+    if let Some(chat) = &app.chat {
+        chat.forget(&id);
+    }
     Ok(Json(json!({})))
 }
 
@@ -232,9 +374,16 @@ async fn terminal_ws(
     Query(query): Query<TerminalSize>,
     ws: WebSocketUpgrade,
 ) -> Result<Response, ApiError> {
-    app.pty.get(&user.email, &id).await?.ok_or_else(not_found)?;
+    app.pty
+        .get_visible(&user.email, &id)
+        .await?
+        .ok_or_else(not_found)?;
     let (cols, rows) = (query.cols.unwrap_or(120), query.rows.unwrap_or(32));
-    Ok(ws.on_upgrade(move |socket| crate::terminal::serve(app, id, socket, cols, rows)))
+    Ok(
+        ws.on_upgrade(move |socket| {
+            crate::terminal::serve(app, user.email, id, socket, cols, rows)
+        }),
+    )
 }
 
 async fn set_buttons(
@@ -242,6 +391,12 @@ async fn set_buttons(
     Extension(user): Extension<User>,
     Json(buttons): Json<Vec<Button>>,
 ) -> ApiResult<Vec<Button>> {
+    if !app.is_admin(&user.email) {
+        return Err(ApiError(
+            StatusCode::FORBIDDEN,
+            "only admins can add commands".into(),
+        ));
+    }
     let saved = app
         .store
         .set_buttons(&user.email, buttons)
@@ -274,7 +429,7 @@ async fn list_ports(
     State(app): State<Arc<App>>,
     Extension(user): Extension<User>,
 ) -> ApiResult<Vec<PortInfo>> {
-    let terminals = app.pty.list_for(&user.email).await?;
+    let terminals = app.pty.list_visible(&user.email).await?;
     let mut ports: Vec<PortInfo> = tokio::task::spawn_blocking(move || {
         ports::listeners()
             .into_iter()
@@ -282,11 +437,16 @@ async fn list_ports(
                 let (cmdline, cwd, terminal) = if listener.pid == 0 {
                     (String::new(), String::new(), None)
                 } else {
-                    let terminal = terminals
-                        .iter()
-                        .find(|terminal| {
-                            terminal.pid != 0
-                                && crate::procinfo::descends_from(listener.pid, terminal.pid)
+                    // The environment survives a server that detaches from its
+                    // shell; the process tree is the fallback (macOS).
+                    let from_env = crate::procinfo::env_var(listener.pid, ptyd::TERMINAL_ENV)
+                        .and_then(|id| terminals.iter().find(|terminal| terminal.id == id));
+                    let terminal = from_env
+                        .or_else(|| {
+                            terminals.iter().find(|terminal| {
+                                terminal.pid != 0
+                                    && crate::procinfo::descends_from(listener.pid, terminal.pid)
+                            })
                         })
                         .map(|terminal| PortTerminal {
                             id: terminal.id.clone(),
@@ -509,4 +669,77 @@ async fn search_files(
         .await
         .map_err(anyhow::Error::from)?;
     Ok(Json(hits))
+}
+
+async fn chat_ws(
+    State(app): State<Arc<App>>,
+    Extension(user): Extension<User>,
+    Path(id): Path<String>,
+    ws: WebSocketUpgrade,
+) -> Result<Response, ApiError> {
+    let terminal = visible_terminal(&app, &user, &id).await?;
+    if app.chat.is_none() || !terminal.agent {
+        return Err(ApiError(
+            StatusCode::NOT_FOUND,
+            "the conversation view is not enabled".into(),
+        ));
+    }
+    Ok(ws.on_upgrade(move |socket| chat::view::serve(app, user.email, id, socket)))
+}
+
+async fn chat_media(
+    State(app): State<Arc<App>>,
+    Extension(user): Extension<User>,
+    Path((id, media)): Path<(String, String)>,
+) -> Result<Response, ApiError> {
+    let terminal = visible_terminal(&app, &user, &id).await?;
+    let (mime, bytes) = app
+        .chat
+        .as_ref()
+        .filter(|_| terminal.agent)
+        .filter(|chat| {
+            chat.conversation(&id)
+                .is_some_and(|conversation| conversation.contains_media(&media))
+        })
+        .and_then(|chat| chat.media.get(&media))
+        .ok_or_else(|| ApiError(StatusCode::NOT_FOUND, "picture not found".into()))?;
+    Ok((
+        [
+            (header::CONTENT_TYPE, mime),
+            (
+                header::CONTENT_SECURITY_POLICY,
+                "default-src 'none'; sandbox".to_string(),
+            ),
+            (header::CACHE_CONTROL, "no-store".to_string()),
+        ],
+        bytes,
+    )
+        .into_response())
+}
+
+#[derive(Deserialize)]
+struct UploadQuery {
+    #[serde(default)]
+    name: String,
+}
+
+/// Stores a file the person attaches in the chat view and returns its path,
+/// which is then typed into the terminal for the agent to read.
+async fn chat_upload(
+    State(app): State<Arc<App>>,
+    Extension(user): Extension<User>,
+    Path(id): Path<String>,
+    Query(query): Query<UploadQuery>,
+    body: axum::body::Bytes,
+) -> ApiResult<serde_json::Value> {
+    let terminal = visible_terminal(&app, &user, &id).await?;
+    if app.chat.is_none() || !terminal.agent {
+        return Err(ApiError(
+            StatusCode::NOT_FOUND,
+            "the conversation view is not enabled for this terminal".into(),
+        ));
+    }
+    let path = chat::view::save_upload(&app.data_dir, &id, &query.name, &body)
+        .map_err(|e| bad_request(format!("{e:#}")))?;
+    Ok(Json(json!({ "path": path })))
 }

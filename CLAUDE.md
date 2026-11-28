@@ -26,10 +26,24 @@ in `tools/codemirror/`.
 
 - The `codeenv ptyd` daemon keeps terminals alive across web server restarts.
   Keep `KillMode=process` in the systemd service.
-- An incompatible daemon message change requires incrementing `PROTOCOL`.
-  This requires a daemon restart and closes its terminals.
+- An incompatible daemon message change requires incrementing `PROTOCOL`. The
+  daemon replaces itself with the new binary and keeps its terminals, through
+  `exec` with the PTY descriptors left open (`upgrade` in `src/ptyd.rs`).
+  Changing the state file format also requires incrementing `STATE_VERSION`.
+  Keep `MIN_UPGRADABLE_PROTOCOL` at the oldest protocol that can do this: an
+  older daemon must be stopped, which closes its terminals. Cover a change
+  with `tests/ptyd_upgrade.rs`, which runs the real binary.
 - Requests pass through host checks, authentication, and optional port
   forwarding. API routes also check the origin.
+- The chat gateway (`src/chat/gateway.rs`) has no authentication. It must stay
+  on its own loopback listener, never on the router that the tunnel reaches.
+  It passes credentials on untouched and must not log headers or bodies.
+  Browsers receive only the common format of `src/chat/model.rs`; agent
+  specifics stay in an adapter.
+- A session runs a command from the configuration (`[[buttons]]`) or, for an
+  admin, a plain shell. `POST /api/terminals` takes a command id, never command
+  text, and `admin` commands stay hidden from other users. Keep that check on
+  the server: the interface only hides what is refused.
 - Each forwarded port uses a separate subdomain. An app served on the UI's
   origin could call its API.
 - Keep asset paths in HTML in the form `"/assets/…"`: the server recognizes

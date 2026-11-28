@@ -155,6 +155,12 @@ pub async fn upload_chunk(root: &Path, params: UploadParams, body: Body) -> Resu
         file.set_len(previous_size)
             .await
             .context("rolling back failed upload chunk")?;
+        if previous_size == 0 {
+            drop(file);
+            tokio::fs::remove_file(&temp_path)
+                .await
+                .context("removing failed first upload chunk")?;
+        }
         return Err(error);
     }
 

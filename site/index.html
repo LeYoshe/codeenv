@@ -3,7 +3,7 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <meta name="description" content="Persistent terminals, a file editor, and local development servers in your browser. Self-host codeenv on your own machine behind Cloudflare Access.">
+  <meta name="description" content="Persistent shared terminals, a file editor, and local development servers in your browser. Self-host codeenv on your own machine behind Cloudflare Access.">
   <meta name="theme-color" content="#f4f3ed">
   <meta property="og:title" content="codeenv — your dev server, in the browser">
   <meta property="og:description" content="Pick up where you left off. Persistent terminals, files, and development apps on your own server.">
@@ -27,7 +27,7 @@
     <section class="hero wrap">
       <p class="eyebrow"><span class="status-dot"></span> Self-hosted · Open source · MIT</p>
       <h1>Your dev server.<br><span>One browser tab.</span></h1>
-      <p class="intro">Open a terminal, edit a file, check your app. Keep your work on your own server and pick it up from any browser.</p>
+      <p class="intro">Open a terminal, edit a file, check your app. Keep your work on your own server, share it with your team, and pick it up from any browser.</p>
       <div class="actions">
         <a class="button primary" href="https://github.com/leyoshe/codeenv/releases">Get codeenv <span aria-hidden="true">↓</span></a>
         <a class="button secondary" href="#tour">See it in action <span aria-hidden="true">↗</span></a>
@@ -43,17 +43,20 @@
     <section class="section wrap" id="tour">
       <div class="section-heading"><p class="eyebrow">A small workspace, close at hand</p><h2>From shell to source<br>without changing tools.</h2><p>codeenv brings the everyday parts of remote development together. Your usual shell and commands stay in charge.</p></div>
       <div class="video-frame">
-        <video controls playsinline preload="none" poster="media/terminal.png" width="1440" height="900" aria-label="Recorded demonstration: run a command, edit a file, and search the project in codeenv" aria-describedby="tour-transcript">
+        <video controls playsinline preload="none" poster="media/terminal.png" width="1440" height="900" aria-label="Recorded demonstration: run a command, edit and search files, and use the agent conversation view in codeenv" aria-describedby="tour-transcript">
           <source src="media/demo.mp4" type="video/mp4">
           <source src="media/demo.webm" type="video/webm">
           Your browser cannot play this video. <a href="media/demo.mp4">Download the demo.</a>
         </video>
       </div>
-      <details id="tour-transcript"><summary>What happens in the demo?</summary><p>The recording starts in a terminal in a sample project. A shell command lists the project files. The editor opens <code>server.py</code>, adds a comment, and saves it. Content search finds the greeting in the project. The recording ends back in the terminal. The video has no audio.</p></details>
+      <details id="tour-transcript"><summary>What happens in the demo?</summary><p>The recording starts in a terminal in a sample project. A shell command lists the project files. The editor opens <code>server.py</code>, adds a comment, and saves it. Content search finds the greeting in the project. The recording ends in the conversation view: a message asks an agent to add a docstring and run the tests, and the chat shows it reading the file, editing it with a diff, and running the tests. The agent is a script and the model is a local fixture, so the demo needs no account. The video has no audio.</p></details>
       <div class="features">
         <article><span class="number">01 / TERMINALS</span><h3>Leave. Come back. Keep going.</h3><p>Shells survive browser disconnects and web server restarts. Reconnect to the screen and scrollback you left behind.</p></article>
         <article><span class="number">02 / FILES</span><h3>A quick edit, right here.</h3><p>Browse files, search the project, and save with conflict detection. Upload a folder or download it as a ZIP.</p></article>
         <article><span class="number">03 / LOCAL APPS</span><h3>Open the server you just started.</h3><p>Forward a local development port through its own subdomain. WebSockets work too, including live reload.</p></article>
+        <article><span class="number">04 / SHARED</span><h3>One workspace, several people.</h3><p>Terminals are shared by name: anyone can attach, rename, or end one. Admins can keep a terminal private. A new codeenv binary replaces the terminal daemon without ending your sessions.</p></article>
+        <article><span class="number">05 / COMMANDS</span><h3>Everyone runs what you allow.</h3><p>Define commands as buttons. Admins can open a shell; everyone else runs only the commands you list, and a session ends with its command. The server receives a command id, never command text.</p></article>
+        <article><span class="number">06 / CONVERSATION · EXPERIMENTAL</span><h3>A chat for your coding agent.</h3><p>Switch a Claude Code terminal to a chat view with Markdown, tool calls, sub-agents, files, and questions to answer with a click. It is off by default and reconstructed from the agent's traffic, so the terminal stays the reference.</p></article>
       </div>
     </section>
 
@@ -82,7 +85,7 @@ user = "dev@example.com"
 CONFIG
 
 ./codeenv -c dev.toml</code></pre><p>Then open <a href="http://127.0.0.1:7690">localhost:7690</a>.</p></div>
-        <div class="next-steps"><h3>Ready for your VPS?</h3><p>The deployment guide walks through the service account, systemd, DNS, Cloudflare Tunnel, and Access.</p><a class="text-link" href="https://github.com/leyoshe/codeenv/blob/main/docs/deployment.md">Read the deployment guide <span aria-hidden="true">→</span></a><hr><h3>Built for people you trust.</h3><p>Every signed-in user gets a full shell under the same Unix account. codeenv is for a personal server or a trusted team. It does not isolate users from each other.</p><a class="text-link" href="https://github.com/leyoshe/codeenv/blob/main/SECURITY.md">Read the security model <span aria-hidden="true">→</span></a></div>
+        <div class="next-steps"><h3>Ready for your VPS?</h3><p>The deployment guide walks through the service account, systemd, DNS, Cloudflare Tunnel, and Access.</p><a class="text-link" href="https://github.com/leyoshe/codeenv/blob/main/docs/deployment.md">Read the deployment guide <span aria-hidden="true">→</span></a><hr><h3>Built for people you trust.</h3><p>Admins can open a shell; other users run configured commands and interact with shared terminals. All programs run under the same Unix account. codeenv is for a personal server or a trusted team. It does not isolate users from each other.</p><a class="text-link" href="https://github.com/leyoshe/codeenv/blob/main/SECURITY.md">Read the security model <span aria-hidden="true">→</span></a></div>
       </div>
       <div class="download-note"><strong>Early project, useful today.</strong><span>Release archives target Linux with glibc 2.35+ and macOS 14+ on Apple Silicon. macOS downloads are not notarized. Source builds are also available.</span></div>
     </section>

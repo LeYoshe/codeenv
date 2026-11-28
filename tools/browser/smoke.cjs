@@ -4,9 +4,11 @@ const os = require('node:os');
 const path = require('node:path');
 const net = require('node:net');
 const http = require('node:http');
-const { spawn } = require('node:child_process');
+const { spawn, execFileSync } = require('node:child_process');
 const { chromium } = require('playwright');
 const binary = process.env.CODEENV_BINARY || path.resolve(__dirname, '../../target/debug/codeenv');
+const version = execFileSync(binary, ['--version'], { encoding: 'utf8' }).trim().split(' ').at(-1);
+const protocol = Number(require('node:fs').readFileSync(path.resolve(__dirname, '../../src/ptyd.rs'), 'utf8').match(/pub const PROTOCOL: u32 = (\d+)/)[1]);
 const sleep = ms => new Promise(r => setTimeout(r, ms));
 const children = [];
 let browser, mock;
@@ -74,7 +76,7 @@ const json = obj => frame(1, JSON.stringify(obj));
         pending = pending.subarray(length + 4);
         if (kind === 2) { keyboardFrames++; continue; }
         const req = JSON.parse(payload);
-        if (req.op === 'hello') socket.end(json({ ok: true, protocol: 1, version: 'test' }));
+        if (req.op === 'hello') socket.end(json({ ok: true, protocol, version }));
         if (req.op === 'list') socket.end(json({ ok: true, terminals: [{ id: 'test', owner: 'test@example.com', title: 'test', created: 0, cwd: files, command: 'bash', clients: 0, activity: 0, pid: 0 }] }));
         if (req.op === 'attach') {
           socket.write(json({ ok: true }));
@@ -116,6 +118,7 @@ const json = obj => frame(1, JSON.stringify(obj));
     await sleep(100);
   }
   server = start(['-c', config]); await ready(url, server);
+  await require('./chat-check.cjs')(browser, url);
   const ui = await browser.newPage();
   ui.on('pageerror', e => errors.push(e.message));
   await ui.goto(url);
@@ -129,6 +132,24 @@ const json = obj => frame(1, JSON.stringify(obj));
   assert.equal(missingTerminal.status, 404);
   assert.equal(missingTerminal.body.error, 'terminal not found');
   console.log('PASS English page language, labels, and API errors');
+  await ui.route('**/api/me', async route => {
+    const response = await route.fetch();
+    await route.fulfill({ response, json: { ...await response.json(), name: 'production-development-machine-with-a-long-name' } });
+  });
+  await ui.setViewportSize({ width: 320, height: 700 });
+  await ui.reload();
+  await ui.locator('#host-name', { hasText: 'production-development' }).waitFor();
+  const headerFits = await ui.evaluate(() => {
+    const name = document.querySelector('#host-name').getBoundingClientRect();
+    const search = document.querySelector('#open-palette').getBoundingClientRect();
+    return name.width > 0 && name.left >= 0 && search.right <= innerWidth && name.right <= search.left;
+  });
+  assert(headerFits, 'machine name must leave the mobile header controls visible');
+  await ui.unroute('**/api/me');
+  await ui.setViewportSize({ width: 1280, height: 720 });
+  await ui.reload();
+  console.log('PASS long machine names fit beside mobile header controls');
+
   await ui.locator('.node.file .name', { hasText: /^note.txt$/ }).click();
   await ui.locator('.cm-content').fill('hello edited\n');
   await ui.getByRole('button', { name: /^Save/ }).click();
@@ -144,13 +165,16 @@ const json = obj => frame(1, JSON.stringify(obj));
   console.log('PASS closing an editor during loading leaves no extra editor');
 
   const term = await ui.evaluate(async () => {
-    const res = await fetch('/api/terminals', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ title: 'Smoke', command: "printf 'CODEENV_SMOKE\\n'" }) });
+    const res = await fetch('/api/terminals', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ title: 'Smoke' }) });
     if (!res.ok) throw new Error(await res.text());
     return res.json();
   });
   await ui.reload();
   await ui.locator('#term-list .title', { hasText: /^Smoke$/ }).click();
   await ui.locator('.tab.active:not(.connecting)').waitFor();
+  await ui.locator('.view.active .xterm-helper-textarea').focus();
+  await ui.keyboard.type("printf 'CODEENV_SMOKE\\n'");
+  await ui.locator('.view.active .xterm-helper-textarea').press('Enter');
   await ui.evaluate(async id => new Promise((resolve, reject) => {
     const ws = new WebSocket(`ws://${location.host}/api/terminals/${id}/ws`);
     ws.binaryType = 'arraybuffer';

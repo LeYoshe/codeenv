@@ -340,8 +340,13 @@ pub fn rename(root: &Path, from: &str, to: &str) -> Result<String> {
             "cannot move a folder into itself",
         ));
     }
-    std::fs::rename(&source, &destination).map_err(|e| {
-        if e.raw_os_error() == Some(libc::EXDEV) {
+    rename_exclusive(&source, &destination).map_err(|e| {
+        if e.kind() == std::io::ErrorKind::AlreadyExists {
+            http_err(
+                StatusCode::CONFLICT,
+                format!("{} already exists", destination.display()),
+            )
+        } else if e.raw_os_error() == Some(libc::EXDEV) {
             http_err(
                 StatusCode::BAD_REQUEST,
                 "moving between filesystems is not supported",
@@ -355,6 +360,33 @@ pub fn rename(root: &Path, from: &str, to: &str) -> Result<String> {
         }
     })?;
     Ok(destination.to_string_lossy().into_owned())
+}
+
+/// The destination check and move must be atomic: another user can create
+/// the destination after the preliminary check in `rename`.
+fn rename_exclusive(from: &Path, to: &Path) -> std::io::Result<()> {
+    use std::ffi::CString;
+    use std::os::unix::ffi::OsStrExt;
+    let from = CString::new(from.as_os_str().as_bytes())?;
+    let to = CString::new(to.as_os_str().as_bytes())?;
+    // Both paths are live, NUL-terminated strings for the duration of the call.
+    #[cfg(target_os = "linux")]
+    let result = unsafe {
+        libc::renameat2(
+            libc::AT_FDCWD,
+            from.as_ptr(),
+            libc::AT_FDCWD,
+            to.as_ptr(),
+            libc::RENAME_NOREPLACE,
+        )
+    };
+    #[cfg(target_os = "macos")]
+    let result = unsafe { libc::renamex_np(from.as_ptr(), to.as_ptr(), libc::RENAME_EXCL) };
+    if result == 0 {
+        Ok(())
+    } else {
+        Err(std::io::Error::last_os_error())
+    }
 }
 
 /// Deletes a file, a symlink (not its target) or a folder with its content.
@@ -447,6 +479,29 @@ pub fn terminal_cwd(root: &Path, home: &Path, cwd: &str) -> Result<PathBuf> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn exclusive_rename_preserves_an_existing_destination() {
+        let root = std::env::temp_dir().join(format!("ce-rename-{:x}", rand::random::<u64>()));
+        std::fs::create_dir(&root).unwrap();
+        std::fs::write(root.join("source"), "source").unwrap();
+        std::fs::write(root.join("target"), "target").unwrap();
+        assert_eq!(
+            rename_exclusive(&root.join("source"), &root.join("target"))
+                .unwrap_err()
+                .kind(),
+            std::io::ErrorKind::AlreadyExists
+        );
+        assert_eq!(
+            std::fs::read_to_string(root.join("target")).unwrap(),
+            "target"
+        );
+        assert_eq!(
+            std::fs::read_to_string(root.join("source")).unwrap(),
+            "source"
+        );
+        std::fs::remove_dir_all(root).unwrap();
+    }
 
     #[test]
     fn confinement() {

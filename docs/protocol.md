@@ -44,6 +44,10 @@ JSON requests have an `op` field:
 | `create` | See example below | Create a terminal |
 | `kill` | `id` | Request terminal shutdown |
 | `rename` | `id`, `title` | Change its title |
+| `upgrade` | `exe`, `scrollback` | Replace the daemon with the binary at `exe`, keeping every terminal |
+| `share` | `id`, `shared` | Make it visible to every user, or private |
+| `input` | `id`, `data` | Type text into it without attaching (no resize) |
+| `screen` | `id` | The text on its screen, in `screen`, one entry per row |
 | `attach` | `id`, `cols`, `rows` | Receive its state, then new output |
 | `resize` | `cols`, `rows` | Resize over an attached connection |
 
@@ -58,14 +62,18 @@ Example creation request:
   "shell": "/bin/bash",
   "env": [["TERM", "xterm-256color"]],
   "command": "pwd",
+  "shared": false,
   "cols": 120,
   "rows": 32
 }
 ```
 
-`command` is optional. The shell receives the variables in `env` and a selected
-set from the daemon, including `HOME`, `PATH`, and locale settings. The most
-recent attachment or resize request sets the size shared by all clients of
+`command`, `shared`, and `agent` are optional. `agent` marks a coding agent,
+which gets the conversation view. With a `command`, the shell runs it
+(`shell -l -i -c command`) and the terminal ends with it; without one, the
+terminal is an interactive shell. `{id}` in a value of `env` becomes the
+terminal's id. The shell receives the variables in `env`, `CODEENV_TERMINAL` (the terminal's id), and a selected set from the
+daemon, including `HOME`, `PATH`, and locale settings. The most recent attachment or resize request sets the size shared by all clients of
 that terminal.
 
 ## Responses
@@ -73,8 +81,11 @@ that terminal.
 A successful response contains `"ok":true` and any relevant data:
 
 ```json
-{"ok":true,"protocol":1,"version":"0.1.0"}
+{"ok":true,"protocol":2,"version":"0.2.0","instance":"9f3a1c5e0b72"}
 ```
+
+`instance` is random and changes each time the daemon process starts or
+replaces itself.
 
 `create` returns `id`; `list` returns `terminals`. An error contains
 `"ok":false` and an `error` field.
@@ -111,11 +122,42 @@ when the daemon stops or the machine reboots.
 
 ## Versions and updates
 
-`PROTOCOL`, currently `1`, is returned by `hello`. codeenv refuses to work
-with a daemon reporting another version. Incompatible changes to the message
-format must increment this value.
+`PROTOCOL` is returned by `hello`. Incompatible changes to the message format
+must increment this value.
 
-A compatible web server update leaves the old daemon running. Daemon changes
-take effect only after restarting it. This closes its terminals: finish
-running work before following the
-[restart procedure](troubleshooting.md#restart-the-daemon).
+When codeenv starts and finds a daemon whose protocol or version differs from
+its own, it asks the daemon to replace itself with the new binary. Terminals
+are kept. This works with any daemon whose protocol is at least
+`MIN_UPGRADABLE_PROTOCOL` and not newer than the server's. A daemon that
+cannot do it must be stopped, which closes its terminals (see the
+[restart procedure](troubleshooting.md#restart-the-daemon)). A daemon newer
+than the server is not downgraded.
+
+`codeenv ptyd-upgrade --socket data_dir/ptyd.sock` does the same on demand,
+even when both versions match.
+
+### How a daemon replaces itself
+
+1. It refuses new terminals and stops reading the existing ones. Reading
+   happens under each screen's lock, so no byte is read without being
+   processed first. Whatever the programs print afterwards waits in the
+   kernel's PTY buffer.
+2. It writes `ptyd.state` next to the socket (mode `0600`): for each terminal
+   its id, owner, title, sharing, pid, size, PTY descriptor number, and the
+   screen with its scrollback, in the same form `attach` sends.
+3. It lets the PTY descriptors cross `exec` and calls `execv` on the new
+   binary with `--restore`. The pid stays the same, so the shells remain its
+   children.
+4. The new daemon marks the descriptors close-on-exec again, rebuilds each
+   terminal, deletes the state file, and then creates the socket.
+
+Connected browsers lose their attachment for a moment and reconnect, which
+sends them the screen again. Both the normal and alternate screen are saved,
+including the history behind a full-screen program. A partial escape sequence
+in the parser is not serialized; an upgrade in the middle of one can temporarily
+misrender output until the program redraws. Keys typed during the switch can be lost. If the
+new binary cannot be started, the old daemon resumes and nothing is lost. If
+the state file cannot be read, the new daemon starts without those terminals,
+whose shells keep running but can no longer be reached.
+
+The state file has its own version, which must change with its format.

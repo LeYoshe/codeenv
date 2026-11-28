@@ -11,6 +11,7 @@ use anyhow::{Result, bail};
 use axum::extract::ws::{Message, WebSocket};
 use futures_util::{SinkExt, StreamExt};
 use serde::Deserialize;
+use tokio::sync::broadcast;
 
 use crate::App;
 use crate::ptyd::{self, KIND_DATA, KIND_JSON, Request, Response};
@@ -28,8 +29,15 @@ enum End {
     Exited,
 }
 
-pub async fn serve(app: Arc<App>, id: String, mut ws: WebSocket, cols: u16, rows: u16) {
-    match bridge(&app, &id, &mut ws, cols, rows).await {
+pub async fn serve(
+    app: Arc<App>,
+    user: String,
+    id: String,
+    mut ws: WebSocket,
+    cols: u16,
+    rows: u16,
+) {
+    match bridge(&app, &user, &id, &mut ws, cols, rows).await {
         Ok(End::ClientClosed) => {
             let _ = ws.close().await;
         }
@@ -45,8 +53,25 @@ pub async fn serve(app: Arc<App>, id: String, mut ws: WebSocket, cols: u16, rows
     }
 }
 
-async fn bridge(app: &App, id: &str, ws: &mut WebSocket, cols: u16, rows: u16) -> Result<End> {
+async fn bridge(
+    app: &App,
+    user: &str,
+    id: &str,
+    ws: &mut WebSocket,
+    cols: u16,
+    rows: u16,
+) -> Result<End> {
+    // Subscribe before the first check, so a change in between is not missed.
+    let mut changes = app.pty.access_changes();
+    if app.pty.get_visible(user, id).await?.is_none() {
+        return Ok(End::ClientClosed);
+    }
     let stream = app.pty.attach(id, cols, rows).await?;
+    // Attachment can take time. Do not forward its snapshot until access is
+    // checked again, independently of the concurrent forwarding loops.
+    if app.pty.get_visible(user, id).await?.is_none() {
+        return Ok(End::ClientClosed);
+    }
     let (mut daemon_reader, mut daemon_writer) = stream.into_split();
     let (mut browser_writer, mut browser_reader) = ws.split();
     let to_browser = async {
@@ -87,10 +112,22 @@ async fn bridge(app: &App, id: &str, ws: &mut WebSocket, cols: u16, rows: u16) -
             }
         }
     };
+    let access = async {
+        loop {
+            if app.pty.get_visible(user, id).await?.is_none() {
+                return Ok(End::ClientClosed);
+            }
+            match changes.recv().await {
+                Ok(()) | Err(broadcast::error::RecvError::Lagged(_)) => {}
+                Err(broadcast::error::RecvError::Closed) => return std::future::pending().await,
+            }
+        }
+    };
     // Keep each read alive until its frame is complete. Selecting individual
     // reads would discard partially received frames whenever input arrives.
     tokio::select! {
         result = to_browser => result,
         result = to_terminal => result,
+        result = access => result,
     }
 }

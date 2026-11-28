@@ -25,6 +25,11 @@ listen = "127.0.0.1:7681"
 # Scrollback lines per terminal. Applied when the daemon starts.
 # scrollback = 5000
 
+# Admins may open a plain shell, run commands marked admin = true, add personal
+# commands, and keep a terminal private. Everyone else runs only the commands
+# below, and their terminals are shared. Empty: everyone is an admin.
+# admins = ["you@example.com"]
+
 # Maximum open terminals per Access user.
 # max_terminals = 50
 
@@ -52,12 +57,25 @@ audiences = ["REPLACE_WITH_ACCESS_AUD_TAG"]
 # Ports excluded from forwarding. codeenv's own port is always excluded.
 # deny = [22]
 
-# Shared commands, not editable through the interface.
-# Each user can also add personal commands.
+# Experimental conversation view: a chat drawn from what a coding agent
+# (Claude Code) exchanges with its model. Agent terminals created while it is
+# on point the agent at a gateway on this machine; see docs/chat.md.
+[chat]
+# enabled = false
+# Write conversations to <data_dir>/conversations, so they survive a restart
+# and outlive their terminal. Off: they stay in memory.
+# keep = false
+
+# The commands users can run, not editable through the interface. A session
+# ends when its command exits. Add `admin = true` to restrict a command to
+# admins.
 [[buttons]]
 name = "htop"
 command = "htop"
 color = "#3fb950"
 # Working directory: absolute, ~/…, or relative to root.
+# Set agent = true for a coding agent (Claude Code): its terminal gets the
+# conversation view (see [chat]). Other commands have none.
+# agent = true
 # Without cwd, the command uses the folder selected in the explorer.
 # cwd = "~"

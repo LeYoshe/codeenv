@@ -41,11 +41,20 @@ Returns the user, interface settings, and saved commands:
   "shell": "/bin/bash",
   "global_buttons": [],
   "buttons": [],
-  "port_host_template": "p{port}-vps1.example.com"
+  "admin": true,
+  "port_host_template": "p{port}-vps1.example.com",
+  "chat": false
 }
 ```
 
-`port_host_template` is `null` when port forwarding is disabled.
+`name` is the machine's display name: `name` in the configuration, or the
+hostname. The interface shows it in the header.
+`admin` tells whether the user is an admin: they may open a shell, run admin
+commands, save personal commands, and keep a terminal private. Only the
+commands the user may run appear in `global_buttons`; `buttons` is empty for
+other users.
+`port_host_template` is `null` when port forwarding is disabled. `chat` tells
+whether the [conversation view](chat.md) is enabled.
 
 ## Files
 
@@ -151,21 +160,40 @@ positions to highlight.
 
 | Request | Body or parameters | Result |
 |---|---|---|
-| `GET /api/terminals` | — | User's terminals |
-| `POST /api/terminals` | `{"title":"...","cwd":"...","command":"..."}`; all fields optional | Created terminal |
-| `PATCH /api/terminals/{id}` | `{"title":"..."}` | `{}` |
+| `GET /api/terminals` | — | The user's terminals and every shared terminal |
+| `POST /api/terminals` | `{"title":"...","cwd":"...","button":"id","shared":false}`; all fields optional | Created terminal |
+| `PATCH /api/terminals/{id}` | `{"title":"...","shared":true}`; both fields optional | `{}` |
 | `DELETE /api/terminals/{id}` | — | `{}`; requests terminal shutdown |
 | `GET /api/terminals/{id}/ws` | `?cols=120&rows=32` | WebSocket connection |
 
 A terminal has `id`, `title`, `owner`, `created`, `cwd`, `command`, `clients`,
-`activity`, and `pid`. `created` and `activity` are Unix timestamps in seconds.
+`activity`, `pid`, `shared`, and `agent` (the terminal runs a coding agent, so it
+has the [conversation view](chat.md)).
+
+A terminal is private to its owner unless `shared` is true. Any user can
+attach to a shared terminal, type in it, rename it, or end it. Only the owner
+can change `shared`; other users receive `403`. Making a terminal private
+closes other users' open terminal and chat connections on the same web server.
+Access is checked again when a connection opens, before its initial state is sent.
+These notifications are local to that web server, not synchronized across
+multiple web servers connected to the same daemon.
+
+Only users listed in `admins` can keep a terminal private (see `admin` in
+`/api/me`). For everyone else, terminals are always
+created shared even if creation requests specify `"shared":false`. A later
+request to make one private is refused with `403`. With no `admins`
+configured, anyone can. A terminal that is not visible to the user receives
+`404`. `created` and `activity` are Unix timestamps in seconds.
 `command` is the foreground process name when the system can read it.
 
 On creation, `cwd` can be absolute, relative to `root`, or start with `~/`.
 An empty value means `root`. Unlike the explorer, the shell can access other
-directories allowed by Unix permissions. `command` is sent to the shell after
-startup. `max_terminals` limits creation per user; reaching the limit returns
-`429`.
+directories allowed by Unix permissions. `button` is the id of a command from
+`/api/me`. The server runs that command, never text from the request: the
+terminal ends when the command exits. Without `button`, an admin gets a shell
+and anyone else receives `403`; an admin command refused to a user is `403`
+too, and an unknown id is `404`. `max_terminals` limits how many terminals a user can own; reaching the limit
+returns `429`.
 
 WebSocket binary frames carry terminal bytes. Text frames carry control
 messages:
@@ -178,9 +206,41 @@ The browser sends this message to resize. The server sends `{"type":"exit"}`
 when the program exits. Closing the WebSocket leaves the terminal running.
 See the [daemon protocol](protocol.md) for internal communication.
 
+## Conversation view
+
+These routes require `chat.enabled` and a terminal marked as an agent; see [Conversation view](chat.md)
+for the messages. They follow the terminal's visibility: a user who cannot see
+a terminal gets 404.
+
+| Route | Purpose |
+|---|---|
+| `GET /api/terminals/{id}/chat` | WebSocket: the conversation, and commands to the agent |
+| `GET /api/terminals/{id}/media/{media}` | A picture seen in the conversation |
+| `POST /api/terminals/{id}/upload?name=…` | Stores an attached file of any type (up to 100 MiB) and returns `{"path":…}` |
+
+## Folder changes
+
+`GET /api/fs/watch` is a WebSocket that reports changes in the folders a
+browser shows. The client sends the complete list of folders each time it
+changes:
+
+```json
+{"dirs":["/home/dev/project","/home/dev/project/src"]}
+```
+
+The server answers with `{"changed":"/home/dev/project"}` when an entry in one
+of those folders is created, changed, renamed, or removed, including changes
+made by shells and other users. Pending changes for each folder are merged and sent on a 150 ms timer,
+including while changes continue to arrive. Subfolders are not watched unless listed.
+Folders outside `root` are ignored. A connection watches at most 256 folders.
+
 ## Commands and ports
 
-`PUT /api/buttons` replaces all personal commands. The body is a list of
+`{name}` in a command is replaced by the terminal's title, quoted for the
+shell.
+
+`PUT /api/buttons` replaces all personal commands. Only admins can; others
+receive `403`. The body is a list of
 objects with `name`, `command`, and optional `id`, `cwd`, and `color` fields.
 Keep existing IDs when editing. The response contains the saved list with
 missing IDs filled in.
@@ -188,4 +248,8 @@ missing IDs filled in.
 `GET /api/ports` lists local ports allowed by the configuration. Each object
 contains `port`, `process`, `pid`, `url`, `cmdline`, `cwd`, and `terminal`.
 `url` is `null` when forwarding is not configured. `terminal` is `null` or
-`{"id":"...","title":"..."}` when the originating terminal was found.
+`{"id":"...","title":"..."}` when the originating terminal was found. On Linux
+the terminal is identified by the `CODEENV_TERMINAL` variable that every
+process started there inherits, so it is found even when a server detaches
+from the shell. On macOS only the process tree is used, which loses a server
+whose parent has exited.

@@ -44,7 +44,16 @@ const HOP_BY_HOP: [&str; 8] = [
 ];
 
 pub fn port_allowed(app: &App, port: u16) -> bool {
-    port != 0 && port != app.own_port && !app.config.ports.deny.contains(&port)
+    port != 0
+        && port != app.own_port
+        && !app.config.ports.deny.contains(&port)
+        && !app.chat.as_ref().is_some_and(|chat| {
+            chat.gateway_base
+                .parse::<Uri>()
+                .ok()
+                .and_then(|uri| uri.port_u16())
+                == Some(port)
+        })
 }
 
 pub async fn forward(app: Arc<App>, mut request: Request, port: u16) -> Response {

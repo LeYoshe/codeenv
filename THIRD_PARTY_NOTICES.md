@@ -21,6 +21,10 @@ Do not remove these notices when redistributing the bundled browser libraries.
 `Cargo.lock` records the Rust dependency versions. Release packaging collects
 license files from the resolved dependencies for each target, including build
 dependencies, into `licenses/RUST-DEPENDENCIES.txt` inside each archive.
+For the two objc2 0.3.2 framework crates whose Cargo archives omit the notice,
+packaging includes the upstream notice and its source URL in that same output
+file. The source tree stores this notice at `scripts/licenses/objc2-0.3.2.md`.
+The fallback applies only to those exact versions.
 
 The license of codeenv does not replace these dependency licenses. See each
 included notice for its terms and attribution.

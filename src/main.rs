@@ -1,6 +1,7 @@
 mod api;
 mod assets;
 mod auth;
+mod chat;
 mod config;
 mod files;
 mod ports;
@@ -12,6 +13,7 @@ mod search;
 mod store;
 mod terminal;
 mod transfer;
+mod watch;
 
 use std::net::SocketAddr;
 use std::path::PathBuf;
@@ -53,6 +55,16 @@ enum Command {
         socket: PathBuf,
         #[arg(long, default_value_t = 5000)]
         scrollback: usize,
+        /// State file left by the daemon this one replaces.
+        #[arg(long)]
+        restore: Option<PathBuf>,
+    },
+    /// Replace the running PTY daemon with this binary, keeping its terminals.
+    PtydUpgrade {
+        #[arg(long)]
+        socket: PathBuf,
+        #[arg(long, default_value_t = 5000)]
+        scrollback: usize,
     },
 }
 
@@ -68,9 +80,24 @@ pub struct App {
     pub host_template: Option<HostTemplate>,
     pub proxy: proxy::HttpClient,
     pub own_port: u16,
+    pub data_dir: PathBuf,
+    /// The experimental conversation view, when enabled.
+    pub chat: Option<Arc<chat::Chat>>,
 }
 
 impl App {
+    /// Whether `email` is an admin: may open a shell, run admin commands,
+    /// add personal commands and keep a terminal private. With no admins
+    /// configured, everyone is one.
+    pub fn is_admin(&self, email: &str) -> bool {
+        self.config.admins.is_empty()
+            || self
+                .config
+                .admins
+                .iter()
+                .any(|admin| admin.eq_ignore_ascii_case(email))
+    }
+
     /// Whether this request's Host header is one we serve: the UI (a
     /// configured host, or — in insecure mode — loopback) or a forwarded-port
     /// hostname. Returns false when a Host header is required but absent.
@@ -109,8 +136,16 @@ async fn main() -> Result<()> {
         .map_err(|_| anyhow::anyhow!("installing rustls crypto provider"))?;
 
     let cli = Cli::parse();
-    if let Some(Command::Ptyd { socket, scrollback }) = cli.command {
-        return ptyd::run(&socket, scrollback).await;
+    if let Some(Command::Ptyd {
+        socket,
+        scrollback,
+        restore,
+    }) = cli.command
+    {
+        return ptyd::run(&socket, scrollback, restore.as_deref()).await;
+    }
+    if let Some(Command::PtydUpgrade { socket, scrollback }) = cli.command {
+        return pty::upgrade_daemon(&socket, scrollback).await;
     }
     let config = Config::load(&cli.config)?;
 
@@ -167,6 +202,26 @@ async fn main() -> Result<()> {
         }
     }
 
+    let chat = if config.chat.enabled {
+        let listener =
+            chat::bind_gateway(&config.chat.listen, &data_dir.join("chat-gateway.port")).await?;
+        let address = listener.local_addr()?;
+        let chat = chat::Chat::new(
+            format!("http://{address}"),
+            config.chat.keep.then(|| data_dir.join("conversations")),
+        );
+        let gateway = chat::gateway::router(chat.clone(), &config.chat.anthropic_upstream);
+        tokio::spawn(async move {
+            if let Err(e) = axum::serve(listener, gateway).await {
+                tracing::error!("chat gateway stopped: {e}");
+            }
+        });
+        tracing::info!("chat gateway on http://{address}");
+        Some(chat)
+    } else {
+        None
+    };
+
     let app = Arc::new(App {
         pty: pty::PtyClient::start(&data_dir, shell, config.scrollback).await?,
         store: store::Store::new(&data_dir)?,
@@ -178,6 +233,8 @@ async fn main() -> Result<()> {
             .transpose()?,
         proxy: proxy::client(),
         own_port: listen_addr.port(),
+        data_dir: data_dir.clone(),
+        chat,
         auth,
         root,
         home,
@@ -186,6 +243,20 @@ async fn main() -> Result<()> {
     });
 
     let router = router(app.clone());
+
+    if let Some(chat) = app.chat.clone() {
+        let app = app.clone();
+        tokio::spawn(async move {
+            let mut tick = tokio::time::interval(std::time::Duration::from_secs(30));
+            loop {
+                tick.tick().await;
+                let candidates = chat.cached_ids();
+                if let Ok(live) = app.pty.live_ids().await {
+                    chat.release_ended(&candidates, &live);
+                }
+            }
+        });
+    }
 
     // Refresh the Access signing keys hourly, so retired keys stop being
     // accepted even if no request with an unknown kid arrives.

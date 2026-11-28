@@ -5,7 +5,7 @@ VPS behind a Cloudflare Tunnel protected by Cloudflare Access. The Rust binary
 includes the web interface.
 
 [Website and demo](https://leyoshe.github.io/codeenv/) ·
-[Documentation](docs/README.md) · [Contributing](CONTRIBUTING.md)
+[Documentation](docs/README.md) · [Changes](CHANGELOG.md) · [Contributing](CONTRIBUTING.md)
 
 [![Animated codeenv demo: terminal commands, editing and saving a file, and project search](site/media/demo.gif)](https://leyoshe.github.io/codeenv/#tour)
 
@@ -20,14 +20,24 @@ includes the web interface.
   respecting `.gitignore` and `.ignore`.
 - **Transfers**: drag and drop files and folders to upload them, download
   folders as ZIP archives, and preview images and PDFs.
-- **Commands**: personal or shared buttons to run commands in new terminals.
+- **Commands**: buttons that run a command in a new terminal. A session ends
+  with its command: quitting the program closes the terminal. Users can run
+  only the configured commands; admins can also open a plain shell and add
+  their own. `{name}` in a command becomes the name given at launch, for
+  example `claude --name {name}`.
 - **Port forwarding**: access local servers through separate subdomains,
   including WebSockets. Terminal links to `localhost` use forwarding when
   configured.
+- **Conversation view** (experimental, off by default): shows what a coding
+  agent says and does as a chat, with its questions, pictures, and
+  permission prompts, next to the terminal. See [docs/chat.md](docs/chat.md).
 - **Mobile**: a collapsible sidebar and extra terminal keys.
 
-Each Access user has their own terminal list and saved commands. All users
-share the service's Unix account.
+Terminals are shared: every user sees them by name and can attach to, rename,
+or end them. Users listed in `admins` can also keep a terminal private, open a
+shell, run commands marked `admin = true`, and save personal commands. Closing
+a tab only hides it; the terminal runs until someone ends it from the list or
+its command exits. All users share the service's Unix account.
 
 ## Installation
 
@@ -48,8 +58,8 @@ in [config.example.toml](config.example.toml).
 
 Keep `KillMode=process` in the service so terminals survive server restarts.
 The separate `codeenv ptyd` daemon manages them and writes to
-`data_dir/ptyd.log`. An incompatible protocol update requires restarting the
-daemon, which closes its terminals.
+`data_dir/ptyd.log`. When you install a new version, codeenv replaces the
+daemon in place and keeps the terminals.
 
 ## Usage
 
@@ -57,13 +67,13 @@ Click a file to open it; double-click to focus the editor. Double-click a
 folder to open a terminal. Drag a file from the explorer into a terminal to
 insert its path.
 
-Closing a **terminal tab inside codeenv** stops that terminal. The hide-tab
-menu action keeps it running, as does closing the browser tab. Find hidden
-terminals in the terminal panel.
+Closing a **terminal tab inside codeenv** keeps its process running, as does
+closing the browser tab. Reopen it from the terminal panel, or use **End
+terminal** there to stop it.
 
 | Shortcut | Action |
 |---|---|
-| `Alt+Shift+T` | New terminal in the selected folder |
+| `Alt+Shift+T` | New terminal in the selected folder (users who are not admins pick a command) |
 | `Alt+Shift+P` or `⌘K` on Mac | Command palette and file search |
 | `Alt+Shift+W` | Close the tab |
 | `Alt+Shift+←/→` or `Alt+Shift+1…9` | Switch tabs |
@@ -118,6 +128,7 @@ is built separately: run `npm ci && npm run build` in `tools/codemirror/`.
 | `src/files.rs`, `transfer.rs`, `search.rs` | Files, transfers, and search |
 | `src/proxy.rs`, `ports.rs`, `procinfo.rs` | Port forwarding and process information |
 | `src/store.rs` | Personal commands stored as JSON |
+| `src/chat/` | Experimental conversation view: gateway, agent adapters, common format |
 | `web/` | Interface; third-party libraries are in `web/vendor/` |
 
 See the [API reference](docs/api.md), [ptyd protocol](docs/protocol.md), and
@@ -125,9 +136,10 @@ See the [API reference](docs/api.md), [ptyd protocol](docs/protocol.md), and
 
 ## Security
 
-An authenticated Access user gets a full shell under the service's Unix
-account. Use a dedicated account without passwordless sudo. Separating
-terminal lists by email does not provide system isolation.
+Admins can open a shell; other users can run configured commands and interact
+with shared terminals. All programs run under the service's Unix account.
+Command selection and terminal ownership do not provide system isolation.
+Use a dedicated account without passwordless sudo.
 
 In production, use Cloudflare Access and set `hosts`. The `insecure` mode is
 for local development only and requires a loopback listening address. Do not
@@ -144,7 +156,8 @@ previews use a CSP `sandbox` policy.
 ## Contributing and license
 
 See [CONTRIBUTING.md](CONTRIBUTING.md) for local development, issue reports,
-and pull requests. Report vulnerabilities through the private channel in
+and pull requests, and the [code of conduct](CODE_OF_CONDUCT.md) for how we
+work together. Report vulnerabilities through the private channel in
 [SECURITY.md](SECURITY.md).
 
 codeenv is [MIT licensed](LICENSE). Bundled dependencies retain their own

@@ -2,9 +2,10 @@
 
 ## Intended use
 
-codeenv is for a personal server or a trusted team. Every authenticated user
-can run a full shell under the same Unix account. Terminal ownership by email
-is not an operating-system security boundary. The explorer's `root` setting
+codeenv is for a personal server or a trusted team. Admins can open a shell;
+other users can run configured commands and interact with shared terminals.
+All programs run under the same Unix account. Command selection and terminal
+ownership by email are not operating-system security boundaries. The explorer's `root` setting
 does not restrict shell commands.
 
 Use Cloudflare Access, configure allowed hosts, and run under a dedicated

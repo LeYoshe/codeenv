@@ -404,7 +404,7 @@ mod tests {
         let hmac_token = jsonwebtoken::encode(
             &header,
             &serde_json::json!({"iss": issuer, "aud": "aud1", "exp": expires, "email": "a@b.c"}),
-            &jsonwebtoken::EncodingKey::from_secret(b"x"),
+            &jsonwebtoken::EncodingKey::from_secret(b"x").unwrap(),
         )
         .unwrap();
         assert!(verifier.verify(&hmac_token).await.is_err());

@@ -20,11 +20,12 @@ set `RUST_LOG=codeenv=debug` when starting codeenv.
 | `data_dir` | The service account must be able to write to this directory. |
 | `binding` | Check the address and whether another process already uses the port. |
 | `ptyd did not start` | Read `ptyd.log`. Check permissions and the length of the `data_dir` path. |
-| `speaks protocol` | The running daemon is incompatible with the new server. See the restart procedure below. |
+| `speaks protocol` | The running daemon cannot replace itself or is newer than the server. See the restart procedure below. |
+| `ptyd did not come back after the upgrade` | The new daemon failed to start. Read `ptyd.log`; the old one keeps running if its replacement could not start. |
 
 Restart codeenv after configuration changes. `scrollback` is applied when the
-daemon starts: changing it also requires restarting the daemon, which closes
-existing terminals.
+daemon starts or is replaced. To apply a new value without closing terminals,
+run `codeenv ptyd-upgrade --socket data_dir/ptyd.sock --scrollback N`.
 
 ## Access is denied
 
@@ -167,6 +168,12 @@ hidden file named `.name.ce-upload-id` in the destination folder. Before
 deleting it manually, make sure the upload has finished or been abandoned.
 
 ## Restart the daemon
+
+Normally this is not needed: starting a newer codeenv replaces the daemon in
+place, and `codeenv ptyd-upgrade --socket data_dir/ptyd.sock` does the same by
+hand. Stop the daemon only when it cannot replace itself (the
+[changelog](../CHANGELOG.md) says when a version requires it) or to recover one
+that is stuck.
 
 This closes all affected terminals. Finish running commands first. Under the
 service's Unix account:

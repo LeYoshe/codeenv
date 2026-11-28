@@ -43,6 +43,7 @@
     newfile: '<svg viewBox="0 0 24 24"><path d="M14 3H7a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h10a2 2 0 0 0 2-2V8z"/><path d="M14 3v5h5M12 11v6M9 14h6"/></svg>',
     newfolder: '<svg viewBox="0 0 24 24"><path d="M3 7a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z"/><path d="M12 10v6M9 13h6"/></svg>',
     code: '<svg viewBox="0 0 24 24"><path d="M9 8l-4 4 4 4M15 8l4 4-4 4"/></svg>',
+    share: '<svg viewBox="0 0 24 24"><circle cx="9" cy="8" r="3"/><path d="M3 20a6 6 0 0 1 12 0M16 5.2a3 3 0 0 1 0 5.6M18 14.5a6 6 0 0 1 3 5.5"/></svg>',
   };
   const icon = (name) => element("span", { html: ICON[name], style: { display: "contents" } });
 
@@ -280,15 +281,28 @@
       this.tab = makeTab(this, {
         title: this.info()?.title || "terminal",
         cls: "connecting",
-        closeTitle: "Close terminal (right-click to hide the tab and keep it running)",
+        closeTitle: "Close tab (the terminal keeps running; end it from the Terminals list)",
         onDblClick: (title) => startRename(this.id, title),
         onContextMenu: (e) => showTermMenu(e.clientX, e.clientY, this.id),
       });
+      // Experimental conversation view, offered when the server enables it.
+      this.chat = state.me?.chat && this.info()?.agent
+        ? CodeenvChat.mount({
+            container: this.el,
+            id,
+            element,
+            toast,
+            onMode: (mode) => {
+              if (mode === "terminal") requestAnimationFrame(() => (this.fitNow(), state.active === id && this.term.focus()));
+            },
+          })
+        : null;
       this.connect();
     }
 
     focus() {
-      this.term.focus();
+      if (this.chat?.visible) this.chat.focus();
+      else this.term.focus();
     }
 
     info() {
@@ -440,6 +454,7 @@
     }
 
     dispose() {
+      this.chat?.destroy();
       this.closed = true;
       clearTimeout(this.retryTimer);
       this.ws?.close();
@@ -517,7 +532,7 @@
             { label: "Reload from disk", icon: "code", run: () => this.reload() },
             { label: "Download", icon: "download", run: () => downloadPath(this.path) },
             { label: "Copy path", icon: "copy", run: () => copyText(this.path) },
-            { label: "Terminal in this folder", icon: "term", run: () => newTerminal(parentOf(this.path)) },
+            state.me.admin && { label: "Terminal in this folder", icon: "term", run: () => newTerminal(parentOf(this.path)) },
             "-",
             { label: "Close", icon: "close", run: () => closeTab(this.id) },
           ]),
@@ -939,25 +954,12 @@
     if (window.matchMedia("(max-width: 760px)").matches) document.body.classList.remove("sidebar-open");
   }
 
-  /** Closing a terminal's tab ends the terminal (asking first if a program
-   *  other than the shell is running). `{ keep: true }` only hides the tab. */
-  async function closeTab(id, { keep = false } = {}) {
+  /** Closing a tab only hides it. A terminal keeps running until someone
+   *  ends it from the Terminals list, so it can be resumed later. */
+  function closeTab(id) {
     const view = state.views.get(id);
     if (!view) return;
     if (view.dirty && !confirm(`“${basename(view.path)}” has unsaved changes. Close anyway?`)) return;
-    if (view.kind === "term" && !keep && !view.closed) {
-      // Fresh state: the periodic refresh may predate the command just typed.
-      await refreshTerms();
-      const terminal = view.info();
-      if (terminal && terminal.command && !SHELLS.has(terminal.command) && !confirm(`“${terminal.command}” is still running in “${terminal.title}”. Close the terminal anyway?`))
-        return;
-      try {
-        await api("DELETE", `/api/terminals/${id}`);
-      } catch (e) {
-        if (e.status !== 404) return toast(e.message, "error");
-      }
-      state.terms = state.terms.filter((x) => x.id !== id);
-    }
     removeTab(id);
   }
 
@@ -1002,12 +1004,88 @@
     store.set("tabs", { order: state.order, active: state.active });
   }
 
-  async function newTerminal(cwd = currentDir(), command = "", title = "") {
+  /** Asks whether to resume a running terminal or start a named one, then
+   *  opens it. `button` is the command to run; without one, an admin gets a
+   *  shell and anyone else picks a command. The session ends with its
+   *  command. */
+  async function newTerminal(cwd = currentDir(), button = null, title = "") {
+    if (!button && !state.me.admin) return pickCommand(cwd);
+    const choice = await askSession({ cwd, title });
+    if (!choice) return;
+    if (choice.resume) {
+      openTab(choice.resume);
+      return;
+    }
     try {
-      const terminal = await api("POST", "/api/terminals", { cwd, command, title });
+      const terminal = await api("POST", "/api/terminals", { cwd, button: button?.id, title: choice.title, shared: choice.shared });
       state.terms.push(terminal);
       openTab(terminal.id);
       renderTermList();
+    } catch (e) {
+      toast(e.message, "error");
+    }
+  }
+
+  /** Resolves to `{ resume: id }`, `{ title, shared }`, or null when cancelled. */
+  function askSession({ cwd, title }) {
+    const dialog = $("#session-dialog");
+    const form = $("#session-form");
+    const label = form.elements.label;
+    // The name is left empty on purpose: a terminal is named when it is created.
+    label.value = "";
+    label.placeholder = title || basename(cwd) || "e.g. Slides";
+    const sharedBox = form.elements.shared;
+    sharedBox.checked = store.get("shareNew", true);
+    // Where private terminals are not allowed, everything is shared.
+    sharedBox.closest("label").hidden = !state.me.admin;
+    // Terminals this browser has no tab for: hidden ones, and shared ones
+    // started by someone else.
+    const resumable = state.terms.filter((terminal) => !state.views.has(terminal.id));
+    $("#session-resume").hidden = !resumable.length;
+    let result = null;
+    const finish = (value) => {
+      result = value;
+      dialog.close();
+    };
+    $("#session-resume-list").replaceChildren(
+      ...resumable.map((terminal) =>
+        element(
+          "li",
+          { title: terminal.cwd, onclick: () => finish({ resume: terminal.id }) },
+          element("span", { class: `status-dot ${terminal.clients > 0 ? "attached" : ""}` }),
+          element("span", { class: "main" }, element("span", { class: "title" }, terminal.title), element("span", { class: "sub" }, terminalSubtitle(terminal))),
+          terminal.shared ? element("span", { class: "badge shared" }, "shared") : null,
+        ),
+      ),
+    );
+    form.onsubmit = (e) => {
+      e.preventDefault();
+      const shared = !state.me.admin || sharedBox.checked;
+      if (state.me.admin) store.set("shareNew", shared);
+      finish({ title: label.value.trim(), shared });
+    };
+    $("#session-cancel").onclick = () => dialog.close();
+    return new Promise((resolve) => {
+      dialog.addEventListener("close", () => resolve(result), { once: true });
+      dialog.showModal();
+      label.focus();
+      label.select();
+    });
+  }
+
+  function isMine(terminal) {
+    return terminal.owner === state.me.email;
+  }
+
+  function terminalSubtitle(terminal) {
+    const where = prettyPath(terminal.cwd);
+    return isMine(terminal) ? where : `${terminal.owner.split("@")[0]} · ${where}`;
+  }
+
+  async function setShared(id, shared) {
+    try {
+      await api("PATCH", `/api/terminals/${id}`, { shared });
+      await refreshTerms();
     } catch (e) {
       toast(e.message, "error");
     }
@@ -1061,6 +1139,10 @@
     } catch (e) {
       return;
     }
+    const visible = new Set(state.terms.map((terminal) => terminal.id));
+    for (const [id, view] of state.views) {
+      if (view.kind === "term" && !visible.has(id)) removeTab(id);
+    }
     for (const terminal of state.terms) state.views.get(terminal.id)?.setTitle(terminal.title);
     renderTermList();
   }
@@ -1076,11 +1158,12 @@
     }
     ul.replaceChildren(
       ...state.terms.map((terminal) => {
+        const canShare = isMine(terminal) && state.me.admin;
         const busy = terminal.command && !SHELLS.has(terminal.command);
         const title = element("span", { class: "title" }, terminal.title);
         const killBtn = element("button", {
           class: "icon-btn sm",
-          title: "Terminate terminal",
+          title: "End terminal",
           html: ICON.trash,
           onclick: (e) => {
             e.stopPropagation();
@@ -1090,8 +1173,8 @@
         return element(
           "li",
           {
-            class: state.active === terminal.id ? "active" : "",
-            title: `${terminal.title}\n${terminal.cwd}\n${terminal.clients} connection(s)`,
+            class: `${state.active === terminal.id ? "active" : ""} ${isMine(terminal) ? "" : "foreign"}`,
+            title: `${terminal.title}\n${terminal.cwd}\n${isMine(terminal) ? "yours" : `started by ${terminal.owner}`}${terminal.shared ? ", shared" : ", private"}\n${terminal.clients} connection(s)`,
             onclick: () => openTab(terminal.id),
             oncontextmenu: (e) => {
               e.preventDefault();
@@ -1099,11 +1182,23 @@
             },
           },
           element("span", { class: `status-dot ${terminal.clients > 0 ? "attached" : ""}` }),
-          element("span", { class: "main" }, title, element("span", { class: "sub" }, prettyPath(terminal.cwd))),
+          element("span", { class: "main" }, title, element("span", { class: "sub" }, terminalSubtitle(terminal))),
           busy ? element("span", { class: "badge busy" }, terminal.command) : null,
+          terminal.shared ? element("span", { class: "badge shared" }, "shared") : null,
           element(
             "span",
             { class: "actions" },
+            canShare
+              ? element("button", {
+                  class: "icon-btn sm",
+                  title: terminal.shared ? "Make private" : "Share with everyone",
+                  html: ICON.share,
+                  onclick: (e) => {
+                    e.stopPropagation();
+                    setShared(terminal.id, !terminal.shared);
+                  },
+                })
+              : null,
             element("button", {
               class: "icon-btn sm",
               title: "Rename",
@@ -1141,6 +1236,7 @@
   function showTermMenu(x, y, id) {
     const terminal = state.terms.find((x) => x.id === id);
     const open = state.views.has(id);
+    const canShare = terminal && isMine(terminal) && state.me.admin;
     showMenu(x, y, [
       !open && { label: "Open", icon: "term", run: () => openTab(id) },
       {
@@ -1152,11 +1248,12 @@
           startRename(id, view.titleEl);
         },
       },
+      canShare && { label: terminal.shared ? "Make private" : "Share with everyone", icon: "share", run: () => setShared(id, !terminal.shared) },
       terminal && { label: "New terminal in this folder", icon: "plus", run: () => newTerminal(terminal.cwd) },
       terminal && { label: "Copy folder path", icon: "copy", run: () => copyText(terminal.cwd) },
-      open && { label: "Hide tab (keep terminal running)", icon: "close", run: () => closeTab(id, { keep: true }) },
+      open && { label: "Close tab (terminal keeps running)", icon: "close", run: () => closeTab(id) },
       "-",
-      { label: "Close terminal", icon: "trash", danger: true, run: () => killTerminal(id) },
+      { label: "End terminal", icon: "trash", danger: true, run: () => killTerminal(id) },
     ]);
   }
 
@@ -1229,6 +1326,7 @@
     rootEl.textContent = `\u200e${prettyPath(state.viewRoot)}\u200e`;
     rootEl.title = state.viewRoot;
     $("#fs-up").disabled = state.viewRoot === state.me.root;
+    syncWatch();
   }
 
   function treeRow(path, entry, depth, open) {
@@ -1260,7 +1358,7 @@
           if (entry.dir) toggleDir(path);
           else openEditor(path, { focus: false });
         },
-        ondblclick: () => (entry.dir ? newTerminal(path) : openEditor(path)),
+        ondblclick: () => (entry.dir ? state.me.admin && newTerminal(path) : openEditor(path)),
         oncontextmenu: (ev) => {
           ev.preventDefault();
           select(path, entry.dir);
@@ -1491,6 +1589,64 @@
     store.set("tree", { viewRoot: state.viewRoot, expanded: [...state.expanded].slice(-200), hidden: state.showHidden });
   }
 
+  // Folders on screen are watched by the server, which reports changes made
+  // by agents, shells and other users.
+  const watch = { socket: null, sent: "", failures: 0, timer: null };
+
+  function syncWatch() {
+    const socket = watch.socket;
+    if (!socket || socket.readyState !== WebSocket.OPEN) return;
+    const message = JSON.stringify({ dirs: [state.viewRoot, ...[...state.expanded].filter((p) => isUnder(p, state.viewRoot))] });
+    if (message === watch.sent) return;
+    socket.send(message);
+    watch.sent = message;
+  }
+
+  function connectWatch() {
+    const protocol = location.protocol === "https:" ? "wss" : "ws";
+    const socket = new WebSocket(`${protocol}://${location.host}/api/fs/watch`);
+    watch.socket = socket;
+    watch.sent = "";
+    socket.onopen = () => {
+      const reconnected = watch.failures > 0;
+      watch.failures = 0;
+      syncWatch();
+      // Changes made while disconnected were not reported.
+      if (reconnected) refreshTree();
+    };
+    socket.onmessage = (event) => {
+      try {
+        const { changed } = JSON.parse(event.data);
+        if (changed) reloadDir(changed);
+      } catch {}
+    };
+    socket.onclose = () => {
+      watch.socket = null;
+      clearTimeout(watch.timer);
+      watch.timer = setTimeout(connectWatch, Math.min(30000, 1000 * 2 ** watch.failures++));
+    };
+  }
+
+  /** Re-reads a folder without the loading state, so the tree does not flicker. */
+  async function reloadDir(path) {
+    if (!state.listings.has(path)) return;
+    // Rebuilding the tree would discard what is being typed in a rename or
+    // create field.
+    if (document.activeElement?.matches?.("#tree input")) {
+      setTimeout(() => reloadDir(path), 1000);
+      return;
+    }
+    try {
+      const listing = await api("GET", `/api/fs?path=${encodeURIComponent(path)}`);
+      const entry = state.listings.get(path);
+      if (!entry) return;
+      entry.entries = listing.entries;
+      entry.truncated = listing.truncated;
+      entry.error = null;
+      renderTree();
+    } catch {}
+  }
+
   async function refreshTree() {
     const dirs = [state.viewRoot, ...[...state.expanded].filter((p) => isUnder(p, state.viewRoot))];
     state.listings.clear();
@@ -1504,7 +1660,7 @@
     const activeTerm = active?.kind === "term" ? active : null;
     showMenu(x, y, [
       !isDir && { label: mediaKind(path) ? "View" : "Open in editor", icon: "code", run: () => openEditor(path), hint: "click" },
-      { label: "Open terminal here", icon: "term", run: () => newTerminal(dir), hint: isDir ? "double-click" : null },
+      state.me.admin && { label: "Open terminal here", icon: "term", run: () => newTerminal(dir), hint: isDir ? "double-click" : null },
       buttons.length && { section: `Run in ${basename(dir)}/` },
       ...buttons.map((b) => ({ label: b.name, color: b.color || COLORS[0], run: () => runButton(b, dir) })),
       "-",
@@ -1565,7 +1721,7 @@
         if (currentRow?.entry.dir) toggleDir(currentRow.path);
         break;
       case "Enter":
-        if (currentRow) currentRow.entry.dir ? newTerminal(currentRow.path) : openEditor(currentRow.path);
+        if (currentRow) currentRow.entry.dir ? state.me.admin && newTerminal(currentRow.path) : openEditor(currentRow.path);
         break;
       case "F2":
         if (currentRow) startRenameEntry(currentRow.path);
@@ -1594,7 +1750,18 @@
 
   function runButton(button, dir) {
     const cwd = button.cwd && dir === undefined ? button.cwd : dir ?? currentDir();
-    newTerminal(cwd, button.command, button.name);
+    newTerminal(cwd, button, button.name);
+  }
+
+  /** What "new terminal" means without a shell: a menu of the commands. */
+  function pickCommand(cwd) {
+    const buttons = allButtons();
+    if (!buttons.length) return toast("No commands are set up", "error");
+    if (buttons.length === 1) return runButton(buttons[0], cwd);
+    showMenu(Math.max(8, innerWidth / 2 - 110), innerHeight / 3, [
+      { section: `Run in ${basename(cwd)}/` },
+      ...buttons.map((b) => ({ label: b.name, color: b.color || COLORS[0], run: () => runButton(b, cwd) })),
+    ]);
   }
 
   function renderButtons() {
@@ -1616,7 +1783,7 @@
                 { label: `Run in ${basename(currentDir())}/`, icon: "play", run: () => runButton(button, currentDir()) },
                 "-",
                 !button.global && { label: "Edit", icon: "edit", run: () => editButton(button) },
-                { label: "Duplicate", icon: "copy", run: () => editButton({ ...button, id: "", global: false, name: `${button.name} (copy)` }) },
+                state.me.admin && { label: "Duplicate", icon: "copy", run: () => editButton({ ...button, id: "", global: false, name: `${button.name} (copy)` }) },
                 !button.global && { label: "Delete", icon: "trash", danger: true, run: () => deleteButton(button) },
               ]);
             },
@@ -1626,7 +1793,7 @@
           button.global ? icon("lock") : null,
         ),
       ),
-      element("button", { class: "cmd-btn add", title: "Add command", onclick: () => editButton(null) }, "+ Command"),
+      ...(state.me.admin ? [element("button", { class: "cmd-btn add", title: "Add command", onclick: () => editButton(null) }, "+ Command")] : []),
     );
   }
 
@@ -1639,6 +1806,7 @@
     form.name.value = button?.name || "";
     form.command.value = button?.command || "";
     form.cwd.value = button?.cwd || "";
+    form.agent.checked = !!button?.agent;
     const color = button?.color || COLORS[0];
     const colors = $(".colors", form);
     colors.replaceChildren(
@@ -1683,6 +1851,7 @@
         command: form.command.value.trim(),
         cwd: form.cwd.value.trim(),
         color: form.color.value,
+        agent: form.agent.checked,
       };
       const list = editedButton ? state.me.buttons.map((x) => (x.id === editedButton.id ? button : x)) : [...state.me.buttons, button];
       if (await saveButtons(list)) dialog.close();
@@ -2205,11 +2374,10 @@
       list.replaceChildren(element("li", { class: "empty" }, "No servers listening on localhost."));
       return;
     }
-    // Ports started from the user's terminals first: those are the ones they
-    // are looking for. Everything else (system services…) is folded.
-    const mine = state.ports.filter((port) => port.terminal);
-    const others = state.ports.filter((port) => !port.terminal);
-    const othersOpen = store.get("portsOthersOpen", false);
+    // Ports started from a terminal first, then the other listeners. All of
+    // them are shown: a server started by an agent often has no terminal we
+    // can attribute it to.
+    const ordered = [...state.ports.filter((port) => port.terminal), ...state.ports.filter((port) => !port.terminal)];
     const item = (port) => {
       // "/very/long/path/to/python3 -m http.server" → "python3 -m http.server"
       const [argv0, ...rest] = (port.cmdline || "").split(" ");
@@ -2270,27 +2438,7 @@
         port.cwd ? element("div", { class: "port-cwd" }, prettyPath(port.cwd)) : null,
       );
     };
-    const nodes = [
-      ...mine.map(item),
-      !mine.length ? element("li", { class: "empty" }, "No servers started from your terminals.") : null,
-      others.length
-        ? element(
-            "li",
-            {
-              class: "port-group",
-              onclick: () => {
-                store.set("portsOthersOpen", !othersOpen);
-                renderPorts();
-              },
-            },
-            element("span", { html: ICON.chev, style: { display: "contents" } }),
-            `Other processes (${others.length})`,
-          )
-        : null,
-      ...(othersOpen ? others.map(item) : []),
-    ];
-    list.replaceChildren(...nodes.filter(Boolean));
-    list.querySelector(".port-group")?.classList.toggle("open", othersOpen);
+    list.replaceChildren(...ordered.map(item));
   }
 
   // ---------------------------------------------------------- context menu
@@ -2347,7 +2495,7 @@
     const items = [
       { kind: "Action", label: "New terminal", hint: prettyPath(currentDir()), run: () => newTerminal() },
       { kind: "Action", label: "Search files", hint: "Alt+Shift+F", run: openSearch },
-      { kind: "Action", label: "New command…", run: () => editButton(null) },
+      state.me.admin && { kind: "Action", label: "New command…", run: () => editButton(null) },
       { kind: "Action", label: "New file…", hint: prettyPath(currentDir()), run: () => startCreate(currentDir(), false) },
       { kind: "Action", label: "New folder…", hint: prettyPath(currentDir()), run: () => startCreate(currentDir(), true) },
       { kind: "Action", label: "Upload files…", hint: prettyPath(currentDir()), run: () => pickUpload(currentDir(), false) },
@@ -2365,7 +2513,7 @@
       ...(forwardingEnabled()
         ? state.ports.map((port) => ({ kind: "Port", label: `${port.port}  ${port.process || ""}`, hint: portUrl(port.port), run: () => openPort(port.port) }))
         : []),
-    ];
+    ].filter(Boolean);
     const q = query.trim();
     if (forwardingEnabled() && /^\d{1,5}$/.test(q)) {
       items.unshift({ kind: "Port", label: `Open port ${q}`, hint: portUrl(+q), run: () => openPort(+q) });
@@ -2817,7 +2965,13 @@
       return;
     }
     document.title = `${state.me.name} · codeenv`;
-    $("#host-name").textContent = state.me.name;
+    const hostName = $("#host-name");
+    hostName.textContent = state.me.name;
+    hostName.title = state.me.name;
+    // A stable colour per machine, so the tabs of several machines differ.
+    let hue = 0;
+    for (const char of state.me.name) hue = (hue * 31 + char.charCodeAt(0)) % 360;
+    hostName.style.setProperty("--host-hue", hue);
     $("#empty-title").textContent = state.me.name;
     $("#user").textContent = state.me.email;
     $("#user").title = `Signed in as ${state.me.email}`;
@@ -2841,6 +2995,7 @@
     await loadDir(state.viewRoot);
     await Promise.all([...state.expanded].map((p) => loadDir(p).then((l) => l.error && state.expanded.delete(p))));
     renderTree();
+    connectWatch();
 
     // Terminals: reopen the tabs of the last visit that still exist.
     await refreshTerms();

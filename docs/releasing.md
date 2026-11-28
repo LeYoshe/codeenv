@@ -19,9 +19,13 @@ These settings cannot be enabled just by adding files to the repository:
 6. Check the `github-pages` environment. Its deployment branch rules should
    allow `main`.
 
-Dependabot version update PRs are paused with `open-pull-requests-limit: 0`
-in `.github/dependabot.yml`. Set a positive limit for each ecosystem when
-repository setup is complete.
+Dependabot keeps at most five version update PRs open per ecosystem, checking
+weekly (`.github/dependabot.yml`). The **Dependency audit** workflow checks `Cargo.lock`
+against the RustSec advisory database on changes to it and every Monday. A
+reported vulnerability means a published advisory applies to a locked version.
+Read the advisory and update the affected dependency, for example with
+`cargo update -p <crate>`. The job can also fail to install the audit tool or
+fetch its database; inspect its logs before treating a failure as a vulnerability.
 
 The site workflow deploys only `site/`, not the running terminal app. It has
 no backend and needs no Cloudflare setup. Relative asset paths work under
@@ -57,7 +61,8 @@ rather than dropping its attribution.
 ## Publish a version
 
 1. Update `version` in `Cargo.toml`, run `cargo check` to update `Cargo.lock`,
-   and include any protocol or deployment changes in the docs.
+   and move the "Unreleased" entries of `CHANGELOG.md` under the new version,
+   with any upgrade steps. The docs describe the current version only.
 2. Merge after CI passes.
 3. Tag that commit with the matching version and push the tag:
 

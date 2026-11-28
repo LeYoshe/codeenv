@@ -9,7 +9,8 @@ const assert = require('node:assert/strict');
 
 const repository = path.resolve(__dirname, '../..');
 const binary = process.env.CODEENV_BINARY || path.join(repository, 'target/debug/codeenv');
-const media = path.join(repository, 'site/media');
+const media = process.env.CODEENV_MEDIA_DIR || path.join(repository, 'site/media');
+const shellQuote = text => "'" + text.replaceAll("'", "'\\''") + "'";
 const pause = ms => new Promise(resolve => setTimeout(resolve, ms));
 const processes = [];
 let browser, temporary;
@@ -60,11 +61,19 @@ async function waitFor(check, child) {
     ['Done. Running the tests to be sure.', 'Bash', { command: 'python3 -m unittest -v 2>&1 | tail -5' }],
     ['`greeting()` now has a docstring, and both tests pass.'],
   ];
+  let verifiedTools = false;
   const model = http.createServer((request, response) => {
     let body = '';
     request.on('data', chunk => body += chunk);
     request.on('end', async () => {
-      const turn = Math.min(JSON.parse(body).messages.length >> 1, steps.length - 1);
+      const messages = JSON.parse(body).messages;
+      const turn = Math.min(messages.length >> 1, steps.length - 1);
+      if (turn === steps.length - 1) {
+        const result = messages.at(-1).content.find(block => block.type === 'tool_result');
+        const edited = await fs.readFile(serverFile, 'utf8');
+        verifiedTools = edited.includes('"""Return a friendly greeting for name."""')
+          && /Ran 2 tests/.test(result?.content || '') && /\bOK\b/.test(result?.content || '');
+      }
       const [text, tool, input] = steps[turn];
       const send = event => response.write(`data: ${JSON.stringify(event)}\n\n`);
       response.writeHead(200, { 'content-type': 'text/event-stream' });
@@ -85,7 +94,7 @@ async function waitFor(check, child) {
   await new Promise(resolve => model.listen(0, '127.0.0.1', resolve));
   processes.push({ exitCode: null, kill() { model.close(); model.closeAllConnections(); }, once(_, done) { done(); } });
   const config = path.join(temporary, 'config.toml');
-  await fs.writeFile(config, `listen = "127.0.0.1:${port}"\nname = "demo workspace"\nroot = ${JSON.stringify(workspace)}\ndata_dir = ${JSON.stringify(data)}\nshell = ${JSON.stringify(shell)}\n[auth]\nmode = "insecure"\nuser = "demo@example.com"\n[chat]\nenabled = true\nanthropic_upstream = "http://127.0.0.1:${model.address().port}"\n[[buttons]]\nname = "Run tests"\ncommand = "python3 -m unittest -v"\ncolor = "#3fb950"\n[[buttons]]\nname = "Demo agent"\ncommand = ${JSON.stringify('python3 ' + path.join(repository, 'tools/browser/demo-agent.py'))}\ncolor = "#58a6ff"\nagent = true\n`);
+  await fs.writeFile(config, `listen = "127.0.0.1:${port}"\nname = "demo workspace"\nroot = ${JSON.stringify(workspace)}\ndata_dir = ${JSON.stringify(data)}\nshell = ${JSON.stringify(shell)}\n[auth]\nmode = "insecure"\nuser = "demo@example.com"\n[chat]\nenabled = true\nanthropic_upstream = "http://127.0.0.1:${model.address().port}"\n[[buttons]]\nname = "Run tests"\ncommand = "python3 -m unittest -v"\ncolor = "#3fb950"\n[[buttons]]\nname = "Demo agent"\ncommand = ${JSON.stringify('python3 ' + shellQuote(path.join(repository, 'tools/browser/demo-agent.py')))}\ncolor = "#58a6ff"\nagent = true\n`);
   const daemon = start(['ptyd', '--socket', path.join(data, 'ptyd.sock'), '--scrollback', '100']);
   await waitFor(() => daemon.log.includes('listening on'), daemon);
   const server = start(['-c', config]);
@@ -166,6 +175,7 @@ async function waitFor(check, child) {
   await pause(3500);
   await demo.screenshot({ path: path.join(media, 'chat.png') });
   assert.deepEqual(errors, []);
+  assert(verifiedTools, 'the demo must actually edit the file and pass its tests');
   const video = demo.video();
   await recording.close();
   await video.saveAs(path.join(media, 'demo.webm'));

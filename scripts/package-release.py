@@ -19,6 +19,15 @@ TARGETS = {
 }
 
 
+# These published crates omit the repository's LICENSE.md. Pin the fallback
+# to the reviewed versions; a later release must be checked independently.
+OBJC2_LICENSE_SOURCE = "https://raw.githubusercontent.com/madsmtm/objc2/7b1abfd750a2cacaea71d6a56ecfb83cb7de560b/LICENSE.md"
+MISSING_LICENSES = {
+    ("objc2-core-foundation", "0.3.2"): ("objc2-0.3.2.md", OBJC2_LICENSE_SOURCE),
+    ("objc2-core-services", "0.3.2"): ("objc2-0.3.2.md", OBJC2_LICENSE_SOURCE),
+}
+
+
 def dependency_notices(target):
     metadata = json.loads(subprocess.check_output(
         ["cargo", "metadata", "--locked", "--offline", "--format-version", "1",
@@ -45,6 +54,12 @@ def dependency_notices(target):
         heading = f"{package['name']} {package['version']} — {package.get('license') or 'see license file'}"
         sections.append(heading + "\n" + (package.get("repository") or "") + "\n")
         if not licenses:
+            fallback = MISSING_LICENSES.get((package["name"], package["version"]))
+            if fallback:
+                filename, source = fallback
+                notice = (ROOT / "scripts/licenses" / filename).read_text().strip()
+                sections.append(f"--- {source} ---\n{notice}\n")
+                continue
             # Keep metadata visible rather than silently omitting a dependency.
             raise RuntimeError(f"No license text found for {heading}")
         for path in licenses:

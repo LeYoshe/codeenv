@@ -28,6 +28,9 @@ This creates `site/media/workspace.png`, `terminal.png`, `search.png`,
 files, runs real Python tests, edits a file, and searches the sample project.
 The conversation view is recorded with a scripted stand-in for the agent
 (`demo-agent.py`) and a scripted model, so no account or network is needed.
+The capture checks the edited file and test output before accepting the recording.
+Set `CODEENV_MEDIA_DIR` to write the screenshots and WebM to another directory
+when checking the script without replacing the published media.
 Processes and temporary data are cleaned up when it finishes.
 
 Create an MP4 alternative with FFmpeg, from the repository root:

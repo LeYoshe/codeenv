@@ -72,14 +72,19 @@ svg { width: 16px; height: 16px; fill: none; stroke: currentColor; stroke-width:
   min-width: 0;
 }
 #host-name {
+  min-width: 0;
+  max-width: min(30vw, 24rem);
+  overflow: hidden;
+  text-overflow: ellipsis;
   padding: 3px 10px;
   border-radius: 999px;
   font-size: 13px;
   color: #fff;
   background: hsl(var(--host-hue, 210) 55% 38%);
 }
-#brand { display: flex; align-items: center; gap: 8px; font-weight: 600; color: var(--text-strong); white-space: nowrap; margin-right: 6px; }
+#brand { min-width: 0; display: flex; align-items: center; gap: 8px; font-weight: 600; color: var(--text-strong); white-space: nowrap; margin-right: 6px; }
 .brand-mark {
+  flex: none;
   font: 700 12px/1 var(--font-mono);
   color: var(--green-soft);
   background: var(--surface-3);

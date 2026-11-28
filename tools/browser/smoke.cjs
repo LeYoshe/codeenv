@@ -132,6 +132,24 @@ const json = obj => frame(1, JSON.stringify(obj));
   assert.equal(missingTerminal.status, 404);
   assert.equal(missingTerminal.body.error, 'terminal not found');
   console.log('PASS English page language, labels, and API errors');
+  await ui.route('**/api/me', async route => {
+    const response = await route.fetch();
+    await route.fulfill({ response, json: { ...await response.json(), name: 'production-development-machine-with-a-long-name' } });
+  });
+  await ui.setViewportSize({ width: 320, height: 700 });
+  await ui.reload();
+  await ui.locator('#host-name', { hasText: 'production-development' }).waitFor();
+  const headerFits = await ui.evaluate(() => {
+    const name = document.querySelector('#host-name').getBoundingClientRect();
+    const search = document.querySelector('#open-palette').getBoundingClientRect();
+    return name.width > 0 && name.left >= 0 && search.right <= innerWidth && name.right <= search.left;
+  });
+  assert(headerFits, 'machine name must leave the mobile header controls visible');
+  await ui.unroute('**/api/me');
+  await ui.setViewportSize({ width: 1280, height: 720 });
+  await ui.reload();
+  console.log('PASS long machine names fit beside mobile header controls');
+
   await ui.locator('.node.file .name', { hasText: /^note.txt$/ }).click();
   await ui.locator('.cm-content').fill('hello edited\n');
   await ui.getByRole('button', { name: /^Save/ }).click();

@@ -20,8 +20,8 @@ It also applies to people who represent the project in public.
 
 Use GitHub's private reporting on this repository (Security → Report a
 vulnerability) and write "conduct" in the title, or contact a maintainer
-through their GitHub profile. Reports are read by the maintainers only and
-kept private.
+through their GitHub profile. Please use a private channel rather than
+posting the report in a public issue.
 
 ## What can happen
 

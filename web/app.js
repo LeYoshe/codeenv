@@ -2967,6 +2967,7 @@
     document.title = `${state.me.name} · codeenv`;
     const hostName = $("#host-name");
     hostName.textContent = state.me.name;
+    hostName.title = state.me.name;
     // A stable colour per machine, so the tabs of several machines differ.
     let hue = 0;
     for (const char of state.me.name) hue = (hue * 31 + char.charCodeAt(0)) % 360;

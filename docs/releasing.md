@@ -22,8 +22,10 @@ These settings cannot be enabled just by adding files to the repository:
 Dependabot keeps at most five version update PRs open per ecosystem, checking
 weekly (`.github/dependabot.yml`). The **Dependency audit** workflow checks `Cargo.lock`
 against the RustSec advisory database on changes to it and every Monday. A
-failure there means a published advisory applies to a locked version: update
-that crate with `cargo update -p <crate>`.
+reported vulnerability means a published advisory applies to a locked version.
+Read the advisory and update the affected dependency, for example with
+`cargo update -p <crate>`. The job can also fail to install the audit tool or
+fetch its database; inspect its logs before treating a failure as a vulnerability.
 
 The site workflow deploys only `site/`, not the running terminal app. It has
 no backend and needs no Cloudflare setup. Relative asset paths work under

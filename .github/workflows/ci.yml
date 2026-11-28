@@ -63,6 +63,7 @@ jobs:
           node --check web/chat.js
           node --check tools/codemirror/entry.js
           python3 scripts/check-project.py
+          python3 scripts/test-package-release.py
       - name: Check editor bundle and licenses
         working-directory: tools/codemirror
         run: |

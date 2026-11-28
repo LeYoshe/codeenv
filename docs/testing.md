@@ -3,6 +3,8 @@
 Run the Rust suite with `cargo test --locked`. It includes unit tests and
 integration tests that start the production router on a loopback TCP socket.
 Tests use temporary files and local servers, not a Cloudflare account.
+Run `python3 scripts/test-package-release.py` to check the version-specific
+license fallback used by release packaging.
 
 ## What the tests exercise
 

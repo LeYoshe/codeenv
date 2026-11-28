@@ -440,7 +440,7 @@ async fn handle(
         Request::Screen { id } => match sessions.lock().unwrap().get(&id).cloned() {
             Some(session) => {
                 let screen = session.screen.lock().unwrap();
-                let cols = screen.parser.screen().size().1;
+                let cols = screen.parser.screen().size().1.get();
                 Response {
                     screen: Some(screen.parser.screen().rows(0, cols).collect()),
                     ..Response::ok()
@@ -470,6 +470,11 @@ fn now() -> u64 {
 fn new_id() -> String {
     let bytes: [u8; 6] = rand::random();
     bytes.iter().map(|b| format!("{b:02x}")).collect()
+}
+
+/// vt100 refuses a size of zero; a saved state could hold one.
+fn non_zero(size: u16) -> std::num::NonZeroU16 {
+    std::num::NonZeroU16::new(size).unwrap_or(std::num::NonZeroU16::MIN)
 }
 
 fn pty_size(cols: u16, rows: u16) -> PtySize {
@@ -567,7 +572,11 @@ fn create(sessions: &Sessions, request: CreateRequest, scrollback: usize) -> Res
         master,
         writer: Mutex::new(writer),
         screen: Mutex::new(Screen {
-            parser: vt100::Parser::new(dimensions.rows, dimensions.cols, scrollback),
+            parser: vt100::Parser::new(
+                non_zero(dimensions.rows),
+                non_zero(dimensions.cols),
+                scrollback,
+            ),
             clients: Vec::new(),
             frozen: false,
             epoch: 0,
@@ -814,7 +823,7 @@ fn resize(session: &Session, cols: u16, rows: u16) {
         .unwrap()
         .parser
         .screen_mut()
-        .set_size(dimensions.rows, dimensions.cols);
+        .set_size(non_zero(dimensions.rows), non_zero(dimensions.cols));
 }
 
 /// Bytes that bring a freshly reset terminal to the state of `parser`:
@@ -838,9 +847,9 @@ pub fn snapshot(parser: &mut vt100::Parser) -> Vec<u8> {
         let mut offset = history_rows;
         while offset > 0 {
             screen.set_scrollback(offset);
-            let page_rows = offset.min(rows as usize);
-            for row in screen.rows_formatted(0, cols).take(page_rows) {
-                bytes.extend_from_slice(&row);
+            let page_rows = offset.min(usize::from(rows.get()));
+            for row in screen.rows_formatted(0, cols.get()).take(page_rows) {
+                bytes.extend_from_slice(row.as_bytes());
                 bytes.extend_from_slice(b"\x1b[0m\r\n");
             }
             offset -= page_rows;
@@ -849,10 +858,10 @@ pub fn snapshot(parser: &mut vt100::Parser) -> Vec<u8> {
         if history_rows > 0 {
             // Scroll the last page of history off-screen before the screen
             // is redrawn over it.
-            bytes.extend(std::iter::repeat_n(b'\n', rows as usize));
+            bytes.extend(std::iter::repeat_n(b'\n', usize::from(rows.get())));
         }
     }
-    bytes.extend_from_slice(&screen.state_formatted());
+    bytes.extend_from_slice(screen.state_formatted().as_bytes());
     bytes
 }
 
@@ -1008,7 +1017,7 @@ fn restore(path: &Path, sessions: &Sessions, scrollback: usize) -> Result<usize>
                 continue;
             }
         };
-        let mut parser = vt100::Parser::new(saved.rows, saved.cols, scrollback);
+        let mut parser = vt100::Parser::new(non_zero(saved.rows), non_zero(saved.cols), scrollback);
         parser.process(&screen_bytes);
         let session = Arc::new(Session {
             id: saved.id,
@@ -1064,8 +1073,8 @@ fn prepare_upgrade(sessions: &Sessions, state_path: &Path) -> Result<Vec<Arc<Ses
                     activity: session.activity.load(Ordering::Relaxed),
                     pid: session.pid,
                     fd: session.master.as_raw_fd(),
-                    rows,
-                    cols,
+                    rows: rows.get(),
+                    cols: cols.get(),
                     screen_len: screen_bytes.len() as u64,
                 },
                 screen_bytes,
@@ -1211,7 +1220,7 @@ mod tests {
     /// screen and input modes.
     #[test]
     fn snapshot_roundtrip() {
-        let mut original = vt100::Parser::new(5, 20, 100);
+        let mut original = vt100::Parser::new(non_zero(5), non_zero(20), 100);
         for i in 0..12 {
             original.process(format!("\x1b[31mline {i}\x1b[0m\r\n").as_bytes());
         }
@@ -1219,7 +1228,7 @@ mod tests {
         let screen_bytes = snapshot(&mut original);
         assert_eq!(original.screen().scrollback(), 0);
 
-        let mut restored = vt100::Parser::new(5, 20, 100);
+        let mut restored = vt100::Parser::new(non_zero(5), non_zero(20), 100);
         restored.process(&screen_bytes);
         assert_eq!(restored.screen().contents(), original.screen().contents());
         assert_eq!(
@@ -1245,9 +1254,9 @@ mod tests {
         assert!(history.starts_with("line 0"), "{history:?}");
 
         // Both screen buffers survive, including returning to the shell.
-        let mut original = vt100::Parser::new(5, 20, 100);
+        let mut original = vt100::Parser::new(non_zero(5), non_zero(20), 100);
         original.process(b"history\r\n\x1b[?1049h\x1b[2;3Hvim");
-        let mut restored = vt100::Parser::new(5, 20, 100);
+        let mut restored = vt100::Parser::new(non_zero(5), non_zero(20), 100);
         restored.process(&snapshot(&mut original));
         assert!(restored.screen().alternate_screen());
         assert_eq!(restored.screen().contents(), original.screen().contents());

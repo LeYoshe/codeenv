@@ -11,7 +11,7 @@ readme = "README.md"
 [dependencies]
 anyhow = "1.0.104"
 axum = { version = "0.8.9", features = ["ws"] }
-base64 = "0.22.1"
+base64 = "0.23.1"
 clap = { version = "4.6.7", features = ["derive", "env"] }
 futures-util = { version = "0.3.34", features = ["sink"] }
 grep-matcher = "0.1.9"
@@ -20,7 +20,7 @@ grep-searcher = "0.1.17"
 hyper = { version = "1.12.0", features = ["full"] }
 hyper-util = { version = "0.1.21", features = ["client-legacy", "tokio", "http1"] }
 ignore = "0.4.33"
-jsonwebtoken = { version = "11.1.0", features = ["aws_lc_rs"] }
+jsonwebtoken = { version = "12.0.0", features = ["aws_lc_rs"] }
 libc = "0.2.190"
 mime_guess = "2.0.5"
 notify = "9.0.0"
@@ -37,7 +37,7 @@ tokio-util = { version = "0.7.19", features = ["io"] }
 toml = "1.1.7"
 tracing = "0.1.44"
 tracing-subscriber = { version = "0.3.23", features = ["env-filter"] }
-vt100 = "0.16.2"
+vt100 = "0.18.1"
 walkdir = "2.5.0"
 zip = { version = "9.4.2", default-features = false, features = ["deflate"] }
 

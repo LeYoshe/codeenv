@@ -464,6 +464,44 @@
     }
   }
 
+  /** A session of an agent that speaks ACP: only the conversation, no terminal. */
+  class ConversationView {
+    constructor(id) {
+      this.kind = "conversation";
+      this.id = id;
+      this.el = element("div", { class: "view", "data-id": id });
+      $("#views").append(this.el);
+      this.tab = makeTab(this, {
+        title: this.info()?.title || "agent",
+        closeTitle: "Close tab (the agent keeps running; end it from the Terminals list)",
+        onDblClick: (title) => startRename(this.id, title),
+        onContextMenu: (e) => showTermMenu(e.clientX, e.clientY, this.id),
+      });
+      this.chat = CodeenvChat.mount({ container: this.el, id, element, toast, acp: true });
+    }
+
+    info() {
+      return state.terms.find((terminal) => terminal.id === this.id);
+    }
+
+    setTitle(title) {
+      if (this.titleEl.textContent !== title) this.titleEl.textContent = title;
+      this.tab.title = title;
+    }
+
+    focus() {
+      this.chat.focus();
+    }
+
+    fitNow() {}
+
+    dispose() {
+      this.chat.destroy();
+      this.el.remove();
+      this.tab.remove();
+    }
+  }
+
   // ---------------------------------------------------------------- editor
   let codeMirrorLoading = null;
   /** CodeMirror (~400 kB gzip) is only fetched when a file is first opened. */
@@ -920,7 +958,7 @@
 
   function openTab(id, { focus = true } = {}) {
     if (!state.views.has(id)) {
-      const view = new TerminalView(id);
+      const view = state.terms.find((terminal) => terminal.id === id)?.acp ? new ConversationView(id) : new TerminalView(id);
       state.views.set(id, view);
       if (!state.order.includes(id)) state.order.push(id);
       renderTabs();
@@ -1141,7 +1179,7 @@
     }
     const visible = new Set(state.terms.map((terminal) => terminal.id));
     for (const [id, view] of state.views) {
-      if (view.kind === "term" && !visible.has(id)) removeTab(id);
+      if ((view.kind === "term" || view.kind === "conversation") && !visible.has(id)) removeTab(id);
     }
     for (const terminal of state.terms) state.views.get(terminal.id)?.setTitle(terminal.title);
     renderTermList();

@@ -643,6 +643,8 @@ details[open] > summary > .ci:last-child { transform: rotate(90deg); }
 .chip { display: inline-flex; align-items: center; gap: 6px; padding: 2px 4px 2px 2px; background: var(--surface-3); border: 1px solid var(--border-strong); border-radius: 8px; font-size: 12px; }
 .chip img { width: 24px; height: 24px; object-fit: cover; border-radius: 5px; }
 .chip button { height: 20px !important; min-width: 20px !important; padding: 0 !important; }
+.chat-acp .chat-badge { padding-right: 16px; }
+.chat-usage { margin-left: auto; padding-left: 12px; color: var(--faint); font-size: 11px; white-space: nowrap; }
 @media (max-width: 760px) { .chat-badge { padding-right: 16px; } .view-modes { top: 40px; } }
 
 .ask-option .ask-preview { margin: 6px 0 0; padding: 8px 10px; max-width: 100%; overflow-x: auto; background: var(--bg); border: 1px solid var(--border); border-radius: 6px; color: var(--text); font: 12px/1.25 var(--font-mono); white-space: pre; }

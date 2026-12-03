@@ -1,0 +1,89 @@
+// Drives the real page with a stand-in ACP agent (tests/support/acp_agent.py):
+// no terminal, a permission to give, the cost line. No account or network.
+const fs = require('node:fs/promises');
+const os = require('node:os');
+const path = require('node:path');
+const net = require('node:net');
+const { spawn } = require('node:child_process');
+const { chromium } = require('playwright');
+const assert = require('node:assert/strict');
+
+const repository = path.resolve(__dirname, '../..');
+const binary = process.env.CODEENV_BINARY || path.join(repository, 'target/debug/codeenv');
+const pause = ms => new Promise(resolve => setTimeout(resolve, ms));
+const processes = [];
+let browser, temporary;
+
+function start(args) {
+  const child = spawn(binary, args, { cwd: repository, stdio: ['ignore', 'pipe', 'pipe'] });
+  child.log = '';
+  child.stdout.on('data', data => child.log += data);
+  child.stderr.on('data', data => child.log += data);
+  processes.push(child);
+  return child;
+}
+async function waitFor(check, child, what) {
+  for (let attempt = 0; attempt < 100; attempt++) {
+    if (child.exitCode !== null) throw new Error(child.log);
+    try { if (await check()) return; } catch {}
+    await pause(100);
+  }
+  throw new Error(`${what} did not start: ${child.log}`);
+}
+
+(async () => {
+  temporary = await fs.mkdtemp(path.join(os.tmpdir(), 'codeenv-acp-'));
+  const workspace = path.join(temporary, 'workspace');
+  const data = path.join(temporary, 'data');
+  await fs.mkdir(workspace); await fs.mkdir(data);
+  const probe = net.createServer();
+  await new Promise(resolve => probe.listen(0, '127.0.0.1', resolve));
+  const port = probe.address().port;
+  await new Promise(resolve => probe.close(resolve));
+  const url = `http://127.0.0.1:${port}`;
+  const agent = path.join(repository, 'tests/support/acp_agent.py');
+  const config = path.join(temporary, 'config.toml');
+  await fs.writeFile(config, `listen = "127.0.0.1:${port}"\nroot = ${JSON.stringify(workspace)}\ndata_dir = ${JSON.stringify(data)}\nshell = "/bin/sh"\n[auth]\nmode = "insecure"\nuser = "test@example.com"\n[[buttons]]\nname = "Fake agent"\nmode = "acp"\ncommand = ${JSON.stringify('python3 ' + agent)}\n`);
+  const daemon = start(['ptyd', '--socket', path.join(data, 'ptyd.sock'), '--scrollback', '100']);
+  await waitFor(() => daemon.log.includes('listening on'), daemon, 'The daemon');
+  const server = start(['-c', config]);
+  await waitFor(async () => (await fetch(url + '/api/me')).ok, server, 'The server');
+
+  browser = await chromium.launch({ executablePath: process.env.CHROME_PATH, headless: true });
+  const page = await browser.newPage({ viewport: { width: 1280, height: 800 } });
+  const errors = [];
+  page.on('pageerror', error => errors.push(error.message));
+  page.on('console', message => { if (message.type() === 'error') errors.push(message.text()); });
+  await page.goto(url);
+
+  // The command opens as a conversation. There is no terminal and no switch.
+  await page.locator('.cmd-btn', { hasText: 'Fake agent' }).click();
+  await page.locator('#session-form input[name=label]').fill('Agent');
+  await page.locator('#session-form .primary-btn').click();
+  await page.locator('.chat-acp').waitFor();
+  assert.equal(await page.locator('.xterm-screen').count(), 0, 'an ACP session has no terminal');
+  assert.equal(await page.locator('.view-modes').count(), 0, 'and no terminal/chat switch');
+  await page.locator('.chat-status', { hasText: /^Ready/ }).waitFor();
+
+  await page.locator('.chat-input').fill('hello from the browser');
+  await page.keyboard.press('Enter');
+  await page.locator('.chat-menu .menu-title', { hasText: 'Allow Bash?' }).waitFor();
+  await page.locator('.chat-menu', { hasText: 'echo hi' }).waitFor();
+  await page.screenshot({ path: path.join(temporary, 'permission.png') });
+  await page.locator('.chat-menu button', { hasText: 'Yes' }).click();
+  await page.locator('.chat-feed', { hasText: 'Permission: allow' }).waitFor();
+  await page.locator('.chat-feed', { hasText: 'You said: hello from the browser' }).waitFor();
+  await page.locator('.chat-status', { hasText: /^Ready/ }).waitFor();
+  const usage = await page.locator('.chat-usage').textContent();
+  assert.match(usage, /context 12k \/ 1\.0M/);
+  assert.match(usage, /\$0\.01/);
+  assert.match(usage, /five hour 5%/);
+  await page.screenshot({ path: path.join(temporary, 'answer.png') });
+  assert.deepEqual(errors, []);
+  console.log('PASS ACP session: conversation only, permission, answer, usage');
+  console.log('Screenshots in', temporary);
+})().catch(error => { console.error(error); process.exitCode = 1; }).finally(async () => {
+  await browser?.close();
+  for (const child of processes) child.kill('SIGTERM');
+  try { require('node:child_process').execFileSync('pkill', ['-f', `ptyd --socket ${path.join(temporary || 'x', 'data/ptyd.sock')}`]); } catch {}
+});

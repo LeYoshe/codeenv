@@ -43,7 +43,9 @@
 
   const MAX_OUTPUT = 20000;
 
-  function mount({ container, id, element, toast, onMode }) {
+  /** `acp`: the session of an agent that speaks ACP. It has no terminal, so
+   *  the conversation is the only view. */
+  function mount({ container, id, element, toast, onMode, acp = false }) {
     const svg = (name) => element("span", { class: "ci", html: `<svg viewBox="0 0 24 24">${SVG[name] || SVG.tool}</svg>` });
     const modeKey = `chat-mode:${id}`;
     const storage = {
@@ -56,7 +58,7 @@
     let retry = 0;
     let retryTimer = null;
     let visible = false;
-    const conversation = { turns: [], draft: [], working: false, model: null, notice: null, menu: null, connected: false, agents: {} };
+    const conversation = { turns: [], draft: [], working: false, model: null, notice: null, menu: null, connected: false, agents: {}, ready: true, usage: null };
     const uploads = []; // attachments of the message being written
 
     // ------------------------------------------------------------- DOM
@@ -82,8 +84,10 @@
     );
     const root = element(
       "div",
-      { class: "chat", hidden: true },
-      element("div", { class: "chat-badge" }, "Experimental view: rebuilt from the agent's traffic. The terminal is the reference."),
+      { class: `chat${acp ? " chat-acp" : ""}`, hidden: true },
+      element("div", { class: "chat-badge" }, acp
+        ? "Experimental: this agent talks to codeenv through the Agent Client Protocol. There is no terminal."
+        : "Experimental view: rebuilt from the agent's traffic. The terminal is the reference."),
       feed,
       status,
       menuBox,
@@ -95,7 +99,7 @@
     const terminalButton = element("button", { class: "mode", onclick: () => setMode("terminal"), title: "Terminal" }, svg("term"), "Terminal");
     const chatButton = element("button", { class: "mode", onclick: () => setMode("chat"), title: "Conversation (experimental)" }, svg("chat"), "Chat", element("span", { class: "exp-tag" }, "experimental"));
     const modes = element("div", { class: "view-modes", role: "group", "aria-label": "View" }, terminalButton, chatButton);
-    container.append(modes);
+    if (!acp) container.append(modes);
 
     function setMode(mode, { remember = true } = {}) {
       visible = mode === "chat";
@@ -154,7 +158,9 @@
       switch (message.t) {
         case "state":
           Object.assign(conversation, { turns: message.turns, draft: message.draft || [], working: message.working, model: message.model, notice: message.notice, agents: message.agents || {} });
+          if (acp) Object.assign(conversation, { ready: !!message.ready, usage: message.usage || null, menu: message.menu || null });
           renderFeed();
+          if (acp) { renderMenu(); renderStatus(); }
           break;
         case "turns":
           conversation.turns = message.turns;
@@ -176,6 +182,14 @@
           break;
         case "working":
           conversation.working = message.value;
+          renderStatus();
+          break;
+        case "ready":
+          conversation.ready = message.value;
+          renderStatus();
+          break;
+        case "usage":
+          conversation.usage = message.usage;
           renderStatus();
           break;
         case "notice":
@@ -602,9 +616,25 @@
       status.replaceChildren();
       if (conversation.notice) status.append(svg("warn"), conversation.notice);
       else if (!conversation.connected) status.append("Connecting…");
+      else if (!conversation.ready) status.append(element("span", { class: "spin" }), "Starting the agent…");
       else if (waiting) status.append(svg("ask"), "Waiting for your answer");
       else if (conversation.working) status.append(element("span", { class: "spin" }), "Working…");
       else status.append(conversation.model ? `Ready · ${conversation.model}` : "Ready");
+      const used = usageText(conversation.usage);
+      if (used && !conversation.notice) status.append(element("span", { class: "chat-usage", title: "Context used, cost and plan limits, as the agent reports them" }, used));
+    }
+
+    const compact = (count) => (count >= 1e6 ? `${(count / 1e6).toFixed(1)}M` : count >= 1e3 ? `${Math.round(count / 1e3)}k` : String(count));
+    /** What the agent says about context, cost and the plan's limits. */
+    function usageText(usage) {
+      if (!usage) return "";
+      const parts = [];
+      if (usage.used != null && usage.size) parts.push(`context ${compact(usage.used)} / ${compact(usage.size)}`);
+      if (usage.cost?.amount != null) parts.push(`${usage.cost.currency === "USD" ? "$" : ""}${usage.cost.amount.toFixed(2)}${usage.cost.currency === "USD" ? "" : ` ${usage.cost.currency}`}`);
+      for (const [name, window] of Object.entries(usage.limits || {})) {
+        if (window?.utilization != null) parts.push(`${name.replace(/_/g, " ")} ${Math.round(window.utilization * 100)}%`);
+      }
+      return parts.join(" · ");
     }
 
     // ------------------------------------------------------------ menu
@@ -725,7 +755,7 @@
     });
 
     renderStatus();
-    setMode(storage.get() === "terminal" ? "terminal" : "chat", { remember: false });
+    setMode(!acp && storage.get() === "terminal" ? "terminal" : "chat", { remember: false });
 
     return {
       get visible() { return visible; },

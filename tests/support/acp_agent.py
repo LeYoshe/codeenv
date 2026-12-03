@@ -41,6 +41,9 @@ for line in sys.stdin:
                          "options": [{"optionId": "allow", "name": "Yes", "kind": "allow_once"},
                                      {"optionId": "reject", "name": "No", "kind": "reject_once"}]}})
         # The turn goes on when the permission is answered.
+        update("s1", {"sessionUpdate": "usage_update", "used": 12400, "size": 1000000,
+                      "cost": {"amount": 0.0123, "currency": "USD"},
+                      "_meta": {"_claude/rateLimit": {"unifiedWindows": {"five_hour": {"utilization": 0.05}}}}})
         pending = (ident, text)
     elif ident == 900 and "result" in message:
         outcome = message["result"]["outcome"]

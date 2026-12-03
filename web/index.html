@@ -162,8 +162,13 @@
       <input name="cwd" spellcheck="false" placeholder="empty = selected explorer folder">
       <small class="muted">Absolute, <code>~/…</code>, or relative to the root.</small>
     </label>
-    <label class="check"><input type="checkbox" name="agent"> Coding agent (Claude Code)
-      <small class="muted">Shows the conversation view next to the terminal.</small>
+    <label>Opens as
+      <select name="mode">
+        <option value="terminal">Terminal</option>
+        <option value="chat">Terminal with conversation view (Claude Code)</option>
+        <option value="acp">Conversation only (agent speaking ACP)</option>
+      </select>
+      <small class="muted">The conversation view is experimental. An ACP agent has no terminal.</small>
     </label>
     <fieldset class="colors"><legend>Color</legend></fieldset>
     <div class="dialog-actions">

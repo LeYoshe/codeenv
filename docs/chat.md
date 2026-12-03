@@ -2,7 +2,7 @@
 
 An experimental chat view of a terminal, closer to a desktop assistant than to
 a console. Each terminal gets a **Terminal | Chat** switch; the terminal view
-is unchanged. Only commands marked `agent = true` in `[[buttons]]` get it;
+is unchanged. Only commands with `mode = "chat"` in `[[buttons]]` get it (`agent = true`, the name used in 0.3.0, still works);
 other terminals have no switch. Once enabled, such a terminal opens on the
 chat, and the browser remembers the view chosen for each terminal. Only Claude
 Code is supported.
@@ -31,7 +31,7 @@ browser ──► text typed into the terminal (messages, choices, Esc)
   `<data_dir>/chat-gateway.port` and reused after a restart, because running
   agents keep the address in their environment). It is not reachable through
   the tunnel.
-- A terminal started by a command marked `agent = true` has `ANTHROPIC_BASE_URL` set to
+- A terminal started by a command with `mode = "chat"` has `ANTHROPIC_BASE_URL` set to
   `http://127.0.0.1:<port>/<terminal id>/anthropic`. The agent's requests go
   to the gateway, which sends them on to `chat.anthropic_upstream` and returns
   the response as it arrives. Credentials travel in the request headers and

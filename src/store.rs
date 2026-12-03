@@ -2,7 +2,7 @@
 
 use std::path::{Path, PathBuf};
 
-use anyhow::{Context, Result, bail};
+use anyhow::{Context, Result};
 use serde::{Deserialize, Serialize};
 use tokio::sync::Mutex;
 
@@ -52,10 +52,9 @@ impl Store {
     pub async fn set_buttons(&self, email: &str, buttons: Vec<Button>) -> Result<Vec<Button>> {
         let mut buttons = buttons;
         for (i, button) in buttons.iter_mut().enumerate() {
-            button.name = button.name.trim().to_string();
-            if button.name.is_empty() || button.command.trim().is_empty() {
-                bail!("button {}: name and command are required", i + 1);
-            }
+            button
+                .normalize()
+                .with_context(|| format!("button {}", i + 1))?;
             if button.id.is_empty() {
                 button.id = format!("b{}", rand::random::<u32>());
             }

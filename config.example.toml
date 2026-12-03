@@ -74,8 +74,10 @@ name = "htop"
 command = "htop"
 color = "#3fb950"
 # Working directory: absolute, ~/…, or relative to root.
-# Set agent = true for a coding agent (Claude Code): its terminal gets the
-# conversation view (see [chat]). Other commands have none.
-# agent = true
+# mode = "chat" is for a coding agent (Claude Code): its terminal also gets
+# the conversation view (see [chat]). mode = "acp" opens an agent that speaks
+# the Agent Client Protocol as a conversation, without a terminal. The default,
+# "terminal", is a plain terminal.
+# mode = "chat"
 # Without cwd, the command uses the folder selected in the explorer.
 # cwd = "~"

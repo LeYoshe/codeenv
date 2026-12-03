@@ -94,7 +94,7 @@ async function waitFor(check, child) {
   await new Promise(resolve => model.listen(0, '127.0.0.1', resolve));
   processes.push({ exitCode: null, kill() { model.close(); model.closeAllConnections(); }, once(_, done) { done(); } });
   const config = path.join(temporary, 'config.toml');
-  await fs.writeFile(config, `listen = "127.0.0.1:${port}"\nname = "demo workspace"\nroot = ${JSON.stringify(workspace)}\ndata_dir = ${JSON.stringify(data)}\nshell = ${JSON.stringify(shell)}\n[auth]\nmode = "insecure"\nuser = "demo@example.com"\n[chat]\nenabled = true\nanthropic_upstream = "http://127.0.0.1:${model.address().port}"\n[[buttons]]\nname = "Run tests"\ncommand = "python3 -m unittest -v"\ncolor = "#3fb950"\n[[buttons]]\nname = "Demo agent"\ncommand = ${JSON.stringify('python3 ' + shellQuote(path.join(repository, 'tools/browser/demo-agent.py')))}\ncolor = "#58a6ff"\nagent = true\n`);
+  await fs.writeFile(config, `listen = "127.0.0.1:${port}"\nname = "demo workspace"\nroot = ${JSON.stringify(workspace)}\ndata_dir = ${JSON.stringify(data)}\nshell = ${JSON.stringify(shell)}\n[auth]\nmode = "insecure"\nuser = "demo@example.com"\n[chat]\nenabled = true\nanthropic_upstream = "http://127.0.0.1:${model.address().port}"\n[[buttons]]\nname = "Run tests"\ncommand = "python3 -m unittest -v"\ncolor = "#3fb950"\n[[buttons]]\nname = "Demo agent"\ncommand = ${JSON.stringify('python3 ' + shellQuote(path.join(repository, 'tools/browser/demo-agent.py')))}\ncolor = "#58a6ff"\nmode = "chat"\n`);
   const daemon = start(['ptyd', '--socket', path.join(data, 'ptyd.sock'), '--scrollback', '100']);
   await waitFor(() => daemon.log.includes('listening on'), daemon);
   const server = start(['-c', config]);

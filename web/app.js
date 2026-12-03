@@ -1806,7 +1806,7 @@
     form.name.value = button?.name || "";
     form.command.value = button?.command || "";
     form.cwd.value = button?.cwd || "";
-    form.agent.checked = !!button?.agent;
+    form.mode.value = button?.mode || "terminal";
     const color = button?.color || COLORS[0];
     const colors = $(".colors", form);
     colors.replaceChildren(
@@ -1851,7 +1851,7 @@
         command: form.command.value.trim(),
         cwd: form.cwd.value.trim(),
         color: form.color.value,
-        agent: form.agent.checked,
+        mode: form.mode.value,
       };
       const list = editedButton ? state.me.buttons.map((x) => (x.id === editedButton.id ? button : x)) : [...state.me.buttons, button];
       if (await saveButtons(list)) dialog.close();

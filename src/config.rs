@@ -142,10 +142,45 @@ pub struct Button {
     /// personal buttons, which only admins have.
     #[serde(default)]
     pub admin: bool,
-    /// The command is a coding agent (Claude Code): its terminal gets the
-    /// conversation view, when enabled. Without this, there is no chat view.
+    /// What the command opens: a terminal, a terminal with the conversation
+    /// view, or an agent that speaks ACP.
     #[serde(default)]
+    pub mode: Mode,
+    /// The name `mode = "chat"` had in 0.3.0. Still read, never written.
+    #[serde(default, skip_serializing)]
     pub agent: bool,
+}
+
+/// What a command opens.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Mode {
+    /// A terminal, nothing else.
+    #[default]
+    Terminal,
+    /// A terminal that also has the experimental conversation view, drawn
+    /// from the traffic of a coding agent (Claude Code) with the model.
+    Chat,
+    /// A coding agent that speaks the Agent Client Protocol. It has no
+    /// terminal: the conversation is the session.
+    Acp,
+}
+
+impl Button {
+    /// Checks the fields and folds the old `agent` flag into `mode`.
+    pub fn normalize(&mut self) -> Result<()> {
+        self.name = self.name.trim().to_string();
+        if self.name.is_empty() || self.command.trim().is_empty() {
+            bail!("name and command are required");
+        }
+        if std::mem::take(&mut self.agent) {
+            if self.mode == Mode::Acp {
+                bail!("`agent` and `mode = \"acp\"` cannot be combined");
+            }
+            self.mode = Mode::Chat;
+        }
+        Ok(())
+    }
 }
 
 fn default_listen() -> String {
@@ -183,9 +218,9 @@ impl Config {
             }
         }
         for (i, button) in config.buttons.iter_mut().enumerate() {
-            if button.name.trim().is_empty() || button.command.trim().is_empty() {
-                bail!("buttons[{i}]: name and command are required");
-            }
+            button
+                .normalize()
+                .with_context(|| format!("buttons[{i}]"))?;
             if button.id.is_empty() {
                 button.id = format!("global-{i}");
             }
@@ -278,6 +313,31 @@ impl HostTemplate {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn button(extra: &str) -> Result<Button> {
+        let mut button: Button =
+            toml::from_str(&format!("name = \"a\"\ncommand = \"b\"\n{extra}")).unwrap();
+        button.normalize()?;
+        Ok(button)
+    }
+
+    #[test]
+    fn a_command_opens_as_a_terminal_unless_told_otherwise() {
+        assert_eq!(button("").unwrap().mode, Mode::Terminal);
+        assert_eq!(button("mode = \"chat\"").unwrap().mode, Mode::Chat);
+        assert_eq!(button("mode = \"acp\"").unwrap().mode, Mode::Acp);
+        assert!(toml::from_str::<Button>("name=\"a\"\ncommand=\"b\"\nmode=\"x\"").is_err());
+    }
+
+    #[test]
+    fn the_old_agent_flag_means_chat_and_is_not_written_back() {
+        let old = button("agent = true").unwrap();
+        assert_eq!(old.mode, Mode::Chat);
+        let written = serde_json::to_value(&old).unwrap();
+        assert!(written.get("agent").is_none());
+        assert_eq!(written["mode"], "chat");
+        assert!(button("agent = true\nmode = \"acp\"").is_err());
+    }
 
     #[test]
     fn host_template() {

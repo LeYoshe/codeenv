@@ -14,7 +14,7 @@ use serde_json::json;
 
 use crate::App;
 use crate::auth::{User, same_origin};
-use crate::config::Button;
+use crate::config::{Button, Mode};
 use crate::pty::NewTerminal;
 use crate::{chat, files, ports, ptyd, search, transfer};
 
@@ -244,16 +244,16 @@ async fn create_terminal(
     } else {
         request.title
     };
-    let (command, agent) = match &request.button {
+    let (command, mode) = match &request.button {
         Some(id) => {
             let button = find_button(&app, &user, id).await?;
             // {name} stands for the session's name.
             (
                 Some(button.command.replace("{name}", &shell_quote(&title))),
-                button.agent,
+                button.mode,
             )
         }
-        None if app.is_admin(&user.email) => (None, false),
+        None if app.is_admin(&user.email) => (None, Mode::Terminal),
         None => {
             return Err(ApiError(
                 StatusCode::FORBIDDEN,
@@ -261,6 +261,10 @@ async fn create_terminal(
             ));
         }
     };
+    if mode == Mode::Acp {
+        return Err(bad_request("ACP sessions are not available yet"));
+    }
+    let agent = mode == Mode::Chat;
     // Keep the count and creation together across concurrent requests.
     static CREATE_LOCK: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
     let _creation = CREATE_LOCK.lock().await;

@@ -13,6 +13,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::json;
 
 use crate::App;
+use crate::acp;
 use crate::auth::{User, same_origin};
 use crate::config::{Button, Mode};
 use crate::pty::NewTerminal;
@@ -261,10 +262,8 @@ async fn create_terminal(
             ));
         }
     };
-    if mode == Mode::Acp {
-        return Err(bad_request("ACP sessions are not available yet"));
-    }
     let agent = mode == Mode::Chat;
+    let acp = mode == Mode::Acp;
     // Keep the count and creation together across concurrent requests.
     static CREATE_LOCK: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
     let _creation = CREATE_LOCK.lock().await;
@@ -294,10 +293,15 @@ async fn create_terminal(
             command: command.as_deref(),
             shared,
             agent: agent && app.chat.is_some(),
-            acp: false,
+            acp,
             env: chat_env,
         })
         .await?;
+    if acp {
+        // Follow the session from its first record: the opening exchange
+        // with the agent starts now.
+        app.acp.open(&id, &cwd.to_string_lossy());
+    }
     let info = app
         .pty
         .get_visible(&user.email, &id)
@@ -683,6 +687,11 @@ async fn chat_ws(
     ws: WebSocketUpgrade,
 ) -> Result<Response, ApiError> {
     let terminal = visible_terminal(&app, &user, &id).await?;
+    if terminal.acp {
+        return Ok(ws.on_upgrade(move |socket| {
+            acp::view::serve(app, user.email, id, terminal.cwd, socket)
+        }));
+    }
     if app.chat.is_none() || !terminal.agent {
         return Err(ApiError(
             StatusCode::NOT_FOUND,
@@ -698,16 +707,22 @@ async fn chat_media(
     Path((id, media)): Path<(String, String)>,
 ) -> Result<Response, ApiError> {
     let terminal = visible_terminal(&app, &user, &id).await?;
-    let (mime, bytes) = app
-        .chat
-        .as_ref()
-        .filter(|_| terminal.agent)
-        .filter(|chat| {
-            chat.conversation(&id)
-                .is_some_and(|conversation| conversation.contains_media(&media))
-        })
-        .and_then(|chat| chat.media.get(&media))
-        .ok_or_else(|| ApiError(StatusCode::NOT_FOUND, "picture not found".into()))?;
+    let found = if terminal.acp {
+        Some(&app.acp)
+            .filter(|acp| acp.open(&id, &terminal.cwd).contains_media(&media))
+            .and_then(|acp| acp.media().get(&media))
+    } else {
+        app.chat
+            .as_ref()
+            .filter(|_| terminal.agent)
+            .filter(|chat| {
+                chat.conversation(&id)
+                    .is_some_and(|conversation| conversation.contains_media(&media))
+            })
+            .and_then(|chat| chat.media.get(&media))
+    };
+    let (mime, bytes) =
+        found.ok_or_else(|| ApiError(StatusCode::NOT_FOUND, "picture not found".into()))?;
     Ok((
         [
             (header::CONTENT_TYPE, mime),
@@ -738,7 +753,7 @@ async fn chat_upload(
     body: axum::body::Bytes,
 ) -> ApiResult<serde_json::Value> {
     let terminal = visible_terminal(&app, &user, &id).await?;
-    if app.chat.is_none() || !terminal.agent {
+    if !terminal.acp && (app.chat.is_none() || !terminal.agent) {
         return Err(ApiError(
             StatusCode::NOT_FOUND,
             "the conversation view is not enabled for this terminal".into(),

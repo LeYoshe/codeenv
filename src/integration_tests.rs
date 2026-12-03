@@ -60,9 +60,11 @@ deny = [22]
 "#
     ))
     .unwrap();
+    let pty = pty::PtyClient::for_test(workspace.0.join("ptyd.sock"));
     Arc::new(App {
         auth: auth::test_auth().await,
-        pty: pty::PtyClient::for_test(workspace.0.join("ptyd.sock")),
+        acp: crate::acp::Acp::new(pty.clone()),
+        pty,
         store: store::Store::new(&workspace.0).unwrap(),
         root: workspace.0.clone(),
         home: workspace.0.clone(),

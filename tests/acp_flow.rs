@@ -1,0 +1,321 @@
+//! Runs the real server and daemon with a stand-in ACP agent: a conversation
+//! with a permission to give, which must survive a restart of the server.
+
+use std::net::TcpListener;
+use std::path::{Path, PathBuf};
+use std::process::{Child, Command, Stdio};
+use std::time::{Duration, Instant};
+
+use futures_util::{SinkExt, StreamExt};
+use serde_json::{Value, json};
+use tokio_tungstenite::tungstenite::{Message, client::IntoClientRequest};
+
+struct Server {
+    child: Child,
+    port: u16,
+}
+
+impl Drop for Server {
+    fn drop(&mut self) {
+        let _ = self.child.kill();
+        let _ = self.child.wait();
+    }
+}
+
+impl Server {
+    async fn start(dir: &Path, port: u16) -> Server {
+        // Normally installed at startup, before the first HTTP client is built.
+        let _ = rustls::crypto::ring::default_provider().install_default();
+        let agent = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/support/acp_agent.py");
+        let config = dir.join("config.toml");
+        std::fs::write(
+            &config,
+            format!(
+                "listen = \"127.0.0.1:{port}\"\nroot = {root:?}\ndata_dir = {data:?}\nshell = \"/bin/sh\"\n\
+                 [auth]\nmode = \"insecure\"\nuser = \"dev@example.com\"\n\
+                 [[buttons]]\nname = \"Fake agent\"\nmode = \"acp\"\ncommand = \"python3 {agent}\"\n",
+                root = dir.join("root"),
+                data = dir.join("data"),
+                agent = agent.display(),
+            ),
+        )
+        .unwrap();
+        std::fs::create_dir_all(dir.join("root")).unwrap();
+        std::fs::create_dir_all(dir.join("data")).unwrap();
+        let child = Command::new(env!("CARGO_BIN_EXE_codeenv"))
+            .arg("-c")
+            .arg(&config)
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .spawn()
+            .unwrap();
+        let server = Server { child, port };
+        let deadline = Instant::now() + Duration::from_secs(20);
+        while server.get("/api/me").await.is_err() {
+            assert!(Instant::now() < deadline, "the server did not start");
+            tokio::time::sleep(Duration::from_millis(100)).await;
+        }
+        server
+    }
+
+    fn host(&self) -> String {
+        format!("127.0.0.1:{}", self.port)
+    }
+
+    async fn get(&self, path: &str) -> reqwest::Result<Value> {
+        reqwest::Client::new()
+            .get(format!("http://{}{path}", self.host()))
+            .send()
+            .await?
+            .error_for_status()?
+            .json()
+            .await
+    }
+
+    async fn call(&self, method: reqwest::Method, path: &str, body: Value) -> Value {
+        let response = reqwest::Client::new()
+            .request(method, format!("http://{}{path}", self.host()))
+            .header("origin", format!("http://{}", self.host()))
+            .json(&body)
+            .send()
+            .await
+            .unwrap();
+        assert!(
+            response.status().is_success(),
+            "{path}: {}",
+            response.status()
+        );
+        response.json().await.unwrap_or(Value::Null)
+    }
+
+    async fn chat(&self, id: &str) -> Chat {
+        let mut request = format!("ws://{}/api/terminals/{id}/chat", self.host())
+            .into_client_request()
+            .unwrap();
+        request
+            .headers_mut()
+            .insert("origin", format!("http://{}", self.host()).parse().unwrap());
+        let (socket, _) = tokio_tungstenite::connect_async(request).await.unwrap();
+        Chat {
+            socket,
+            turns: Vec::new(),
+            draft: Vec::new(),
+            menu: Value::Null,
+            ready: false,
+            working: false,
+            notice: Value::Null,
+        }
+    }
+}
+
+/// What a browser knows, kept the way the chat page keeps it.
+struct Chat {
+    socket: tokio_tungstenite::WebSocketStream<
+        tokio_tungstenite::MaybeTlsStream<tokio::net::TcpStream>,
+    >,
+    turns: Vec<Value>,
+    draft: Vec<Value>,
+    menu: Value,
+    ready: bool,
+    working: bool,
+    notice: Value,
+}
+
+impl Chat {
+    fn apply(&mut self, message: &Value) {
+        let array = |value: &Value| value.as_array().cloned().unwrap_or_default();
+        match message["t"].as_str() {
+            Some("state") => {
+                self.turns = array(&message["turns"]);
+                self.draft = array(&message["draft"]);
+                self.menu = message["menu"].clone();
+                self.ready = message["ready"] == true;
+                self.working = message["working"] == true;
+                self.notice = message["notice"].clone();
+            }
+            Some("turns") => {
+                self.turns = array(&message["turns"]);
+                self.draft.clear();
+            }
+            Some("draft") => self.draft = array(&message["parts"]),
+            Some("menu") => self.menu = message["menu"].clone(),
+            Some("ready") => self.ready = message["value"] == true,
+            Some("working") => self.working = message["value"] == true,
+            Some("notice") => self.notice = message["text"].clone(),
+            _ => {}
+        }
+    }
+
+    /// Reads until what the browser knows satisfies `done`.
+    async fn until(&mut self, what: &str, done: impl Fn(&Chat) -> bool) {
+        let deadline = Instant::now() + Duration::from_secs(30);
+        while !done(self) {
+            let left = deadline.saturating_duration_since(Instant::now());
+            let message = tokio::time::timeout(left, self.socket.next())
+                .await
+                .unwrap_or_else(|_| panic!("timed out waiting for {what}"))
+                .unwrap_or_else(|| panic!("the socket closed while waiting for {what}"))
+                .unwrap_or_else(|e| panic!("{e} while waiting for {what}"));
+            if let Message::Text(text) = message {
+                self.apply(&serde_json::from_str(&text).unwrap());
+            }
+        }
+    }
+
+    async fn say(&mut self, message: Value) {
+        self.socket
+            .send(Message::Text(message.to_string().into()))
+            .await
+            .unwrap();
+    }
+
+    fn texts(&self) -> String {
+        self.turns
+            .iter()
+            .flat_map(|turn| turn["parts"].as_array().cloned().unwrap_or_default())
+            .filter_map(|part| part["text"].as_str().map(String::from))
+            .collect::<Vec<_>>()
+            .join("|")
+    }
+}
+
+fn free_port() -> u16 {
+    TcpListener::bind("127.0.0.1:0")
+        .unwrap()
+        .local_addr()
+        .unwrap()
+        .port()
+}
+
+fn temporary(name: &str) -> PathBuf {
+    let dir = std::env::temp_dir().join(format!("ce-{name}-{:x}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    dir
+}
+
+/// The daemon outlives the server by design; stop the one of this test.
+fn stop_daemon(dir: &Path) {
+    let _ = Command::new("pkill")
+        .arg("-f")
+        .arg(format!(
+            "ptyd --socket {}",
+            dir.join("data/ptyd.sock").display()
+        ))
+        .status();
+}
+
+#[tokio::test]
+async fn a_conversation_with_a_permission_survives_a_restart_of_the_server() {
+    let dir = temporary("acp");
+    let port = free_port();
+    let server = Server::start(&dir, port).await;
+
+    let created = server
+        .call(
+            reqwest::Method::POST,
+            "/api/terminals",
+            json!({"button": "global-0", "title": "Agent"}),
+        )
+        .await;
+    assert_eq!(created["acp"], true, "{created}");
+    let id = created["id"].as_str().unwrap().to_string();
+    let listed = server.get("/api/terminals").await.unwrap();
+    assert_eq!(listed[0]["acp"], true);
+
+    // The opening exchange happens by itself.
+    let mut chat = server.chat(&id).await;
+    chat.until("a ready agent", |chat| chat.ready).await;
+
+    // A message, then the agent asks permission and waits for the answer.
+    chat.say(json!({"t": "send", "text": "hello", "files": []}))
+        .await;
+    chat.until("a permission menu", |chat| !chat.menu.is_null())
+        .await;
+    assert_eq!(chat.menu["title"], "Allow Bash?");
+    assert_eq!(chat.menu["body"], "echo hi");
+    assert_eq!(chat.menu["options"][0]["label"], "Yes");
+    assert!(chat.working);
+    assert_eq!(chat.turns.len(), 1, "the person's message is a turn");
+    chat.say(json!({"t": "choose", "index": 0})).await;
+    chat.until("the answer", |chat| chat.turns.len() == 2 && !chat.working)
+        .await;
+    assert!(chat.menu.is_null());
+    assert!(
+        chat.texts().contains("You said: hello. |Permission: allow"),
+        "{}",
+        chat.texts()
+    );
+    let tool = &chat.turns[1]["parts"][1];
+    assert_eq!(tool["kind"], "shell");
+    assert_eq!(tool["output"]["text"], "hi");
+    drop(chat);
+
+    // The server restarts. The agent kept running in the daemon, and the
+    // conversation is read again from its log.
+    let agent_pid = server.get("/api/terminals").await.unwrap()[0]["pid"].clone();
+    assert!(agent_pid.as_u64().unwrap() > 0);
+    drop(server);
+    let server = Server::start(&dir, port).await;
+    assert_eq!(
+        server.get("/api/terminals").await.unwrap()[0]["pid"],
+        agent_pid
+    );
+    let mut chat = server.chat(&id).await;
+    chat.until("the conversation", |chat| {
+        chat.turns.len() == 2 && chat.ready
+    })
+    .await;
+    assert!(chat.texts().contains("Permission: allow"));
+    chat.say(json!({"t": "send", "text": "again", "files": []}))
+        .await;
+    chat.until("a second permission menu", |chat| !chat.menu.is_null())
+        .await;
+    chat.say(json!({"t": "choose", "index": 1})).await;
+    chat.until("the second answer", |chat| {
+        chat.turns.len() == 4 && !chat.working
+    })
+    .await;
+    assert!(
+        chat.texts().contains("Permission: reject"),
+        "{}",
+        chat.texts()
+    );
+    assert_eq!(chat.turns[3]["parts"][1]["output"]["error"], true);
+
+    // Ending the session ends the agent. Like a terminal's, its view closes.
+    server
+        .call(
+            reqwest::Method::DELETE,
+            &format!("/api/terminals/{id}"),
+            Value::Null,
+        )
+        .await;
+    let deadline = Instant::now() + Duration::from_secs(15);
+    while !server
+        .get("/api/terminals")
+        .await
+        .unwrap()
+        .as_array()
+        .unwrap()
+        .is_empty()
+    {
+        assert!(Instant::now() < deadline, "the session did not end");
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+    let closed = tokio::time::timeout(Duration::from_secs(10), async {
+        loop {
+            match chat.socket.next().await {
+                None | Some(Err(_)) | Some(Ok(Message::Close(_))) => return,
+                Some(Ok(_)) => {}
+            }
+        }
+    })
+    .await;
+    assert!(closed.is_ok(), "the view stayed open");
+
+    drop(server);
+    stop_daemon(&dir);
+    let _ = std::fs::remove_dir_all(&dir);
+}

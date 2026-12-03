@@ -106,6 +106,7 @@ impl Log {
         assert_eq!(kind, JSON);
         let answer: Value = serde_json::from_slice(&payload).unwrap();
         assert_eq!(answer["ok"], true, "{answer}");
+        assert!(answer["len"].as_u64().unwrap() >= from, "{answer}");
         Log {
             stream,
             pending: Vec::new(),

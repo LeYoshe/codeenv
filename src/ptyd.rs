@@ -161,6 +161,10 @@ pub struct Response {
     /// Sent on an attached stream when the terminal's program has exited.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub event: Option<String>,
+    /// Length in bytes of a pipe session's log when a client attached: the
+    /// client has caught up once it has received this many bytes.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub len: Option<u64>,
 }
 
 impl Response {

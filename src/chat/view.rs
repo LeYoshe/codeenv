@@ -224,7 +224,7 @@ async fn submit(app: &Arc<App>, id: &str) -> Result<()> {
     app.pty.input(id, &keys).await
 }
 
-fn uploads_dir(data_dir: &Path, terminal: &str) -> PathBuf {
+pub(crate) fn uploads_dir(data_dir: &Path, terminal: &str) -> PathBuf {
     data_dir.join("uploads").join(terminal)
 }
 

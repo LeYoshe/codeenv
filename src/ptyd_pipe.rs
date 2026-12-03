@@ -403,7 +403,11 @@ pub async fn attach(stream: UnixStream, pipe: Arc<Pipe>, from: u64) -> Result<()
         log.len
     };
     let (mut reader, mut writer) = stream.into_split();
-    write_json(&mut writer, &Response::ok()).await?;
+    let answer = Response {
+        len: Some(end),
+        ..Response::ok()
+    };
+    write_json(&mut writer, &answer).await?;
     // The log may be read while it grows: records after `end` come through
     // the channel.
     if from < end {

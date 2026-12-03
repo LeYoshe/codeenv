@@ -131,11 +131,13 @@ record per line:
 | `{"d":"exit","code":N,"stderr":"…"}` | The program ended, with the end of its error output |
 
 A message is logged before it is written, so the log shows a request before its
-answer. `pipe_attach` responds with `{"ok":true}`, then sends the log from byte
-`from` in binary frames, then each new record as it is written. Frames can cut a
+answer. `pipe_attach` responds with `{"ok":true,"len":N}`, where `N` is the length of
+the log, then sends the log from byte `from` in binary frames, then each new record as it is written. Frames can cut a
 record anywhere: the client joins them and counts bytes, and attaches again
 from the count it reached. A client that attaches from 0 gets the whole history,
-which is how the web server rebuilds a conversation after it restarts. A client
+which is how the web server rebuilds a conversation after it restarts. The
+client has caught up with the log once it has received `len` bytes: what it
+reads after that is live. A client
 that reads too slowly is disconnected. After the `exit` record the stream ends
 and the session is removed, with its files.
 

@@ -1,3 +1,4 @@
+mod acp;
 mod api;
 mod assets;
 mod auth;
@@ -84,6 +85,8 @@ pub struct App {
     pub data_dir: PathBuf,
     /// The experimental conversation view, when enabled.
     pub chat: Option<Arc<chat::Chat>>,
+    /// Agents that speak ACP: their conversations.
+    pub acp: Arc<acp::Acp>,
 }
 
 impl App {
@@ -223,8 +226,10 @@ async fn main() -> Result<()> {
         None
     };
 
+    let pty = pty::PtyClient::start(&data_dir, shell, config.scrollback).await?;
     let app = Arc::new(App {
-        pty: pty::PtyClient::start(&data_dir, shell, config.scrollback).await?,
+        acp: acp::Acp::new(pty.clone()),
+        pty,
         store: store::Store::new(&data_dir)?,
         host_template: config
             .ports
@@ -244,6 +249,24 @@ async fn main() -> Result<()> {
     });
 
     let router = router(app.clone());
+
+    // Sessions the daemon kept through a restart of this process.
+    if let Err(e) = app.acp.resume().await {
+        tracing::warn!("resuming ACP sessions: {e:#}");
+    }
+    {
+        let app = app.clone();
+        tokio::spawn(async move {
+            let mut tick = tokio::time::interval(std::time::Duration::from_secs(30));
+            loop {
+                tick.tick().await;
+                let candidates = app.acp.candidates();
+                if let Ok(live) = app.pty.live_ids().await {
+                    app.acp.release_ended(&candidates, &live);
+                }
+            }
+        });
+    }
 
     if let Some(chat) = app.chat.clone() {
         let app = app.clone();

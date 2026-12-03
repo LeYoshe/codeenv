@@ -25,6 +25,7 @@ pub struct NewTerminal<'a> {
     pub env: Vec<(String, String)>,
 }
 
+#[derive(Clone)]
 pub struct PtyClient {
     socket: PathBuf,
     shell: String,
@@ -169,6 +170,16 @@ impl PtyClient {
             .collect())
     }
 
+    /// Every terminal, whoever owns it. For the server's own bookkeeping, not
+    /// for a user's request.
+    pub async fn list_all(&self) -> Result<Vec<TerminalInfo>> {
+        Ok(self
+            .request(&Request::List)
+            .await?
+            .terminals
+            .unwrap_or_default())
+    }
+
     /// Terminals `user` may see and attach to: their own and shared ones.
     pub async fn list_visible(&self, user: &str) -> Result<Vec<TerminalInfo>> {
         let mut terminals: Vec<TerminalInfo> = self
@@ -272,6 +283,43 @@ impl PtyClient {
         Ok(())
     }
 
+    /// Sends one message to the program of a pipe session (an ACP agent).
+    pub async fn pipe_send(&self, id: &str, message: &serde_json::Value) -> Result<()> {
+        self.request(&Request::PipeSend {
+            id: id.into(),
+            message: message.clone(),
+        })
+        .await
+        .map(|_| ())
+    }
+
+    /// The log of a pipe session from byte `from`, then live records.
+    pub async fn pipe_attach(&self, id: &str, from: u64) -> Result<PipeLog> {
+        let mut stream = self.connect().await?;
+        ptyd::write_json(
+            &mut stream,
+            &Request::PipeAttach {
+                id: id.into(),
+                from,
+            },
+        )
+        .await?;
+        let (kind, payload) = ptyd::read_frame(&mut stream)
+            .await?
+            .ok_or_else(|| anyhow!("ptyd closed the connection"))?;
+        if kind != ptyd::KIND_JSON {
+            bail!("unexpected frame");
+        }
+        let response: Response = serde_json::from_slice(&payload)?;
+        if !response.ok {
+            bail!("{}", response.error.unwrap_or_default());
+        }
+        Ok(PipeLog {
+            stream,
+            len: response.len.unwrap_or(0),
+        })
+    }
+
     /// Receives a message whenever who may see a terminal can have changed.
     pub fn access_changes(&self) -> broadcast::Receiver<()> {
         self.access_changes.subscribe()
@@ -302,6 +350,13 @@ impl PtyClient {
         }
         Ok(stream)
     }
+}
+
+/// An attached pipe session: frames of log records follow, and the client has
+/// caught up with the log once it has received `len` bytes.
+pub struct PipeLog {
+    pub stream: UnixStream,
+    pub len: u64,
 }
 
 /// Whether a daemon speaks this codeenv's protocol and runs its version.

@@ -1,0 +1,271 @@
+//! One browser's view of an ACP session.
+//!
+//! The same messages as the conversation view of a terminal
+//! (`chat/view.rs`), so the browser draws both alike, plus `usage` and
+//! `title`:
+//!   server → client  {"t":"state", turns, draft, working, model, notice, menu, usage, title, …}
+//!                    {"t":"turns","turns":[…]}   the conversation changed
+//!                    {"t":"draft","parts":[…]}   the answer being written
+//!                    {"t":"working","value":bool}
+//!                    {"t":"notice","text":…|null}
+//!                    {"t":"menu","menu":{…}|null}  a permission to give
+//!                    {"t":"usage","usage":{…}}
+//!                    {"t":"title","title":…|null}
+//!                    {"t":"ready","value":bool}  the agent accepts messages
+//!   client → server  {"t":"send","text":…,"files":[path…]}
+//!                    {"t":"choose","index":N}
+//!                    {"t":"interrupt"}
+//!
+//! Anyone who can see the terminal can use the view, as with a terminal.
+
+use std::path::{Component, Path};
+use std::sync::Arc;
+use std::time::Duration;
+
+use anyhow::{Result, bail};
+use axum::extract::ws::{Message, WebSocket};
+use base64::Engine;
+use serde::Deserialize;
+use serde_json::{Value, json};
+use tokio::sync::broadcast::error::RecvError;
+
+use super::Session;
+use super::state::{Phase, State};
+use crate::App;
+
+/// Pictures up to this size travel inside the message. A larger file is
+/// passed as a link to where it is stored, which the agent can read: the
+/// message goes through the daemon's log, one frame per record.
+const MAX_EMBEDDED: u64 = 5 << 20;
+
+/// Views are updated at most this often, however fast the agent writes.
+const PACE: Duration = Duration::from_millis(80);
+
+#[derive(Deserialize)]
+#[serde(tag = "t", rename_all = "snake_case")]
+enum Command {
+    Send {
+        text: String,
+        #[serde(default)]
+        files: Vec<String>,
+    },
+    Choose {
+        index: usize,
+    },
+    Interrupt,
+    /// Commands of the terminal view that have no meaning here.
+    #[serde(other)]
+    Unsupported,
+}
+
+/// What the browser has been told, so only changes are sent.
+#[derive(Default)]
+struct Sent {
+    generation: u64,
+    turns_rev: u64,
+    turns_len: usize,
+    draft: String,
+    working: bool,
+    ready: bool,
+    notice: Option<String>,
+    menu: String,
+    usage: String,
+    title: Option<String>,
+}
+
+pub async fn serve(app: Arc<App>, user: String, id: String, cwd: String, mut ws: WebSocket) {
+    let session = app.acp.open(&id, &cwd);
+    // Subscribe first, so nothing between the snapshot and the first wake-up
+    // is lost.
+    let mut changed = session.subscribe();
+    let mut access = app.pty.access_changes();
+    // The HTTP authorization check predates this subscription. Sharing may
+    // have been revoked during the WebSocket handshake.
+    if !matches!(app.pty.get_visible(&user, &id).await, Ok(Some(_))) {
+        return;
+    }
+    let mut sent = Sent::default();
+    if ws
+        .send(Message::Text(snapshot(&session, &mut sent).into()))
+        .await
+        .is_err()
+    {
+        return;
+    }
+    loop {
+        tokio::select! {
+            message = ws.recv() => match message {
+                Some(Ok(Message::Text(text))) => match serde_json::from_str::<Command>(&text) {
+                    Ok(command) => {
+                        if !matches!(app.pty.get_visible(&user, &id).await, Ok(Some(_))) { return; }
+                        if let Err(e) = run(&app, &session, &id, command).await {
+                            let text = json!({"t": "notice", "text": format!("{e:#}")}).to_string();
+                            if ws.send(Message::Text(text.into())).await.is_err() { return; }
+                        }
+                    }
+                    Err(e) => tracing::warn!("acp {id}: bad message: {e}"),
+                },
+                Some(Ok(Message::Close(_))) | None | Some(Err(_)) => return,
+                Some(Ok(_)) => {}
+            },
+            woke = changed.changed() => {
+                if woke.is_err() { return; }
+                for text in changes(&session, &mut sent) {
+                    if ws.send(Message::Text(text.into())).await.is_err() { return; }
+                }
+                // Several changes during the pause make one update.
+                tokio::time::sleep(PACE).await;
+            },
+            change = access.recv() => {
+                if matches!(change, Err(RecvError::Closed)) { return; }
+                if !matches!(app.pty.get_visible(&user, &id).await, Ok(Some(_))) { return; }
+            },
+        }
+    }
+}
+
+fn usage_json(state: &State) -> Value {
+    json!({
+        "used": state.usage.used,
+        "size": state.usage.size,
+        "cost": state.usage.cost,
+        "limits": state.usage.limits,
+        "last": state.usage.last,
+    })
+}
+
+/// The whole state, for a browser that connects.
+fn snapshot(session: &Session, sent: &mut Sent) -> String {
+    session.read(|state| {
+        *sent = Sent {
+            generation: session.generation(),
+            turns_rev: state.turns_rev,
+            turns_len: state.turns.len(),
+            draft: serde_json::to_string(&state.draft).unwrap_or_default(),
+            working: state.working(),
+            ready: state.phase == Phase::Ready,
+            notice: state.notice.clone(),
+            menu: serde_json::to_string(&state.menu()).unwrap_or_default(),
+            usage: usage_json(state).to_string(),
+            title: state.title.clone(),
+        };
+        json!({
+            "t": "state",
+            "agent": "claude",
+            "acp": true,
+            "turns": state.turns,
+            "draft": state.draft,
+            "working": sent.working,
+            "model": state.model,
+            "notice": state.notice,
+            "menu": state.menu(),
+            "usage": usage_json(state),
+            "title": state.title,
+            "ready": sent.ready,
+            "agents": {},
+        })
+        .to_string()
+    })
+}
+
+/// The messages that bring a browser up to date, and nothing else.
+fn changes(session: &Session, sent: &mut Sent) -> Vec<String> {
+    let generation = session.generation();
+    if generation != sent.generation {
+        // The state was rebuilt: tell the browser everything again.
+        return vec![snapshot(session, sent)];
+    }
+    session.read(|state| {
+        let mut messages = Vec::new();
+        if state.turns_rev != sent.turns_rev || state.turns.len() != sent.turns_len {
+            sent.turns_rev = state.turns_rev;
+            sent.turns_len = state.turns.len();
+            // The browser empties its draft when it receives the turns.
+            sent.draft = "[]".into();
+            messages.push(json!({"t": "turns", "turns": state.turns}).to_string());
+        }
+        let draft = serde_json::to_string(&state.draft).unwrap_or_default();
+        if draft != sent.draft {
+            messages.push(json!({"t": "draft", "parts": state.draft}).to_string());
+            sent.draft = draft;
+        }
+        if state.working() != sent.working {
+            sent.working = state.working();
+            messages.push(json!({"t": "working", "value": sent.working}).to_string());
+        }
+        if (state.phase == Phase::Ready) != sent.ready {
+            sent.ready = state.phase == Phase::Ready;
+            messages.push(json!({"t": "ready", "value": sent.ready}).to_string());
+        }
+        if state.notice != sent.notice {
+            sent.notice = state.notice.clone();
+            messages.push(json!({"t": "notice", "text": state.notice}).to_string());
+        }
+        let menu = serde_json::to_string(&state.menu()).unwrap_or_default();
+        if menu != sent.menu {
+            messages.push(json!({"t": "menu", "menu": state.menu()}).to_string());
+            sent.menu = menu;
+        }
+        let usage = usage_json(state).to_string();
+        if usage != sent.usage {
+            messages.push(json!({"t": "usage", "usage": usage_json(state)}).to_string());
+            sent.usage = usage;
+        }
+        if state.title != sent.title {
+            sent.title = state.title.clone();
+            messages.push(json!({"t": "title", "title": state.title}).to_string());
+        }
+        messages
+    })
+}
+
+async fn run(app: &Arc<App>, session: &Session, id: &str, command: Command) -> Result<()> {
+    match command {
+        Command::Send { text, files } => {
+            let blocks = blocks(&app.data_dir, id, &text, &files)?;
+            session.prompt(blocks).await
+        }
+        Command::Choose { index } => session.choose(index).await,
+        Command::Interrupt => session.interrupt().await,
+        Command::Unsupported => Ok(()),
+    }
+}
+
+/// The content blocks of a message: its text, then each attached file, a
+/// picture inside the message and anything else as a link.
+fn blocks(data_dir: &Path, terminal: &str, text: &str, files: &[String]) -> Result<Vec<Value>> {
+    let uploads = crate::chat::view::uploads_dir(data_dir, terminal);
+    let mut blocks = Vec::new();
+    if !text.trim().is_empty() {
+        blocks.push(json!({"type": "text", "text": text}));
+    }
+    for file in files {
+        let path = Path::new(file);
+        if !path.starts_with(&uploads) || path.components().any(|c| c == Component::ParentDir) {
+            bail!("{file} is not a file attached to this terminal");
+        }
+        let name = path
+            .file_name()
+            .map(|name| name.to_string_lossy().into_owned())
+            .unwrap_or_default();
+        let picture = match path.extension().and_then(|e| e.to_str()) {
+            Some("png") => Some("image/png"),
+            Some("jpg" | "jpeg") => Some("image/jpeg"),
+            Some("gif") => Some("image/gif"),
+            Some("webp") => Some("image/webp"),
+            _ => None,
+        };
+        match picture {
+            Some(mime) if std::fs::metadata(path)?.len() <= MAX_EMBEDDED => {
+                let data = base64::engine::general_purpose::STANDARD.encode(std::fs::read(path)?);
+                blocks.push(json!({"type": "image", "mimeType": mime, "data": data}));
+            }
+            _ => blocks.push(json!({
+                "type": "resource_link",
+                "uri": format!("file://{}", path.display()),
+                "name": name,
+            })),
+        }
+    }
+    Ok(blocks)
+}

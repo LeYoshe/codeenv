@@ -102,6 +102,7 @@ impl Server {
             turns: Vec::new(),
             draft: Vec::new(),
             menu: Value::Null,
+            modes: Value::Null,
             ready: false,
             working: false,
             notice: Value::Null,
@@ -117,6 +118,7 @@ struct Chat {
     turns: Vec<Value>,
     draft: Vec<Value>,
     menu: Value,
+    modes: Value,
     ready: bool,
     working: bool,
     notice: Value,
@@ -130,6 +132,7 @@ impl Chat {
                 self.turns = array(&message["turns"]);
                 self.draft = array(&message["draft"]);
                 self.menu = message["menu"].clone();
+                self.modes = message["modes"].clone();
                 self.ready = message["ready"] == true;
                 self.working = message["working"] == true;
                 self.notice = message["notice"].clone();
@@ -140,6 +143,7 @@ impl Chat {
             }
             Some("draft") => self.draft = array(&message["parts"]),
             Some("menu") => self.menu = message["menu"].clone(),
+            Some("modes") => self.modes = message["modes"].clone(),
             Some("ready") => self.ready = message["value"] == true,
             Some("working") => self.working = message["value"] == true,
             Some("notice") => self.notice = message["text"].clone(),
@@ -283,6 +287,33 @@ async fn a_conversation_with_a_permission_survives_a_restart_of_the_server() {
         chat.texts()
     );
     assert_eq!(chat.turns[3]["parts"][1]["output"]["error"], true);
+
+    // The session can run in another mode, which the agent names. In this
+    // one it no longer asks.
+    chat.until("the modes", |chat| {
+        chat.modes["available"]
+            .as_array()
+            .is_some_and(|modes| modes.len() == 2)
+    })
+    .await;
+    assert_eq!(chat.modes["current"], "default");
+    chat.say(json!({"t": "mode", "id": "bypassPermissions"}))
+        .await;
+    chat.until("the new mode", |chat| {
+        chat.modes["current"] == "bypassPermissions"
+    })
+    .await;
+    chat.say(json!({"t": "send", "text": "no questions", "files": []}))
+        .await;
+    chat.until("an answer without a menu", |chat| {
+        chat.turns.len() == 6 && !chat.working
+    })
+    .await;
+    assert!(
+        chat.texts().contains("Permission: bypass"),
+        "{}",
+        chat.texts()
+    );
 
     // Ending the session ends the agent. Like a terminal's, its view closes.
     server

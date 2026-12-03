@@ -5,7 +5,8 @@ a console. Each terminal gets a **Terminal | Chat** switch; the terminal view
 is unchanged. Only commands with `mode = "chat"` in `[[buttons]]` get it (`agent = true`, the name used in 0.3.0, still works);
 other terminals have no switch. Once enabled, such a terminal opens on the
 chat, and the browser remembers the view chosen for each terminal. Only Claude
-Code is supported.
+Code is supported. For an agent that speaks the Agent Client Protocol, see
+[ACP sessions](acp.md).
 
 It is off by default:
 

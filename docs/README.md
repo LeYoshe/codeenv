@@ -12,6 +12,8 @@ and what to do when upgrading, is in the [changelog](../CHANGELOG.md).
   changes.
 - [Conversation view](chat.md): the experimental chat view, its gateway, what
   it stores, and how to add an agent.
+- [ACP sessions](acp.md): agents that speak the Agent Client Protocol, as a
+  conversation without a terminal.
 - [Releases and site maintenance](releasing.md): GitHub setup, CI binaries, Pages,
   and release publishing.
 - [Terminal daemon protocol](protocol.md): communication between codeenv and

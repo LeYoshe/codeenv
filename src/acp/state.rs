@@ -9,6 +9,7 @@
 
 use std::collections::HashMap;
 
+use serde::Serialize;
 use serde_json::{Value, json};
 
 use crate::chat::anthropic::tool_part;
@@ -34,6 +35,16 @@ enum Sent {
     Initialize,
     NewSession,
     Prompt,
+    /// A request whose answer only matters if it is an error.
+    Other,
+}
+
+/// A way the agent can run a session: how often it asks before acting.
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub struct Mode {
+    pub id: String,
+    pub name: String,
+    pub description: String,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -101,6 +112,8 @@ pub struct State {
     pub notice: Option<String>,
     pub permission: Option<Permission>,
     pub commands: Vec<Value>,
+    pub modes: Vec<Mode>,
+    pub mode: Option<String>,
     /// Bumped by every record, so a view knows something changed.
     pub version: u64,
     /// Bumped when `turns` changes, so a view sends them only then.
@@ -124,6 +137,8 @@ impl Default for State {
             notice: None,
             permission: None,
             commands: Vec::new(),
+            modes: Vec::new(),
+            mode: None,
             version: 0,
             turns_rev: 0,
             next_id: 1,
@@ -195,10 +210,32 @@ impl State {
                 None => {
                     self.session_id = Some(str_of(result, "sessionId").to_string());
                     self.model = current_model(result);
+                    self.modes = result["modes"]["availableModes"]
+                        .as_array()
+                        .map(|modes| {
+                            modes
+                                .iter()
+                                .map(|mode| Mode {
+                                    id: str_of(mode, "id").into(),
+                                    name: str_of(mode, "name").into(),
+                                    description: str_of(mode, "description").into(),
+                                })
+                                .collect()
+                        })
+                        .unwrap_or_default();
+                    self.mode = result["modes"]["currentModeId"]
+                        .as_str()
+                        .map(String::from)
+                        .or_else(|| config_value(&result["configOptions"], "mode"));
                     self.phase = Phase::Ready;
                 }
                 Some(text) => self.fail(text),
             },
+            Sent::Other => {
+                if let Some(text) = failure {
+                    self.notice = Some(text);
+                }
+            }
             Sent::Prompt => {
                 self.flush_draft();
                 if let Some(text) = failure {
@@ -243,7 +280,11 @@ impl State {
         if body.is_empty() {
             body = str_of(call, "title").to_string();
         }
-        let title = match call["_meta"]["claudeCode"]["toolName"].as_str() {
+        // The Claude adapter names the tool in `name`; others may use `_meta`.
+        let tool = call["name"]
+            .as_str()
+            .or_else(|| call["_meta"]["claudeCode"]["toolName"].as_str());
+        let title = match tool {
             Some(tool) => format!("Allow {tool}?"),
             None => "Your permission is needed".to_string(),
         };
@@ -282,6 +323,9 @@ impl State {
                     "session/new" => {
                         self.sent.insert(number, Sent::NewSession);
                         self.phase = Phase::Opening;
+                    }
+                    "session/set_mode" => {
+                        self.sent.insert(number, Sent::Other);
                     }
                     "session/prompt" => {
                         self.sent.insert(number, Sent::Prompt);
@@ -381,6 +425,22 @@ impl State {
                 }
                 if let Some(model) = update["_meta"]["_claude/model"].as_str() {
                     self.model = Some(model.to_string());
+                }
+            }
+            "current_mode_update" => {
+                if let Some(mode) = update["currentModeId"].as_str() {
+                    self.mode = Some(mode.to_string());
+                }
+            }
+            // The Claude adapter reports a change of mode (and of model) this
+            // way, with all the options of the session.
+            "config_option_update" => {
+                let options = &update["configOptions"];
+                if let Some(mode) = config_value(options, "mode") {
+                    self.mode = Some(mode);
+                }
+                if let Some(model) = current_model(&json!({"configOptions": options})) {
+                    self.model = Some(model);
                 }
             }
             "session_info_update" => {
@@ -527,6 +587,19 @@ impl State {
         }))
     }
 
+    /// The person picked another mode for the session.
+    pub fn set_mode(&mut self, mode: &str) -> Option<Value> {
+        let session = self.session_id.clone()?;
+        if self.phase != Phase::Ready || !self.modes.iter().any(|known| known.id == mode) {
+            return None;
+        }
+        let id = self.allocate(Sent::Other);
+        Some(json!({
+            "jsonrpc": "2.0", "id": id, "method": "session/set_mode",
+            "params": {"sessionId": session, "modeId": mode}
+        }))
+    }
+
     /// The person picked option `index` of the permission menu.
     pub fn choose(&mut self, index: usize) -> Option<Value> {
         let permission = self.permission.as_mut().filter(|p| !p.answered)?;
@@ -581,6 +654,16 @@ fn change_tool(part: &mut Part, update: &Value, media: &Media) {
     if update["status"] == "completed" || update["status"] == "failed" {
         set_output(part, output_of(update, media));
     }
+}
+
+/// The current value of the option `id` of a session.
+fn config_value(options: &Value, id: &str) -> Option<String> {
+    options
+        .as_array()?
+        .iter()
+        .find(|option| option["id"] == id)?["currentValue"]
+        .as_str()
+        .map(String::from)
 }
 
 fn current_model(result: &Value) -> Option<String> {
@@ -889,13 +972,14 @@ mod tests {
             &[incoming(
                 json!({"jsonrpc":"2.0","id":7,"method":"session/request_permission",
                 "params":{"sessionId":"s1",
-                    "toolCall":{"toolCallId":"t9","title":"rm -rf build","rawInput":{"command":"rm -rf build"},
-                        "_meta":{"claudeCode":{"toolName":"Bash"}}},
+                    "toolCall":{"toolCallId":"t9","title":"rm -rf build","name":"Bash","kind":"execute",
+                        "rawInput":{"command":"rm -rf build"}},
                     "options":[{"optionId":"allow","name":"Yes","kind":"allow_once"},
                                {"optionId":"reject","name":"No","kind":"reject_once"}]}}),
             )],
         );
         let menu = state.menu().unwrap();
+        assert_eq!(menu.title, "Allow Bash?");
         assert_eq!(menu.body, "rm -rf build");
         assert_eq!(
             menu.options
@@ -1035,6 +1119,67 @@ mod tests {
         let roles: Vec<Role> = state.turns.iter().map(|turn| turn.role).collect();
         assert_eq!(roles, [Role::User, Role::Assistant, Role::User]);
         assert!(state.working());
+    }
+
+    #[test]
+    fn the_modes_of_a_session_can_be_changed_to_a_known_one() {
+        let (mut state, media) = (State::default(), Media::new(None));
+        let due = state.take_due("/work", "1");
+        feed(&mut state, &media, &[out(due[0].clone())]);
+        feed(
+            &mut state,
+            &media,
+            &[incoming(json!({"jsonrpc":"2.0","id":1,"result":{}}))],
+        );
+        let due = state.take_due("/work", "1");
+        feed(&mut state, &media, &[out(due[0].clone())]);
+        feed(
+            &mut state,
+            &media,
+            &[incoming(
+                json!({"jsonrpc":"2.0","id":2,"result":{"sessionId":"s1",
+                "modes":{"currentModeId":"default","availableModes":[
+                    {"id":"default","name":"Manual","description":"Ask first"},
+                    {"id":"bypassPermissions","name":"Bypass","description":"Never ask"}]}}}),
+            )],
+        );
+        assert_eq!(state.mode.as_deref(), Some("default"));
+        assert_eq!(state.modes.len(), 2);
+        assert!(state.set_mode("unknown").is_none());
+        let message = state.set_mode("bypassPermissions").unwrap();
+        assert_eq!(message["method"], "session/set_mode");
+        assert_eq!(message["params"]["modeId"], "bypassPermissions");
+        feed(&mut state, &media, &[out(message.clone())]);
+        feed(
+            &mut state,
+            &media,
+            &[update(
+                json!({"sessionUpdate":"current_mode_update","currentModeId":"bypassPermissions"}),
+            )],
+        );
+        assert_eq!(state.mode.as_deref(), Some("bypassPermissions"));
+        // The Claude adapter says it with the options of the session instead.
+        feed(
+            &mut state,
+            &media,
+            &[update(
+                json!({"sessionUpdate":"config_option_update","configOptions":[
+                {"id":"model","currentValue":"opus","options":[{"value":"opus","name":"Opus 5.5"}]},
+                {"id":"mode","category":"mode","currentValue":"plan","options":[{"value":"plan"}]}]}),
+            )],
+        );
+        assert_eq!(state.mode.as_deref(), Some("plan"));
+        assert_eq!(state.model.as_deref(), Some("Opus 5.5"));
+        // A refusal is shown, and nothing else changes.
+        feed(
+            &mut state,
+            &media,
+            &[incoming(
+                json!({"jsonrpc":"2.0","id":message["id"],"error":{"code":-1,"message":"Not allowed as root"}}),
+            )],
+        );
+        assert_eq!(state.notice.as_deref(), Some("Not allowed as root"));
+        assert!(!state.working());
     }
 
     #[test]

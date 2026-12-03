@@ -1,0 +1,74 @@
+# ACP sessions
+
+An experimental way to run a coding agent that speaks the
+[Agent Client Protocol](https://agentclientprotocol.com) (ACP). The session is
+a conversation, not a terminal: there is no screen to read and no keys to
+press. The agent sends its messages, tool calls and questions as structured
+data, and codeenv draws them with the same chat page as the
+[conversation view](chat.md). The two work side by side: a command chooses
+which one it opens.
+
+```toml
+[[buttons]]
+name = "Claude (ACP)"
+mode = "acp"
+cwd = "~/work"
+command = "claude-agent-acp"   # the adapter, any command that speaks ACP on stdio
+```
+
+`mode` is `terminal` (the default), `chat` (a terminal with the conversation
+view) or `acp`. The ACP adapter for Claude Code is
+[`@agentclientprotocol/claude-agent-acp`](https://github.com/agentclientprotocol/claude-agent-acp).
+It runs under the account of the codeenv service and uses that account's
+Claude login. Install it and pin its version; do not use a command that
+fetches the latest release each time a session starts.
+
+## How it works
+
+```
+browser ◄── WebSocket ──► codeenv ◄── unix socket ──► ptyd ◄── pipes ──► agent
+         conversation        follows the log           keeps the log
+```
+
+- The agent is a child of the terminal daemon, like a shell, started with
+  pipes instead of a terminal. It survives restarts of codeenv and the daemon
+  replacing itself with a newer binary.
+- The daemon appends every message to a log, in order, and codeenv follows it.
+  After a restart, codeenv reads the log from the start and rebuilds the
+  conversation, so nothing is lost and nothing is sent twice. See
+  [Pipe sessions](protocol.md#pipe-sessions).
+- codeenv opens the session itself (`initialize`, then `session/new` in the
+  command's folder) and sends each message of the person as `session/prompt`.
+- The session appears in the Terminals list, can be shared, renamed and ended
+  like a terminal, and follows the same visibility rules.
+
+## What it shows
+
+- Messages, reasoning, tool calls with their results, images in both
+  directions, and the agent's task list.
+- A permission request is a menu with the options the agent gives. Stop
+  declines it and cancels the turn.
+- The **mode** of the session, from the list the agent offers (for Claude:
+  Manual, Accept edits, Plan, Auto, Bypass permissions). It decides how often
+  the agent asks before it acts.
+- The context used, the cost, and the limits of the plan, as the agent
+  reports them. They come from the protocol: the [gateway](chat.md) is not
+  involved.
+- Files attached to a message: a picture of up to 5 MiB goes inside the
+  message, any other file is passed as a link to where it was stored under
+  `data_dir/uploads`, which the agent reads itself.
+
+## Limits
+
+- codeenv offers the agent nothing in return: no file access and no terminals
+  of its own. The agent uses its own tools, with the permissions of the
+  service's Unix account, like any program started here.
+- A session has no terminal. A command that exists only in an agent's text
+  interface (a slash command that opens a menu, a login) is not available.
+- The log is a plain copy of the conversation, including pictures, in
+  `<data_dir>/ptyd.pipes/` (mode `0600`). It is removed when the session ends.
+  A session that ends cannot be resumed: start a new one.
+- Anyone who can see the session can write to it, as for a terminal. The
+  agent decides what it does with what it is told.
+- It is experimental. Agents implement the protocol to different degrees.
+  What the page shows depends on what the agent sends.

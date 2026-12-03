@@ -12,8 +12,10 @@
 //!                    {"t":"usage","usage":{…}}
 //!                    {"t":"title","title":…|null}
 //!                    {"t":"ready","value":bool}  the agent accepts messages
+//!                    {"t":"modes","modes":[{id,name,description}],"mode":id}
 //!   client → server  {"t":"send","text":…,"files":[path…]}
 //!                    {"t":"choose","index":N}
+//!                    {"t":"mode","id":…}         run the session in another mode
 //!                    {"t":"interrupt"}
 //!
 //! Anyone who can see the terminal can use the view, as with a terminal.
@@ -52,6 +54,9 @@ enum Command {
     Choose {
         index: usize,
     },
+    Mode {
+        id: String,
+    },
     Interrupt,
     /// Commands of the terminal view that have no meaning here.
     #[serde(other)]
@@ -71,6 +76,7 @@ struct Sent {
     menu: String,
     usage: String,
     title: Option<String>,
+    modes: String,
 }
 
 pub async fn serve(app: Arc<App>, user: String, id: String, cwd: String, mut ws: WebSocket) {
@@ -124,6 +130,10 @@ pub async fn serve(app: Arc<App>, user: String, id: String, cwd: String, mut ws:
     }
 }
 
+fn modes_json(state: &State) -> Value {
+    json!({"available": state.modes, "current": state.mode})
+}
+
 fn usage_json(state: &State) -> Value {
     json!({
         "used": state.usage.used,
@@ -148,6 +158,7 @@ fn snapshot(session: &Session, sent: &mut Sent) -> String {
             menu: serde_json::to_string(&state.menu()).unwrap_or_default(),
             usage: usage_json(state).to_string(),
             title: state.title.clone(),
+            modes: modes_json(state).to_string(),
         };
         json!({
             "t": "state",
@@ -162,6 +173,7 @@ fn snapshot(session: &Session, sent: &mut Sent) -> String {
             "usage": usage_json(state),
             "title": state.title,
             "ready": sent.ready,
+            "modes": modes_json(state),
             "agents": {},
         })
         .to_string()
@@ -211,6 +223,11 @@ fn changes(session: &Session, sent: &mut Sent) -> Vec<String> {
             messages.push(json!({"t": "usage", "usage": usage_json(state)}).to_string());
             sent.usage = usage;
         }
+        let modes = modes_json(state).to_string();
+        if modes != sent.modes {
+            messages.push(json!({"t": "modes", "modes": modes_json(state)}).to_string());
+            sent.modes = modes;
+        }
         if state.title != sent.title {
             sent.title = state.title.clone();
             messages.push(json!({"t": "title", "title": state.title}).to_string());
@@ -226,6 +243,7 @@ async fn run(app: &Arc<App>, session: &Session, id: &str, command: Command) -> R
             session.prompt(blocks).await
         }
         Command::Choose { index } => session.choose(index).await,
+        Command::Mode { id } => session.set_mode(&id).await,
         Command::Interrupt => session.interrupt().await,
         Command::Unsupported => Ok(()),
     }

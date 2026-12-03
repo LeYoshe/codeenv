@@ -18,6 +18,9 @@ def prompt_text(params):
     return " ".join(b.get("text", "") for b in params["prompt"] if b["type"] == "text")
 
 
+mode = "default"
+
+
 for line in sys.stdin:
     message = json.loads(line)
     method, ident = message.get("method"), message.get("id")
@@ -25,7 +28,15 @@ for line in sys.stdin:
         send({"jsonrpc": "2.0", "id": ident,
               "result": {"protocolVersion": 1, "agentCapabilities": {"loadSession": True}}})
     elif method == "session/new":
-        send({"jsonrpc": "2.0", "id": ident, "result": {"sessionId": "s1"}})
+        send({"jsonrpc": "2.0", "id": ident, "result": {"sessionId": "s1", "modes": {
+            "currentModeId": mode,
+            "availableModes": [
+                {"id": "default", "name": "Manual", "description": "Ask before acting"},
+                {"id": "bypassPermissions", "name": "Bypass", "description": "Never ask"}]}}})
+    elif method == "session/set_mode":
+        mode = message["params"]["modeId"]
+        update("s1", {"sessionUpdate": "current_mode_update", "currentModeId": mode})
+        send({"jsonrpc": "2.0", "id": ident, "result": {}})
     elif method == "session/prompt":
         text = prompt_text(message["params"])
         update("s1", {"sessionUpdate": "agent_message_chunk",
@@ -33,6 +44,13 @@ for line in sys.stdin:
         update("s1", {"sessionUpdate": "tool_call", "toolCallId": "t1", "title": "Terminal",
                       "kind": "execute", "status": "pending", "rawInput": {},
                       "_meta": {"claudeCode": {"toolName": "Bash"}}})
+        if mode == "bypassPermissions":
+            update("s1", {"sessionUpdate": "tool_call_update", "toolCallId": "t1",
+                          "status": "completed", "rawInput": {"command": "echo hi"}, "rawOutput": "hi"})
+            update("s1", {"sessionUpdate": "agent_message_chunk",
+                          "content": {"type": "text", "text": "Permission: bypass"}})
+            send({"jsonrpc": "2.0", "id": ident, "result": {"stopReason": "end_turn"}})
+            continue
         send({"jsonrpc": "2.0", "id": 900, "method": "session/request_permission",
               "params": {"sessionId": "s1",
                          "toolCall": {"toolCallId": "t1", "title": "echo hi",

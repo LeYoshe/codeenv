@@ -40,6 +40,13 @@ in `tools/codemirror/`.
   It passes credentials on untouched and must not log headers or bodies.
   Browsers receive only the common format of `src/chat/model.rs`; agent
   specifics stay in an adapter.
+- An ACP session (`mode = "acp"`, `src/acp/`, `src/ptyd_pipe.rs`) runs as a
+  pipe session of the daemon, which keeps a log of every message; codeenv only
+  follows the log, so its state must stay a function of the log. Keep the
+  client's capabilities empty (no file access, no terminals for the agent)
+  unless a feature needs one and checks paths like the explorer does. The
+  command comes from the configuration, as for any session. An incompatible
+  change of the log format or of the pipe requests needs a new `PROTOCOL`.
 - A session runs a command from the configuration (`[[buttons]]`) or, for an
   admin, a plain shell. `POST /api/terminals` takes a command id, never command
   text, and `admin` commands stay hidden from other users. Keep that check on

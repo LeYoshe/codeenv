@@ -4,6 +4,26 @@ What changed in each version, and what to do when upgrading. The documents in
 `docs/` describe the current version only; anything that depends on a
 particular version belongs here.
 
+## Unreleased
+
+### Upgrading
+
+- The daemon protocol is now 6. A running daemon of protocol 2 to 5 replaces
+  itself and keeps its terminals; the state file it passes on is version 2.
+
+### Added
+
+- A command opens as a terminal, a terminal with the conversation view, or an
+  ACP session, with `mode = "terminal" | "chat" | "acp"` in `[[buttons]]`.
+  The command dialog has a selector for it. `agent = true` still works and
+  means `mode = "chat"`.
+- ACP sessions (experimental): an agent that speaks the Agent Client Protocol,
+  such as the Claude adapter `@agentclientprotocol/claude-agent-acp`, runs as
+  a conversation without a terminal. The agent is kept by the daemon with a
+  log of its messages, so it and its conversation survive restarts of codeenv.
+  The page shows permission requests, the session's mode, the context used,
+  the cost and the plan's limits. See [docs/acp.md](docs/acp.md).
+
 ## 0.3.0 - 2026-11-27
 
 ### Upgrading

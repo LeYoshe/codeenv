@@ -58,7 +58,7 @@
     let retry = 0;
     let retryTimer = null;
     let visible = false;
-    const conversation = { turns: [], draft: [], working: false, model: null, notice: null, menu: null, connected: false, agents: {}, ready: true, usage: null };
+    const conversation = { turns: [], draft: [], working: false, model: null, notice: null, menu: null, connected: false, agents: {}, ready: true, usage: null, modes: null };
     const uploads = []; // attachments of the message being written
 
     // ------------------------------------------------------------- DOM
@@ -82,12 +82,15 @@
       chips,
       element("div", { class: "chat-row" }, attachButton, input, stopButton, sendButton),
     );
+    // How often an ACP agent asks before it acts: it names its own modes.
+    const modeSelect = acp ? element("select", { class: "chat-session-mode", title: "How often the agent asks before it acts", "aria-label": "Mode", hidden: true }) : null;
+    modeSelect?.addEventListener("change", () => send({ t: "mode", id: modeSelect.value }));
     const root = element(
       "div",
       { class: `chat${acp ? " chat-acp" : ""}`, hidden: true },
       element("div", { class: "chat-badge" }, acp
         ? "Experimental: this agent talks to codeenv through the Agent Client Protocol. There is no terminal."
-        : "Experimental view: rebuilt from the agent's traffic. The terminal is the reference."),
+        : "Experimental view: rebuilt from the agent's traffic. The terminal is the reference.", modeSelect),
       feed,
       status,
       menuBox,
@@ -158,9 +161,9 @@
       switch (message.t) {
         case "state":
           Object.assign(conversation, { turns: message.turns, draft: message.draft || [], working: message.working, model: message.model, notice: message.notice, agents: message.agents || {} });
-          if (acp) Object.assign(conversation, { ready: !!message.ready, usage: message.usage || null, menu: message.menu || null });
+          if (acp) Object.assign(conversation, { ready: !!message.ready, usage: message.usage || null, menu: message.menu || null, modes: message.modes || null });
           renderFeed();
-          if (acp) { renderMenu(); renderStatus(); }
+          if (acp) { renderMenu(); renderStatus(); renderModes(); }
           break;
         case "turns":
           conversation.turns = message.turns;
@@ -187,6 +190,10 @@
         case "ready":
           conversation.ready = message.value;
           renderStatus();
+          break;
+        case "modes":
+          conversation.modes = message.modes;
+          renderModes();
           break;
         case "usage":
           conversation.usage = message.usage;
@@ -622,6 +629,15 @@
       else status.append(conversation.model ? `Ready · ${conversation.model}` : "Ready");
       const used = usageText(conversation.usage);
       if (used && !conversation.notice) status.append(element("span", { class: "chat-usage", title: "Context used, cost and plan limits, as the agent reports them" }, used));
+    }
+
+    function renderModes() {
+      const modes = conversation.modes;
+      if (!modeSelect) return;
+      modeSelect.hidden = !modes || modes.available.length < 2;
+      if (modeSelect.hidden) return;
+      modeSelect.replaceChildren(...modes.available.map((mode) => element("option", { value: mode.id, title: mode.description }, mode.name)));
+      modeSelect.value = modes.current;
     }
 
     const compact = (count) => (count >= 1e6 ? `${(count / 1e6).toFixed(1)}M` : count >= 1e3 ? `${Math.round(count / 1e3)}k` : String(count));

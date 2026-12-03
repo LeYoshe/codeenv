@@ -31,6 +31,9 @@ includes the web interface.
 - **Conversation view** (experimental, off by default): shows what a coding
   agent says and does as a chat, with its questions, pictures, and
   permission prompts, next to the terminal. See [docs/chat.md](docs/chat.md).
+- **ACP sessions** (experimental): an agent that speaks the Agent Client Protocol
+  (such as the Claude adapter) runs as a conversation without a terminal, kept
+  by the daemon across restarts. See [docs/acp.md](docs/acp.md).
 - **Mobile**: a collapsible sidebar and extra terminal keys.
 
 Terminals are shared: every user sees them by name and can attach to, rename,

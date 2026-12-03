@@ -79,6 +79,12 @@ async function waitFor(check, child, what) {
   assert.match(usage, /\$0\.01/);
   assert.match(usage, /five hour 5%/);
   await page.screenshot({ path: path.join(temporary, 'answer.png') });
+  // Another mode, named by the agent: it stops asking.
+  await page.locator('.chat-session-mode').selectOption({ label: 'Bypass' });
+  await page.locator('.chat-input').fill('no questions');
+  await page.keyboard.press('Enter');
+  await page.locator('.chat-feed', { hasText: 'Permission: bypass' }).waitFor();
+  assert.equal(await page.locator('.chat-menu:not([hidden])').count(), 0);
   assert.deepEqual(errors, []);
   console.log('PASS ACP session: conversation only, permission, answer, usage');
   console.log('Screenshots in', temporary);

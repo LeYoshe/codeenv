@@ -158,6 +158,14 @@ impl Session {
         }
     }
 
+    pub async fn set_mode(&self, mode: &str) -> Result<()> {
+        let message = self.state.lock().unwrap().set_mode(mode);
+        match message {
+            Some(message) => self.send(vec![message]).await,
+            None => anyhow::bail!("This session has no mode {mode:?}"),
+        }
+    }
+
     pub async fn interrupt(&self) -> Result<()> {
         let messages = self.state.lock().unwrap().interrupt();
         self.send(messages).await

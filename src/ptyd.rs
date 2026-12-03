@@ -1298,6 +1298,25 @@ mod tests {
         }
     }
 
+    /// The daemon being replaced can be one that predates pipe sessions: its
+    /// state file is version 1, without any list of them.
+    #[test]
+    fn a_state_file_from_before_pipe_sessions_is_still_read() {
+        let json = br#"{"version":1,"sessions":[{"id":"abc","owner":"a@example.com","title":"T","shared":true,"created":1,"activity":2,"pid":3,"fd":9,"rows":24,"cols":80,"screen_len":2}]}"#;
+        let path = std::env::temp_dir().join(format!("ce-state-{:x}", std::process::id()));
+        let mut file = STATE_MAGIC.to_vec();
+        file.extend_from_slice(&(json.len() as u32).to_be_bytes());
+        file.extend_from_slice(json);
+        file.extend_from_slice(b"hi");
+        std::fs::write(&path, file).unwrap();
+        let handover = read_state(&path).unwrap();
+        let _ = std::fs::remove_file(&path);
+        assert_eq!(handover.terminals.len(), 1);
+        assert_eq!(handover.terminals[0].0.id, "abc");
+        assert_eq!(handover.terminals[0].1, b"hi");
+        assert!(handover.pipes.is_empty());
+    }
+
     /// Replaying a snapshot into a fresh terminal reproduces scrollback,
     /// screen and input modes.
     #[test]

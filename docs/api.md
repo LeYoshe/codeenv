@@ -167,8 +167,9 @@ positions to highlight.
 | `GET /api/terminals/{id}/ws` | `?cols=120&rows=32` | WebSocket connection |
 
 A terminal has `id`, `title`, `owner`, `created`, `cwd`, `command`, `clients`,
-`activity`, `pid`, `shared`, and `agent` (the terminal runs a coding agent, so it
-has the [conversation view](chat.md)).
+`activity`, `pid`, `shared`, `agent` (the terminal runs a coding agent, so it
+has the [conversation view](chat.md)), and `acp` (an [ACP session](acp.md):
+there is no terminal, so `/ws` does not apply and the page uses `/chat`).
 
 A terminal is private to its owner unless `shared` is true. Any user can
 attach to a shared terminal, type in it, rename it, or end it. Only the owner
@@ -209,7 +210,8 @@ See the [daemon protocol](protocol.md) for internal communication.
 ## Conversation view
 
 These routes require `chat.enabled` and a terminal marked as an agent; see [Conversation view](chat.md)
-for the messages. They follow the terminal's visibility: a user who cannot see
+for the messages. An [ACP session](acp.md) uses the same routes without
+`chat.enabled`, and its WebSocket also carries `usage`, `ready` and `modes`. They follow the terminal's visibility: a user who cannot see
 a terminal gets 404.
 
 | Route | Purpose |

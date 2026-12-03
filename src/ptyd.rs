@@ -12,6 +12,7 @@ use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
+use crate::ptyd_pipe;
 use anyhow::{Context, Result, anyhow, bail};
 use portable_pty::{CommandBuilder, MasterPty, PtySize, native_pty_system};
 use serde::{Deserialize, Serialize};
@@ -20,7 +21,7 @@ use tokio::net::{UnixListener, UnixStream};
 use tokio::sync::mpsc;
 
 /// Bumped on any incompatible change of the messages below.
-pub const PROTOCOL: u32 = 5;
+pub const PROTOCOL: u32 = 6;
 
 /// The first protocol whose daemon can replace itself with a newer binary
 /// (`upgrade`). Older daemons have to be stopped, which ends their terminals.
@@ -68,6 +69,16 @@ pub enum Request {
     Screen {
         id: String,
     },
+    /// Sends a message to the program of a pipe session (see `ptyd_pipe`).
+    PipeSend {
+        id: String,
+        message: serde_json::Value,
+    },
+    /// Streams the log of a pipe session from byte `from`, then new records.
+    PipeAttach {
+        id: String,
+        from: u64,
+    },
     /// Only valid on an attached stream.
     Resize {
         cols: u16,
@@ -91,6 +102,10 @@ pub struct CreateRequest {
     /// The command is a coding agent: the terminal gets the conversation view.
     #[serde(default)]
     pub agent: bool,
+    /// The command speaks over pipes, not a terminal (ACP). `cols` and `rows`
+    /// are ignored.
+    #[serde(default)]
+    pub acp: bool,
     pub cols: u16,
     pub rows: u16,
 }
@@ -119,6 +134,9 @@ pub struct TerminalInfo {
     /// Runs a coding agent, so it has the conversation view.
     #[serde(default)]
     pub agent: bool,
+    /// A pipe session: an agent speaking ACP, without a terminal.
+    #[serde(default)]
+    pub acp: bool,
 }
 
 #[derive(Debug, Default, Serialize, Deserialize)]
@@ -146,7 +164,7 @@ pub struct Response {
 }
 
 impl Response {
-    fn ok() -> Self {
+    pub(crate) fn ok() -> Self {
         Self {
             ok: true,
             ..Default::default()
@@ -284,6 +302,7 @@ pub async fn run(socket: &Path, scrollback: usize, restore_from: Option<&Path>) 
         return Ok(());
     }
     let sessions: Sessions = Arc::new(Mutex::new(HashMap::new()));
+    ptyd_pipe::init(socket)?;
     // Terminals handed over by the daemon this one replaces. They are adopted
     // before the socket exists, so no request can see a half-restored daemon.
     if let Some(path) = restore_from {
@@ -292,6 +311,7 @@ pub async fn run(socket: &Path, scrollback: usize, restore_from: Option<&Path>) 
             Err(e) => tracing::error!("restoring terminals from {}: {e:#}", path.display()),
         }
     }
+    ptyd_pipe::forget_stale_files();
     // We hold the lock, so an existing socket file is a leftover.
     let _ = std::fs::remove_file(socket);
     // Create the socket with no group/other access from the start (not after a
@@ -386,39 +406,73 @@ async fn handle(
         },
         Request::List => {
             let list: Vec<Arc<Session>> = sessions.lock().unwrap().values().cloned().collect();
+            let mut terminals: Vec<TerminalInfo> =
+                list.iter().map(|session| terminal_info(session)).collect();
+            terminals.extend(ptyd_pipe::list());
             Response {
-                terminals: Some(list.iter().map(|session| terminal_info(session)).collect()),
+                terminals: Some(terminals),
                 ..Response::ok()
             }
         }
-        Request::Create(request) => match create(&sessions, request, scrollback) {
+        Request::Create(request) => match if request.acp {
+            ptyd_pipe::create(request)
+        } else {
+            create(&sessions, request, scrollback)
+        } {
             Ok(id) => Response {
                 id: Some(id),
                 ..Response::ok()
             },
             Err(e) => Response::err(format!("{e:#}")),
         },
-        Request::Kill { id } => match sessions.lock().unwrap().get(&id).cloned() {
-            Some(session) => {
+        Request::Kill { id } => {
+            let session = sessions.lock().unwrap().get(&id).cloned();
+            if let Some(session) = session {
                 hang_up(&session);
                 Response::ok()
+            } else if let Some(pipe) = ptyd_pipe::get(&id) {
+                pipe.hang_up();
+                Response::ok()
+            } else {
+                Response::err("no such terminal")
             }
-            None => Response::err("no such terminal"),
-        },
-        Request::Rename { id, title } => match sessions.lock().unwrap().get(&id) {
-            Some(session) => {
+        }
+        Request::Rename { id, title } => {
+            if let Some(session) = sessions.lock().unwrap().get(&id) {
                 *session.title.lock().unwrap() = title;
                 Response::ok()
+            } else if let Some(pipe) = ptyd_pipe::get(&id) {
+                pipe.rename(title);
+                Response::ok()
+            } else {
+                Response::err("no such terminal")
             }
-            None => Response::err("no such terminal"),
-        },
-        Request::Share { id, shared } => match sessions.lock().unwrap().get(&id) {
-            Some(session) => {
+        }
+        Request::Share { id, shared } => {
+            if let Some(session) = sessions.lock().unwrap().get(&id) {
                 session.shared.store(shared, Ordering::Relaxed);
                 Response::ok()
+            } else if let Some(pipe) = ptyd_pipe::get(&id) {
+                pipe.share(shared);
+                Response::ok()
+            } else {
+                Response::err("no such terminal")
             }
+        }
+        Request::PipeSend { id, message } => match ptyd_pipe::get(&id) {
+            // The write can block on a program that is not reading.
+            Some(pipe) => match tokio::task::spawn_blocking(move || pipe.send(&message)).await? {
+                Ok(()) => Response::ok(),
+                Err(e) => Response::err(format!("{e:#}")),
+            },
             None => Response::err("no such terminal"),
         },
+        Request::PipeAttach { id, from } => {
+            return match ptyd_pipe::get(&id) {
+                Some(pipe) => ptyd_pipe::attach(stream, pipe, from).await,
+                None => write_json(&mut stream, &Response::err("no such terminal")).await,
+            };
+        }
         Request::Attach { id, cols, rows } => {
             let session = sessions.lock().unwrap().get(&id).cloned();
             return match session {
@@ -460,14 +514,14 @@ fn instance() -> &'static str {
     INSTANCE.get_or_init(new_id)
 }
 
-fn now() -> u64 {
+pub(crate) fn now() -> u64 {
     SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .map(|d| d.as_secs())
         .unwrap_or(0)
 }
 
-fn new_id() -> String {
+pub(crate) fn new_id() -> String {
     let bytes: [u8; 6] = rand::random();
     bytes.iter().map(|b| format!("{b:02x}")).collect()
 }
@@ -490,7 +544,7 @@ fn pty_size(cols: u16, rows: u16) -> PtySize {
 /// Environment variables a login shell legitimately needs, inherited from
 /// ptyd's own environment. Everything else (including any `Environment=`
 /// secrets of the systemd service, and codeenv's own vars) is dropped.
-const ENV_ALLOW: &[&str] = &[
+pub(crate) const ENV_ALLOW: &[&str] = &[
     "HOME",
     "USER",
     "LOGNAME",
@@ -508,7 +562,7 @@ pub const TERMINAL_ENV: &str = "CODEENV_TERMINAL";
 
 /// Set once the daemon starts preparing to replace itself. New terminals are
 /// refused from then on, so none is lost in the switch.
-static UPGRADING: AtomicBool = AtomicBool::new(false);
+pub(crate) static UPGRADING: AtomicBool = AtomicBool::new(false);
 
 fn create(sessions: &Sessions, request: CreateRequest, scrollback: usize) -> Result<String> {
     if UPGRADING.load(Ordering::SeqCst) {
@@ -650,7 +704,7 @@ fn spawn_reader(session: Arc<Session>, sessions: Sessions, epoch: u64) -> Result
 }
 
 /// Blocks until the descriptor has data to read or has hung up.
-fn wait_readable(file: &File) {
+pub(crate) fn wait_readable(file: &File) {
     let mut poll = libc::pollfd {
         fd: file.as_raw_fd(),
         events: libc::POLLIN,
@@ -738,6 +792,7 @@ fn terminal_info(session: &Session) -> TerminalInfo {
         pid: session.pid.unwrap_or(0),
         shared: session.shared.load(Ordering::Relaxed),
         agent: session.agent,
+        acp: false,
     }
 }
 
@@ -891,12 +946,22 @@ fn own_master(master: &dyn MasterPty) -> Result<OwnedFd> {
 // kernel buffers whatever the programs print in between.
 
 const STATE_MAGIC: &[u8; 8] = b"CEPTYD\0\x01";
-const STATE_VERSION: u32 = 1;
+const STATE_VERSION: u32 = 2;
+/// The oldest state file this daemon reads. Version 1 had no pipe sessions.
+const OLDEST_STATE_VERSION: u32 = 1;
 
 #[derive(Serialize, Deserialize)]
 struct SavedState {
     version: u32,
     sessions: Vec<SavedSession>,
+    #[serde(default)]
+    pipes: Vec<ptyd_pipe::SavedPipe>,
+}
+
+/// What the previous daemon left for this one.
+struct Handover {
+    terminals: Vec<(SavedSession, Vec<u8>)>,
+    pipes: Vec<ptyd_pipe::SavedPipe>,
 }
 
 #[derive(Serialize, Deserialize)]
@@ -920,12 +985,17 @@ struct SavedSession {
 
 /// Layout: magic, JSON length (u32, big-endian), JSON, then the screen bytes
 /// of each terminal, one after the other, in the order of the JSON.
-fn write_state(path: &Path, sessions: Vec<(SavedSession, Vec<u8>)>) -> Result<()> {
+fn write_state(
+    path: &Path,
+    sessions: Vec<(SavedSession, Vec<u8>)>,
+    pipes: Vec<ptyd_pipe::SavedPipe>,
+) -> Result<()> {
     use std::os::unix::fs::OpenOptionsExt;
     let (saved, screens): (Vec<_>, Vec<_>) = sessions.into_iter().unzip();
     let json = serde_json::to_vec(&SavedState {
         version: STATE_VERSION,
         sessions: saved,
+        pipes,
     })?;
     let temp = path.with_extension("state.tmp");
     let mut file = std::fs::OpenOptions::new()
@@ -946,7 +1016,7 @@ fn write_state(path: &Path, sessions: Vec<(SavedSession, Vec<u8>)>) -> Result<()
     Ok(())
 }
 
-fn read_state(path: &Path) -> Result<Vec<(SavedSession, Vec<u8>)>> {
+fn read_state(path: &Path) -> Result<Handover> {
     let data = std::fs::read(path).with_context(|| format!("reading {}", path.display()))?;
     let rest = data
         .strip_prefix(STATE_MAGIC)
@@ -960,7 +1030,7 @@ fn read_state(path: &Path) -> Result<Vec<(SavedSession, Vec<u8>)>> {
     }
     let (json, mut screens) = rest.split_at(len);
     let state: SavedState = serde_json::from_slice(json)?;
-    if state.version != STATE_VERSION {
+    if !(OLDEST_STATE_VERSION..=STATE_VERSION).contains(&state.version) {
         bail!("state version {} is not supported", state.version);
     }
     let mut sessions = Vec::new();
@@ -973,10 +1043,13 @@ fn read_state(path: &Path) -> Result<Vec<(SavedSession, Vec<u8>)>> {
         sessions.push((saved, screen.to_vec()));
         screens = tail;
     }
-    Ok(sessions)
+    Ok(Handover {
+        terminals: sessions,
+        pipes: state.pipes,
+    })
 }
 
-fn set_inheritable(fd: i32, inheritable: bool) -> std::io::Result<()> {
+pub(crate) fn set_inheritable(fd: i32, inheritable: bool) -> std::io::Result<()> {
     // SAFETY: fcntl on a descriptor number; failure is reported by the result.
     unsafe {
         let flags = libc::fcntl(fd, libc::F_GETFD);
@@ -997,7 +1070,11 @@ fn set_inheritable(fd: i32, inheritable: bool) -> std::io::Result<()> {
 
 /// Adopts the terminals of the previous daemon.
 fn restore(path: &Path, sessions: &Sessions, scrollback: usize) -> Result<usize> {
-    let saved = read_state(path)?;
+    let Handover {
+        terminals: saved,
+        pipes,
+    } = read_state(path)?;
+    let mut count = ptyd_pipe::restore(pipes);
     // Back to close-on-exec first: shells started from now on must not
     // inherit the masters of other terminals.
     for (saved, _) in &saved {
@@ -1005,7 +1082,6 @@ fn restore(path: &Path, sessions: &Sessions, scrollback: usize) -> Result<usize>
             tracing::warn!("terminal {}: descriptor {}: {e}", saved.id, saved.fd);
         }
     }
-    let mut count = 0;
     for (saved, screen_bytes) in saved {
         // SAFETY: the previous daemon left this descriptor open for us and
         // nothing else in this process uses it.
@@ -1080,7 +1156,8 @@ fn prepare_upgrade(sessions: &Sessions, state_path: &Path) -> Result<Vec<Arc<Ses
                 screen_bytes,
             ));
         }
-        write_state(state_path, saved)?;
+        let pipes = ptyd_pipe::freeze()?;
+        write_state(state_path, saved, pipes)?;
         for session in &list {
             set_inheritable(session.master.as_raw_fd(), true)?;
         }
@@ -1098,6 +1175,7 @@ fn prepare_upgrade(sessions: &Sessions, state_path: &Path) -> Result<Vec<Arc<Ses
 /// The new daemon did not start: go on serving as before.
 fn cancel_upgrade(sessions: &Sessions, list: &[Arc<Session>], state_path: &Path) {
     let _ = std::fs::remove_file(state_path);
+    ptyd_pipe::unfreeze();
     for session in list {
         let _ = set_inheritable(session.master.as_raw_fd(), false);
         let epoch = {

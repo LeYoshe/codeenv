@@ -9,6 +9,7 @@ mod procinfo;
 mod proxy;
 mod pty;
 mod ptyd;
+mod ptyd_pipe;
 mod search;
 mod store;
 mod terminal;

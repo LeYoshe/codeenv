@@ -19,6 +19,8 @@ pub struct NewTerminal<'a> {
     pub shared: bool,
     /// A coding agent, which gets the conversation view.
     pub agent: bool,
+    /// An agent speaking ACP: it runs over pipes, without a terminal.
+    pub acp: bool,
     /// Variables added to the terminal's environment.
     pub env: Vec<(String, String)>,
 }
@@ -218,6 +220,7 @@ impl PtyClient {
                 command: terminal.command.map(String::from),
                 shared: terminal.shared,
                 agent: terminal.agent,
+                acp: terminal.acp,
                 cols: 120,
                 rows: 32,
             }))

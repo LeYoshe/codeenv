@@ -50,6 +50,8 @@ JSON requests have an `op` field:
 | `screen` | `id` | The text on its screen, in `screen`, one entry per row |
 | `attach` | `id`, `cols`, `rows` | Receive its state, then new output |
 | `resize` | `cols`, `rows` | Resize over an attached connection |
+| `pipe_send` | `id`, `message` | Send a JSON message to a pipe session's program |
+| `pipe_attach` | `id`, `from` | Receive a pipe session's log from byte `from`, then new records |
 
 Example creation request:
 
@@ -109,6 +111,37 @@ In the WebSocket bridge, each read must stay alive until the whole message
 arrives. Cancelling a partial read when a key arrives would lose the position
 in the stream.
 
+## Pipe sessions
+
+`create` with `"acp": true` starts the command with pipes instead of a
+terminal, for an agent that speaks JSON messages, one per line (the Agent
+Client Protocol). `cols` and `rows` are ignored, and a command is required. The
+session appears in `list` with `acp` set, and `kill`, `rename` and `share` work
+on it. `input`, `screen`, `attach` and `resize` do not apply.
+
+The daemon relays and remembers. Each line the program prints, and each message
+sent with `pipe_send`, is appended to `<socket>.pipes/<id>.log` as one JSON
+record per line:
+
+| Record | Meaning |
+|---|---|
+| `{"d":"in","m":…}` | A line the program printed |
+| `{"d":"out","m":…}` | A message sent to it |
+| `{"d":"junk","text":"…"}` | A line that is not JSON |
+| `{"d":"exit","code":N,"stderr":"…"}` | The program ended, with the end of its error output |
+
+A message is logged before it is written, so the log shows a request before its
+answer. `pipe_attach` responds with `{"ok":true}`, then sends the log from byte
+`from` in binary frames, then each new record as it is written. Frames can cut a
+record anywhere: the client joins them and counts bytes, and attaches again
+from the count it reached. A client that attaches from 0 gets the whole history,
+which is how the web server rebuilds a conversation after it restarts. A client
+that reads too slowly is disconnected. After the `exit` record the stream ends
+and the session is removed, with its files.
+
+The program runs in its own process group. `kill` sends SIGTERM to the group,
+and SIGKILL after three seconds. The error output goes to `<id>.err`.
+
 ## Stop programs
 
 `kill` sends SIGHUP to the shell and foreground process group. After three
@@ -144,8 +177,10 @@ even when both versions match.
    kernel's PTY buffer.
 2. It writes `ptyd.state` next to the socket (mode `0600`): for each terminal
    its id, owner, title, sharing, pid, size, PTY descriptor number, and the
-   screen with its scrollback, in the same form `attach` sends.
-3. It lets the PTY descriptors cross `exec` and calls `execv` on the new
+   screen with its scrollback, in the same form `attach` sends. For each pipe
+   session it saves the same attributes, the two pipe descriptor numbers, and
+   the length of its log; the log stays in its file.
+3. It lets the PTY and pipe descriptors cross `exec` and calls `execv` on the new
    binary with `--restore`. The pid stays the same, so the shells remain its
    children.
 4. The new daemon marks the descriptors close-on-exec again, rebuilds each

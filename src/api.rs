@@ -294,6 +294,7 @@ async fn create_terminal(
             command: command.as_deref(),
             shared,
             agent: agent && app.chat.is_some(),
+            acp: false,
             env: chat_env,
         })
         .await?;

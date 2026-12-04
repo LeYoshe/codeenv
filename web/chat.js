@@ -87,12 +87,22 @@
     // How often an ACP agent asks before it acts: it names its own modes.
     const modeSelect = acp ? element("select", { class: "chat-session-mode", title: "How often the agent asks before it acts", "aria-label": "Mode", hidden: true }) : null;
     modeSelect?.addEventListener("change", () => send({ t: "mode", id: modeSelect.value }));
+    // The size of the text, kept for every conversation of this browser.
+    const ZOOMS = [0.85, 1, 1.15, 1.3, 1.5, 1.75, 2];
+    const DEFAULT_ZOOM = 1.15;
+    const zoomKey = "codeenv.chat.zoom";
+    let zoom = DEFAULT_ZOOM;
+    try { const saved = Number(localStorage.getItem(zoomKey)); if (ZOOMS.includes(saved)) zoom = saved; } catch {}
+    const smaller = element("button", { type: "button", class: "zoom-step", title: "Smaller text", "aria-label": "Smaller text", onclick: () => setZoom(ZOOMS[ZOOMS.indexOf(zoom) - 1]) }, "A−");
+    const zoomLabel = element("button", { type: "button", class: "zoom-value", title: "Reset the size of the text", onclick: () => setZoom(DEFAULT_ZOOM) });
+    const larger = element("button", { type: "button", class: "zoom-step", title: "Larger text", "aria-label": "Larger text", onclick: () => setZoom(ZOOMS[ZOOMS.indexOf(zoom) + 1]) }, "A+");
+    const zoomBox = element("div", { class: "chat-zoom", role: "group", "aria-label": "Size of the text" }, smaller, zoomLabel, larger);
     const root = element(
       "div",
       { class: `chat${acp ? " chat-acp" : ""}`, hidden: true },
       element("div", { class: "chat-badge" }, acp
         ? "Experimental: this agent talks to codeenv through the Agent Client Protocol. There is no terminal."
-        : "Experimental view: rebuilt from the agent's traffic. The terminal is the reference.", modeSelect),
+        : "Experimental view: rebuilt from the agent's traffic. The terminal is the reference.", zoomBox, modeSelect),
       feed,
       agentsBox,
       status,
@@ -101,6 +111,18 @@
       fileInput,
     );
     container.append(root);
+    function setZoom(value, { initial = false } = {}) {
+      if (!ZOOMS.includes(value)) return;
+      zoom = value;
+      try { localStorage.setItem(zoomKey, String(value)); } catch {}
+      root.style.setProperty("--chat-zoom", String(value));
+      zoomLabel.textContent = `${Math.round(value * 100)}%`;
+      smaller.disabled = value === ZOOMS[0];
+      larger.disabled = value === ZOOMS.at(-1);
+      // The text is bigger or smaller: stay at the end of the conversation if we were.
+      if (!initial && following) feed.scrollTop = feed.scrollHeight;
+    }
+    setZoom(zoom, { initial: true });
 
     const terminalButton = element("button", { class: "mode", onclick: () => setMode("terminal"), title: "Terminal" }, svg("term"), "Terminal");
     const chatButton = element("button", { class: "mode", onclick: () => setMode("chat"), title: "Conversation (experimental)" }, svg("chat"), "Chat", element("span", { class: "exp-tag" }, "experimental"));
@@ -436,11 +458,14 @@
 
     function step(tool) {
       const running = isRunning(tool);
+      // A helper is known to work in the background only once its call returns:
+      // the step was open until then, and a new key forgets that.
+      const background = !!agentOf(tool)?.agent.background;
       const failed = tool.output?.error;
       const hasDetail = !!(tool.output?.text || tool.output?.images?.length || ["shell", "edit", "write", "plan", "todo", "agent"].includes(tool.kind) || running);
       const row = element(
         "details",
-        { "data-chat-key": `tool:${tool.id}`, class: `step${running ? " running" : ""}${failed ? " failed" : ""}`, open: tool.kind === "plan" || tool.kind === "todo" || (tool.kind === "agent" && running && !agentOf(tool)?.agent.background) || undefined },
+        { "data-chat-key": `tool:${tool.id}${background ? ":bg" : ""}`, class: `step${running ? " running" : ""}${failed ? " failed" : ""}`, open: tool.kind === "plan" || tool.kind === "todo" || (tool.kind === "agent" && running && !agentOf(tool)?.agent.background) || undefined },
         element("summary", {},
           running ? element("span", { class: "spin" }) : svg(failed ? "x" : KIND_ICON[tool.kind] || "tool"),
           toolLabel(tool), hasDetail ? svg("chev") : null),

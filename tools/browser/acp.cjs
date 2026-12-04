@@ -103,6 +103,10 @@ async function waitFor(check, child, what) {
   await page.keyboard.press('Enter');
   const panel = page.locator('.chat-agents');
   await panel.locator('.agent-row', { hasText: 'Watch' }).waitFor();
+  // In the conversation it is a closed line, not a step that stays open.
+  const inline = page.locator('.chat-feed .step', { hasText: 'Watch' }).first();
+  await inline.waitFor();
+  assert.equal(await inline.evaluate(node => node.open), false, 'the helper is not open in the conversation');
   assert.equal(await page.locator('.chat-feed .agent-message').count(), 0, 'the box is in the list, not in the feed');
   await panel.locator('.agent-row summary').click();
   const message = panel.locator('.agent-message textarea');
@@ -132,6 +136,26 @@ async function waitFor(check, child, what) {
   await page.locator('.chat-feed', { hasText: 'Answers:' }).waitFor();
   await card.locator('.ask-answer').waitFor();
   assert.equal(await page.locator('.chat-menu:not([hidden])').count(), 0);
+  // The text is larger by default, and its size can be changed and is kept.
+  const sizeOf = () => page.locator('.chat-feed .md').first().evaluate(node => node.getBoundingClientRect().height / node.scrollHeight);
+  assert.equal(await page.locator('.zoom-value').textContent(), '115%');
+  const before = await page.locator('.chat-input').evaluate(node => node.getBoundingClientRect().height);
+  await page.locator('.chat-zoom button[aria-label="Larger text"]').click();
+  assert.equal(await page.locator('.zoom-value').textContent(), '130%');
+  await page.screenshot({ path: path.join(temporary, 'zoom.png') });
+  const layout = await page.evaluate(() => {
+    const box = element => element.getBoundingClientRect();
+    const chat = box(document.querySelector('.chat'));
+    const composer = box(document.querySelector('.chat-composer'));
+    const feed = box(document.querySelector('.chat-feed'));
+    return { fits: composer.bottom <= chat.bottom + 1 && feed.top >= chat.top && feed.bottom <= composer.top + 1 };
+  });
+  assert.equal(layout.fits, true, 'the larger conversation still fits the page');
+  await page.reload();
+  await page.locator('.chat-acp').waitFor();
+  assert.equal(await page.locator('.zoom-value').textContent(), '130%', 'the size is kept');
+  await page.locator('.zoom-value').click();
+  assert.equal(await page.locator('.zoom-value').textContent(), '115%', 'and can be reset');
   assert.deepEqual(errors, []);
   console.log('PASS ACP session: conversation only, permission, answer, usage, helper, questions');
   console.log('Screenshots in', temporary);

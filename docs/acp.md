@@ -69,6 +69,9 @@ browser ◄── WebSocket ──► codeenv ◄── unix socket ──► pt
 - The **mode** of the session, from the list the agent offers (for Claude:
   Manual, Accept edits, Plan, Auto, Bypass permissions). It decides how often
   the agent asks before it acts.
+- The size of the text: larger than the rest of the page by default, with
+  **A−** and **A+** at the top of the conversation (the percentage resets it).
+  The choice is kept by the browser, for every conversation.
 - The context used, the cost, and the limits of the plan, as the agent
   reports them. They come from the protocol: the [gateway](chat.md) is not
   involved.

@@ -25,7 +25,10 @@ particular version belongs here.
   questions, helper agents under the call that started them (and a way to
   write to those in the background), the session's
   mode, the context used, the cost and the plan's limits. A session whose
-  agent stopped stays, with its conversation, until it is closed. See
+  agent stopped stays, with its conversation, until it is closed. Helpers that
+  work in the background are listed under the conversation, with a box to write
+  to them. The text of conversations is larger by default and its size can be
+  changed. See
   [docs/acp.md](docs/acp.md).
 
 ## 0.3.0 - 2026-11-27

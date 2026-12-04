@@ -4,6 +4,7 @@ what else it does: "run helper" starts a helper agent, "background helper" one t
 questions, "crash now" ends the program."""
 import json
 import sys
+import time
 
 
 def send(message):
@@ -53,7 +54,9 @@ def run_background_helper(ident):
     update("s1", {"sessionUpdate": "tool_call", "toolCallId": "bg1", "title": "Task",
                   "kind": "think", "status": "pending", "rawInput": {}, "_meta": agent})
     update("s1", {"sessionUpdate": "tool_call_update", "toolCallId": "bg1", "_meta": agent,
-                  "rawInput": {"description": "Watch", "prompt": "Wait", "run_in_background": True}})
+                  "rawInput": {"description": "Watch", "prompt": "Wait"}})
+    # The adapter does not say it runs in the background until the call returns.
+    time.sleep(0.4)
     update("s1", {"sessionUpdate": "tool_call_update", "toolCallId": "bg1", "status": "completed",
                   "rawOutput": [{"type": "text", "text": "Async agent launched successfully.\nagentId: abc123 (internal)"}],
                   "_meta": agent})

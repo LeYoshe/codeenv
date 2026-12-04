@@ -5,7 +5,9 @@ const os = require('node:os');
 const path = require('node:path');
 const net = require('node:net');
 const { spawn } = require('node:child_process');
-const { chromium } = require('playwright');
+const playwright = require('playwright');
+// BROWSER=webkit checks the layout with Safari's engine.
+const engine = playwright[process.env.BROWSER || 'chromium'];
 const assert = require('node:assert/strict');
 
 const repository = path.resolve(__dirname, '../..');
@@ -49,7 +51,8 @@ async function waitFor(check, child, what) {
   const server = start(['-c', config]);
   await waitFor(async () => (await fetch(url + '/api/me')).ok, server, 'The server');
 
-  browser = await chromium.launch({ executablePath: process.env.CHROME_PATH, headless: true });
+  // SCROLLBARS=1 keeps the scrollbars that some systems always show.
+  browser = await engine.launch({ executablePath: process.env.BROWSER ? undefined : process.env.CHROME_PATH, headless: true, ignoreDefaultArgs: process.env.SCROLLBARS ? ['--hide-scrollbars'] : undefined });
   const page = await browser.newPage({ viewport: { width: 1280, height: 800 } });
   const errors = [];
   page.on('pageerror', error => errors.push(error.message));
@@ -65,6 +68,11 @@ async function waitFor(check, child, what) {
   assert.equal(await page.locator('.view-modes').count(), 0, 'and no terminal/chat switch');
   await page.locator('.chat-status', { hasText: /^Ready/ }).waitFor();
 
+  // Nothing hides in the box of a fresh conversation, with scrollbars that stay visible.
+  const fresh = await page.locator('.chat-input').evaluate(node => ({ h: node.clientHeight, sh: node.scrollHeight, w: node.clientWidth, sw: node.scrollWidth, ov: getComputedStyle(node).overflow }));
+  console.log('fresh composer', JSON.stringify(fresh));
+  await page.screenshot({ path: path.join(temporary, 'fresh.png') });
+  assert.ok(fresh.sh <= fresh.h + 1 && fresh.sw <= fresh.w + 1, 'the empty box shows no scrollbar');
   await page.locator('.chat-input').fill('hello from the browser');
   await page.keyboard.press('Enter');
   await page.locator('.chat-menu .menu-title', { hasText: 'Allow Bash?' }).waitFor();
@@ -115,6 +123,7 @@ async function waitFor(check, child, what) {
   await message.fill('A long message for the helper that cannot fit on one line of this box, so it has to wrap onto the next lines and the box has to grow with it instead of hiding the text. '.repeat(2));
   const grown = await message.evaluate(node => ({ height: node.getBoundingClientRect().height, clipped: node.scrollHeight > node.clientHeight + 1 }));
   assert.ok(grown.height > small + 20, `the box grows (${small} -> ${grown.height})`);
+  assert.equal(await message.evaluate(node => getComputedStyle(node).overflowY), 'hidden', 'no scrollbar while the box can grow');
   assert.equal(grown.clipped, false, 'no text is hidden');
   await page.screenshot({ path: path.join(temporary, 'helper-message.png') });
   await message.press('Enter');

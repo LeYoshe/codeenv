@@ -120,6 +120,8 @@
       smaller.disabled = value === ZOOMS[0];
       larger.disabled = value === ZOOMS.at(-1);
       // The text is bigger or smaller: stay at the end of the conversation if we were.
+      // The box of the message follows the size of its text.
+      requestAnimationFrame(() => grow());
       if (!initial && following) feed.scrollTop = feed.scrollHeight;
     }
     setZoom(zoom, { initial: true });
@@ -807,7 +809,10 @@
     function grow(box = input) {
       box.style.height = "auto";
       // The border is outside what scrollHeight measures.
-      box.style.height = `${Math.min(box.scrollHeight + box.offsetHeight - box.clientHeight, 200)}px`;
+      const wanted = box.scrollHeight + box.offsetHeight - box.clientHeight;
+      box.style.height = `${Math.min(wanted, 200)}px`;
+      // A scrollbar only once the box stops growing.
+      box.style.overflowY = wanted > 200 ? "auto" : "hidden";
     }
 
     feed.addEventListener("scroll", () => { following = feed.scrollHeight - feed.scrollTop - feed.clientHeight < 80; });

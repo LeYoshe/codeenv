@@ -85,8 +85,35 @@ async function waitFor(check, child, what) {
   await page.keyboard.press('Enter');
   await page.locator('.chat-feed', { hasText: 'Permission: bypass' }).waitFor();
   assert.equal(await page.locator('.chat-menu:not([hidden])').count(), 0);
+  // A helper agent: one call in the conversation, its work inside it.
+  await page.locator('.chat-input').fill('run helper');
+  await page.keyboard.press('Enter');
+  const helper = page.locator('.chat-feed .step', { hasText: 'Look around' }).first();
+  await helper.waitFor();
+  await page.locator('.chat-feed', { hasText: 'The helper said it is fine.' }).waitFor();
+  await helper.locator('summary').first().click();
+  await helper.locator('.agent').waitFor();
+  assert.match(await helper.locator('.agent').textContent(), /a\.md/, 'the helper shows its read');
+  assert.match(await helper.textContent(), /a\.md is fine/, 'and its report is the result');
+  await page.screenshot({ path: path.join(temporary, 'helper.png') });
+
+  // Questions are answered in the conversation, one after the other.
+  await page.locator('.chat-input').fill('ask me');
+  await page.keyboard.press('Enter');
+  const card = page.locator('.ask');
+  await card.waitFor();
+  await card.locator('.ask-item.live', { hasText: 'Which color?' }).waitFor();
+  await page.screenshot({ path: path.join(temporary, 'question.png') });
+  await card.locator('.ask-option', { hasText: 'Blue' }).click();
+  await card.locator('.ask-item.live', { hasText: 'Which extras?' }).waitFor();
+  await card.locator('.ask-option', { hasText: 'A' }).click();
+  await card.locator('.ask-option.ticked', { hasText: 'A' }).waitFor();
+  await card.locator('.ask-submit').click();
+  await page.locator('.chat-feed', { hasText: 'Answers:' }).waitFor();
+  await card.locator('.ask-answer').waitFor();
+  assert.equal(await page.locator('.chat-menu:not([hidden])').count(), 0);
   assert.deepEqual(errors, []);
-  console.log('PASS ACP session: conversation only, permission, answer, usage');
+  console.log('PASS ACP session: conversation only, permission, answer, usage, helper, questions');
   console.log('Screenshots in', temporary);
 })().catch(error => { console.error(error); process.exitCode = 1; }).finally(async () => {
   await browser?.close();

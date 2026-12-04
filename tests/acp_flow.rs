@@ -1,5 +1,6 @@
 //! Runs the real server and daemon with a stand-in ACP agent: a conversation
-//! with a permission to give, which must survive a restart of the server.
+//! with a permission to give, which must survive a restart of the server; a
+//! question, a helper agent, and an agent that stops.
 
 use std::net::TcpListener;
 use std::path::{Path, PathBuf};
@@ -106,6 +107,7 @@ impl Server {
             ready: false,
             working: false,
             notice: Value::Null,
+            agents: json!({}),
         }
     }
 }
@@ -122,6 +124,7 @@ struct Chat {
     ready: bool,
     working: bool,
     notice: Value,
+    agents: Value,
 }
 
 impl Chat {
@@ -136,7 +139,9 @@ impl Chat {
                 self.ready = message["ready"] == true;
                 self.working = message["working"] == true;
                 self.notice = message["notice"].clone();
+                self.agents = message["agents"].clone();
             }
+            Some("agent") => self.agents[message["id"].as_str().unwrap()] = message.clone(),
             Some("turns") => {
                 self.turns = array(&message["turns"]);
                 self.draft.clear();
@@ -345,6 +350,139 @@ async fn a_conversation_with_a_permission_survives_a_restart_of_the_server() {
     })
     .await;
     assert!(closed.is_ok(), "the view stayed open");
+
+    drop(server);
+    stop_daemon(&dir);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[tokio::test]
+async fn questions_helpers_and_a_session_that_ended() {
+    let dir = temporary("acp2");
+    let port = free_port();
+    let server = Server::start(&dir, port).await;
+    let id = server
+        .call(
+            reqwest::Method::POST,
+            "/api/terminals",
+            json!({"button": "global-0", "title": "Agent"}),
+        )
+        .await["id"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    let mut chat = server.chat(&id).await;
+    chat.until("a ready agent", |chat| chat.ready).await;
+
+    // A helper agent: its calls are kept apart from the conversation, and its
+    // report is the result of the call that started it.
+    chat.say(json!({"t": "send", "text": "run helper", "files": []}))
+        .await;
+    chat.until("the helper's work", |chat| {
+        chat.turns.len() == 2
+            && !chat.working
+            && chat.agents["task1"]["working"] == false
+            && chat.agents["task1"]["turns"]
+                .as_array()
+                .is_some_and(|t| t.len() == 2)
+    })
+    .await;
+    let parts = chat.turns[1]["parts"].as_array().unwrap();
+    let tools: Vec<_> = parts.iter().filter(|part| part["type"] == "tool").collect();
+    assert_eq!(tools.len(), 1, "only the helper's call: {parts:?}");
+    assert_eq!(tools[0]["kind"], "agent");
+    assert_eq!(tools[0]["output"]["text"], "a.md is fine");
+    let helper = &chat.agents["task1"];
+    assert_eq!(helper["turns"][0]["parts"][0]["text"], "Read a.md");
+    assert_eq!(
+        helper["turns"][1]["parts"][0]["output"]["text"],
+        "contents of a"
+    );
+
+    // Questions: one at a time, then the whole form goes back.
+    chat.say(json!({"t": "send", "text": "ask me", "files": []}))
+        .await;
+    chat.until("the first question", |chat| !chat.menu.is_null())
+        .await;
+    assert_eq!(chat.menu["question"], "Which color?");
+    assert_eq!(chat.menu["options"][2]["label"], "Other");
+    chat.say(json!({"t": "choose", "index": 1})).await;
+    chat.until("the second question", |chat| chat.menu["multiple"] == true)
+        .await;
+    assert_eq!(chat.menu["options"][2]["label"], "Submit");
+    chat.say(json!({"t": "choose", "index": 0})).await;
+    chat.until("a ticked box", |chat| {
+        chat.menu["options"][0]["checked"] == true
+    })
+    .await;
+    chat.say(json!({"t": "submit"})).await;
+    chat.until("the answers", |chat| {
+        chat.menu.is_null() && !chat.working && chat.texts().contains("Answers:")
+    })
+    .await;
+    assert!(
+        chat.texts().contains(
+            r#"Answers: {"action": "accept", "content": {"question_0": "Blue", "question_1": ["A"]}}"#
+        ),
+        "{}",
+        chat.texts()
+    );
+
+    // The helper and the answers are read again after the server restarts.
+    drop(chat);
+    drop(server);
+    let server = Server::start(&dir, port).await;
+    let mut chat = server.chat(&id).await;
+    chat.until("the conversation again", |chat| {
+        chat.ready
+            && chat.agents["task1"]["turns"]
+                .as_array()
+                .is_some_and(|t| t.len() == 2)
+    })
+    .await;
+    assert!(chat.texts().contains("Answers:"));
+
+    // The agent stops. The session stays, with its conversation, until it is
+    // closed.
+    chat.say(json!({"t": "send", "text": "crash now", "files": []}))
+        .await;
+    chat.until("the notice", |chat| {
+        chat.notice
+            .as_str()
+            .is_some_and(|n| n.contains("the agent crashed"))
+    })
+    .await;
+    assert!(!chat.ready);
+    let listed = server.get("/api/terminals").await.unwrap();
+    assert_eq!(listed[0]["command"], "ended", "{listed}");
+    drop(chat);
+    drop(server);
+    let server = Server::start(&dir, port).await;
+    let mut chat = server.chat(&id).await;
+    chat.until("the ended conversation", |chat| {
+        chat.notice
+            .as_str()
+            .is_some_and(|n| n.contains("the agent crashed"))
+            && chat.texts().contains("Answers:")
+    })
+    .await;
+    assert!(!chat.ready);
+    server
+        .call(
+            reqwest::Method::DELETE,
+            &format!("/api/terminals/{id}"),
+            Value::Null,
+        )
+        .await;
+    assert!(
+        server
+            .get("/api/terminals")
+            .await
+            .unwrap()
+            .as_array()
+            .unwrap()
+            .is_empty()
+    );
 
     drop(server);
     stop_daemon(&dir);

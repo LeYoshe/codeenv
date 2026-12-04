@@ -46,8 +46,21 @@ browser ◄── WebSocket ──► codeenv ◄── unix socket ──► pt
 
 - Messages, reasoning, tool calls with their results, images in both
   directions, and the agent's task list.
-- A permission request is a menu with the options the agent gives. Stop
-  declines it and cancels the turn.
+- A permission request is a menu with the options the agent gives, with the
+  plan or the change to a file when the agent attaches one. Stop declines it
+  and cancels the turn.
+- The questions the agent asks with its question tool, as cards in the
+  conversation: pick an option, tick several, or write an answer. The agent
+  sends them as a form (`elicitation/create`), which codeenv shows one
+  question at a time and returns whole. Other forms (text fields, links to
+  open) are cancelled. If codeenv restarts while a question waits, the answers
+  given so far are asked again.
+- Helper agents (sub-agents). The Claude adapter marks the tool calls of a
+  helper with the call that started it (`_meta.claudeCode.parentToolUseId`),
+  and its report arrives as a `SubagentHandback` call. The page keeps them
+  under the call that started the helper, as the [conversation view](chat.md)
+  does, and the report is the result of that call. The adapter does not stream
+  a helper's own text, and nothing can be written to a helper.
 - The **mode** of the session, from the list the agent offers (for Claude:
   Manual, Accept edits, Plan, Auto, Bypass permissions). It decides how often
   the agent asks before it acts.
@@ -60,14 +73,18 @@ browser ◄── WebSocket ──► codeenv ◄── unix socket ──► pt
 
 ## Limits
 
-- codeenv offers the agent nothing in return: no file access and no terminals
-  of its own. The agent uses its own tools, with the permissions of the
+- codeenv offers the agent nothing in return but forms for its questions: no
+  file access and no terminals of its own. The agent uses its own tools, with the permissions of the
   service's Unix account, like any program started here.
 - A session has no terminal. A command that exists only in an agent's text
   interface (a slash command that opens a menu, a login) is not available.
 - The log is a plain copy of the conversation, including pictures, in
-  `<data_dir>/ptyd.pipes/` (mode `0600`). It is removed when the session ends.
-  A session that ends cannot be resumed: start a new one.
+  `<data_dir>/ptyd.pipes/` (mode `0600`). It grows with the session, and codeenv
+  reads all of it when it restarts. It is removed when the session is closed.
+- When the agent stops on its own, the session stays in the list, marked
+  `ended`, with its conversation and the end of its error output, until it is
+  closed. It cannot be resumed: start a new one. An upgrade of the daemon does
+  not carry an ended session over.
 - Anyone who can see the session can write to it, as for a terminal. The
   agent decides what it does with what it is told.
 - It is experimental. Agents implement the protocol to different degrees.

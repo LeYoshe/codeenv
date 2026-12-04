@@ -190,7 +190,7 @@ fn messages_and_answers_are_logged_in_order_and_replayed_from_an_offset() {
 }
 
 #[test]
-fn a_line_that_is_not_json_is_kept_as_text_and_the_exit_is_recorded() {
+fn a_line_that_is_not_json_is_kept_as_text_and_a_session_that_ended_stays_until_closed() {
     let dir = std::env::temp_dir().join(format!("ce-pipe2-{:x}", std::process::id()));
     let socket = dir.join("ptyd.sock");
     let (daemon, _) = start_daemon(&dir);
@@ -213,17 +213,33 @@ fn a_line_that_is_not_json_is_kept_as_text_and_the_exit_is_recorded() {
     assert_eq!(exit["d"], "exit");
     assert_eq!(exit["code"], 3);
     assert!(exit["stderr"].as_str().unwrap().contains("oops"), "{exit}");
-    // The stream ends after the exit, and the session is gone.
+    // The stream ends after the exit. The session stays, with its log, until
+    // it is closed: the conversation is still worth reading.
     assert!(log.next().is_none());
-    let deadline = Instant::now() + Duration::from_secs(5);
-    loop {
-        let listed = request(&socket, json!({"op":"list"})).unwrap();
-        if listed["terminals"].as_array().unwrap().is_empty() {
-            break;
-        }
-        assert!(Instant::now() < deadline, "the session did not end");
-        std::thread::sleep(Duration::from_millis(50));
-    }
+    let listed = request(&socket, json!({"op":"list"})).unwrap();
+    let terminals = listed["terminals"].as_array().unwrap();
+    assert_eq!(terminals.len(), 1, "{listed}");
+    assert_eq!(terminals[0]["command"], "ended");
+    let mut again = Log::attach(&socket, &id, 0);
+    let kinds: Vec<_> = std::iter::from_fn(|| again.next())
+        .map(|record| record["d"].as_str().unwrap().to_string())
+        .collect();
+    assert_eq!(kinds, ["in", "junk", "exit"]);
+    let sent = request(
+        &socket,
+        json!({"op":"pipe_send","id":id,"message":{"late":true}}),
+    )
+    .unwrap();
+    assert_eq!(sent["ok"], false, "{sent}");
+    assert!(dir.join(format!("ptyd.pipes/{id}.log")).exists());
+
+    // Closing it removes what was kept.
+    request(&socket, json!({"op":"kill","id":id})).unwrap();
+    let listed = request(&socket, json!({"op":"list"})).unwrap();
+    assert!(
+        listed["terminals"].as_array().unwrap().is_empty(),
+        "{listed}"
+    );
     assert!(!dir.join(format!("ptyd.pipes/{id}.log")).exists());
     drop(daemon);
     let _ = std::fs::remove_dir_all(&dir);

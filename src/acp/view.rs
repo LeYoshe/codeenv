@@ -13,13 +13,19 @@
 //!                    {"t":"title","title":…|null}
 //!                    {"t":"ready","value":bool}  the agent accepts messages
 //!                    {"t":"modes","modes":[{id,name,description}],"mode":id}
+//!                    {"t":"agent","id":…,"turns":[…],"draft":[…],"working":bool}
+//!                                                 a helper agent, by the id of
+//!                                                 the call that started it
 //!   client → server  {"t":"send","text":…,"files":[path…]}
-//!                    {"t":"choose","index":N}
+//!                    {"t":"choose","index":N}   pick an option (tick it, when several)
+//!                    {"t":"other","index":N,"text":…}  an answer in words
+//!                    {"t":"submit"}              the ticked options are final
 //!                    {"t":"mode","id":…}         run the session in another mode
 //!                    {"t":"interrupt"}
 //!
 //! Anyone who can see the terminal can use the view, as with a terminal.
 
+use std::collections::HashMap;
 use std::path::{Component, Path};
 use std::sync::Arc;
 use std::time::Duration;
@@ -54,6 +60,13 @@ enum Command {
     Choose {
         index: usize,
     },
+    /// An answer in words, where a question offers `Other`.
+    Other {
+        index: usize,
+        text: String,
+    },
+    /// The options ticked in a question are final.
+    Submit,
     Mode {
         id: String,
     },
@@ -77,6 +90,8 @@ struct Sent {
     usage: String,
     title: Option<String>,
     modes: String,
+    /// The revision of each helper agent the browser has.
+    helpers: HashMap<String, u64>,
 }
 
 pub async fn serve(app: Arc<App>, user: String, id: String, cwd: String, mut ws: WebSocket) {
@@ -159,6 +174,11 @@ fn snapshot(session: &Session, sent: &mut Sent) -> String {
             usage: usage_json(state).to_string(),
             title: state.title.clone(),
             modes: modes_json(state).to_string(),
+            helpers: state
+                .helpers
+                .iter()
+                .map(|(id, helper)| (id.clone(), helper.rev))
+                .collect(),
         };
         json!({
             "t": "state",
@@ -174,7 +194,11 @@ fn snapshot(session: &Session, sent: &mut Sent) -> String {
             "title": state.title,
             "ready": sent.ready,
             "modes": modes_json(state),
-            "agents": {},
+            "agents": state
+                .helpers
+                .iter()
+                .map(|(id, helper)| (id.clone(), helper.view()))
+                .collect::<serde_json::Map<_, _>>(),
         })
         .to_string()
     })
@@ -228,6 +252,15 @@ fn changes(session: &Session, sent: &mut Sent) -> Vec<String> {
             messages.push(json!({"t": "modes", "modes": modes_json(state)}).to_string());
             sent.modes = modes;
         }
+        for (id, helper) in &state.helpers {
+            if sent.helpers.get(id) != Some(&helper.rev) {
+                sent.helpers.insert(id.clone(), helper.rev);
+                let mut message = helper.view();
+                message["t"] = json!("agent");
+                message["id"] = json!(id);
+                messages.push(message.to_string());
+            }
+        }
         if state.title != sent.title {
             sent.title = state.title.clone();
             messages.push(json!({"t": "title", "title": state.title}).to_string());
@@ -243,6 +276,8 @@ async fn run(app: &Arc<App>, session: &Session, id: &str, command: Command) -> R
             session.prompt(blocks).await
         }
         Command::Choose { index } => session.choose(index).await,
+        Command::Other { index, text } => session.other(index, &text).await,
+        Command::Submit => session.submit().await,
         Command::Mode { id } => session.set_mode(&id).await,
         Command::Interrupt => session.interrupt().await,
         Command::Unsupported => Ok(()),

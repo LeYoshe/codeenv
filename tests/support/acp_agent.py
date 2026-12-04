@@ -1,5 +1,7 @@
 """A stand-in for an ACP agent, for tests: it speaks the protocol over stdin
-and stdout and asks for permission before it "runs" a tool."""
+and stdout and asks for permission before it "runs" a tool. A message says
+what else it does: "run helper" starts a helper agent, "ask me" asks a form of
+questions, "crash now" ends the program."""
 import json
 import sys
 
@@ -19,6 +21,51 @@ def prompt_text(params):
 
 
 mode = "default"
+pending = None
+
+
+def end_turn(ident, text):
+    update("s1", {"sessionUpdate": "agent_message_chunk", "content": {"type": "text", "text": text}})
+    send({"jsonrpc": "2.0", "id": ident, "result": {"stopReason": "end_turn"}})
+
+
+def run_helper(ident):
+    agent = {"claudeCode": {"toolName": "Agent"}}
+    update("s1", {"sessionUpdate": "tool_call", "toolCallId": "task1", "title": "Task",
+                  "kind": "think", "status": "pending", "rawInput": {}, "_meta": agent})
+    update("s1", {"sessionUpdate": "tool_call_update", "toolCallId": "task1", "_meta": agent,
+                  "rawInput": {"description": "Look around", "prompt": "Read a.md"}})
+    child = {"claudeCode": {"toolName": "Read", "parentToolUseId": "task1"}}
+    update("s1", {"sessionUpdate": "tool_call", "toolCallId": "r1", "title": "Read a.md", "kind": "read",
+                  "status": "pending", "rawInput": {"file_path": "/a.md"}, "_meta": child})
+    update("s1", {"sessionUpdate": "tool_call_update", "toolCallId": "r1", "status": "completed",
+                  "rawOutput": "contents of a", "_meta": child})
+    back = {"claudeCode": {"toolName": "SubagentHandback", "parentToolUseId": "task1"}}
+    update("s1", {"sessionUpdate": "tool_call", "toolCallId": "h1", "title": "SubagentHandback",
+                  "kind": "other", "status": "pending", "rawInput": {"message": "a.md is fine"}, "_meta": back})
+    update("s1", {"sessionUpdate": "tool_call_update", "toolCallId": "task1", "status": "completed",
+                  "rawOutput": "The report was delivered to you.", "_meta": agent})
+    end_turn(ident, "The helper said it is fine.")
+
+
+def ask_questions():
+    options = lambda *names: [{"const": n, "title": n} for n in names]
+    asked = {"claudeCode": {"toolName": "AskUserQuestion"}}
+    update("s1", {"sessionUpdate": "tool_call", "toolCallId": "q1", "title": "AskUserQuestion",
+                  "kind": "other", "status": "pending", "_meta": asked, "rawInput": {"questions": [
+                      {"header": "Color", "question": "Which color?", "multiSelect": False,
+                       "options": [{"label": "Red", "description": ""}, {"label": "Blue", "description": ""}]},
+                      {"header": "Extras", "question": "Which extras?", "multiSelect": True,
+                       "options": [{"label": "A", "description": ""}, {"label": "B", "description": ""}]}]}})
+    send({"jsonrpc": "2.0", "id": 901, "method": "elicitation/create", "params": {
+        "mode": "form", "sessionId": "s1", "message": "Please answer the following questions.",
+        "requestedSchema": {"type": "object", "properties": {
+            "question_0": {"type": "string", "title": "Color", "description": "Which color?",
+                           "oneOf": options("Red", "Blue")},
+            "question_0_custom": {"type": "string", "title": "Other"},
+            "question_1": {"type": "array", "title": "Extras", "description": "Which extras?",
+                           "items": {"anyOf": options("A", "B")}},
+            "question_1_custom": {"type": "string", "title": "Other"}}}}})
 
 
 for line in sys.stdin:
@@ -39,6 +86,16 @@ for line in sys.stdin:
         send({"jsonrpc": "2.0", "id": ident, "result": {}})
     elif method == "session/prompt":
         text = prompt_text(message["params"])
+        if "crash now" in text:
+            sys.stderr.write("the agent crashed\n")
+            sys.exit(5)
+        if "run helper" in text:
+            run_helper(ident)
+            continue
+        if "ask me" in text:
+            ask_questions()
+            pending = (ident, text)
+            continue
         update("s1", {"sessionUpdate": "agent_message_chunk",
                       "content": {"type": "text", "text": "You said: " + text + ". "}})
         update("s1", {"sessionUpdate": "tool_call", "toolCallId": "t1", "title": "Terminal",
@@ -63,6 +120,10 @@ for line in sys.stdin:
                       "cost": {"amount": 0.0123, "currency": "USD"},
                       "_meta": {"_claude/rateLimit": {"unifiedWindows": {"five_hour": {"utilization": 0.05}}}}})
         pending = (ident, text)
+    elif ident == 901 and "result" in message:
+        update("s1", {"sessionUpdate": "tool_call_update", "toolCallId": "q1", "status": "completed",
+                      "rawOutput": 'User has answered your questions: "Which color?"="Blue", "Which extras?"="A".'})
+        end_turn(pending[0], "Answers: " + json.dumps(message["result"], sort_keys=True))
     elif ident == 900 and "result" in message:
         outcome = message["result"]["outcome"]
         chosen = outcome.get("optionId", outcome["outcome"])

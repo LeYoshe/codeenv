@@ -211,7 +211,7 @@ See the [daemon protocol](protocol.md) for internal communication.
 
 These routes require `chat.enabled` and a terminal marked as an agent; see [Conversation view](chat.md)
 for the messages. An [ACP session](acp.md) uses the same routes without
-`chat.enabled`, and its WebSocket also carries `usage`, `ready` and `modes`. They follow the terminal's visibility: a user who cannot see
+`chat.enabled`, and its WebSocket also carries `usage`, `ready`, `modes` and `agent` (a helper agent), and takes `other`, `submit` and `mode`. They follow the terminal's visibility: a user who cannot see
 a terminal gets 404.
 
 | Route | Purpose |

@@ -13,6 +13,11 @@
 //! `{"d":"out","m":<message>}` for a message sent to it,
 //! `{"d":"junk","text":"…"}` for a line that is not JSON and
 //! `{"d":"exit","code":N,"stderr":"…"}` when the program ended.
+//!
+//! A session whose program ended on its own stays listed (as `ended`), with
+//! its log, until a client closes it: its conversation is still worth reading.
+//! Closing a running session removes it as soon as the program is gone. An
+//! upgrade of the daemon does not carry ended sessions over.
 
 use std::collections::HashMap;
 use std::fs::File;
@@ -64,6 +69,10 @@ pub struct Pipe {
     activity: AtomicU64,
     /// Cleared after the program is reaped; checked before a delayed SIGKILL.
     alive: AtomicBool,
+    /// The program was asked to end. A session that ended on its own stays,
+    /// with its log, until it is closed: the conversation is still worth
+    /// reading.
+    closing: AtomicBool,
 }
 
 struct Log {
@@ -225,6 +234,7 @@ pub fn create(request: CreateRequest) -> Result<String> {
         }),
         activity: AtomicU64::new(now()),
         alive: AtomicBool::new(true),
+        closing: AtomicBool::new(false),
     });
     PIPES.lock().unwrap().insert(id.clone(), pipe.clone());
     if UPGRADING.load(Ordering::SeqCst) {
@@ -245,7 +255,12 @@ impl Pipe {
             created: self.created,
             cwd: self.cwd.clone(),
             // Where a terminal shows its foreground program.
-            command: "acp".into(),
+            command: if self.alive.load(Ordering::SeqCst) {
+                "acp"
+            } else {
+                "ended"
+            }
+            .into(),
             clients: self.log.lock().unwrap().clients.len() as u32,
             activity: self.activity.load(Ordering::Relaxed),
             pid: self.pid,
@@ -267,6 +282,9 @@ impl Pipe {
     /// cannot answer before it has read the message, and the log has to show
     /// the message before its answer.
     pub fn send(&self, message: &Value) -> Result<()> {
+        if !self.alive.load(Ordering::SeqCst) {
+            bail!("The agent has stopped");
+        }
         let mut line = serde_json::to_vec(message)?;
         line.push(b'\n');
         // One writer at a time keeps messages whole. The log lock is not held
@@ -283,6 +301,12 @@ impl Pipe {
     /// Ends the program: SIGTERM to its process group, SIGKILL if it is still
     /// there after three seconds.
     pub fn hang_up(self: &Arc<Self>) {
+        self.closing.store(true, Ordering::SeqCst);
+        if !self.alive.load(Ordering::SeqCst) {
+            // It ended earlier: closing it removes what was kept.
+            forget(self);
+            return;
+        }
         // SAFETY: plain signal send to the process group of this session.
         unsafe { libc::kill(-(self.pid as libc::pid_t), libc::SIGTERM) };
         let pipe = self.clone();
@@ -334,12 +358,19 @@ fn spawn_reader(pipe: Arc<Pipe>, epoch: u64) -> Result<()> {
             log.append(&json!({"d": "exit", "code": code, "stderr": stderr}));
             log.clients.clear();
             drop(log);
-            PIPES.lock().unwrap().remove(&pipe.id);
-            let _ = std::fs::remove_file(log_path(&pipe.id).unwrap_or_default());
-            let _ = std::fs::remove_file(stderr_path(&pipe.id).unwrap_or_default());
             tracing::info!("pipe session {} exited", pipe.id);
+            if pipe.closing.load(Ordering::SeqCst) {
+                forget(&pipe);
+            }
         })?;
     Ok(())
+}
+
+/// Removes a session that ended, with its files.
+fn forget(pipe: &Pipe) {
+    PIPES.lock().unwrap().remove(&pipe.id);
+    let _ = std::fs::remove_file(log_path(&pipe.id).unwrap_or_default());
+    let _ = std::fs::remove_file(stderr_path(&pipe.id).unwrap_or_default());
 }
 
 /// Appends a record for each complete line in what was read.
@@ -396,10 +427,14 @@ fn tail_of(path: &Path) -> String {
 /// falls behind or the program exits.
 pub async fn attach(stream: UnixStream, pipe: Arc<Pipe>, from: u64) -> Result<()> {
     let (tx, mut rx) = mpsc::channel(CLIENT_QUEUE);
-    let end = {
+    // A session that ended has nothing more to tell after its log.
+    let (end, alive) = {
         let mut log = pipe.log.lock().unwrap();
-        log.clients.push(tx);
-        log.len
+        let alive = pipe.alive.load(Ordering::SeqCst);
+        if alive {
+            log.clients.push(tx);
+        }
+        (log.len, alive)
     };
     let (mut reader, mut writer) = stream.into_split();
     let answer = Response {
@@ -419,6 +454,9 @@ pub async fn attach(stream: UnixStream, pipe: Arc<Pipe>, from: u64) -> Result<()
             write_frame(&mut writer, KIND_DATA, &chunk).await?;
             offset += size as u64;
         }
+    }
+    if !alive {
+        return Ok(());
     }
     let output = async {
         while let Some(record) = rx.recv().await {
@@ -460,10 +498,21 @@ pub struct SavedPipe {
     partial: Vec<u8>,
 }
 
+/// The sessions whose program runs. Those that ended are not handed over:
+/// they hold no descriptors worth keeping, and their files are removed.
+fn live() -> Vec<Arc<Pipe>> {
+    let pipes = PIPES.lock().unwrap();
+    pipes
+        .values()
+        .filter(|pipe| pipe.alive.load(Ordering::SeqCst))
+        .cloned()
+        .collect()
+}
+
 /// Stops reading every session and lets the descriptors cross `exec`. Undoes
 /// what it did if a step fails.
 pub fn freeze() -> Result<Vec<SavedPipe>> {
-    let pipes: Vec<Arc<Pipe>> = PIPES.lock().unwrap().values().cloned().collect();
+    let pipes = live();
     let mut saved = Vec::new();
     let result = (|| {
         for pipe in &pipes {
@@ -501,7 +550,7 @@ pub fn freeze() -> Result<Vec<SavedPipe>> {
 
 /// The new daemon did not start: go on serving as before.
 pub fn unfreeze() {
-    let pipes: Vec<Arc<Pipe>> = PIPES.lock().unwrap().values().cloned().collect();
+    let pipes = live();
     for pipe in pipes {
         let _ = set_inheritable(pipe.stdin.lock().unwrap().as_raw_fd(), false);
         let _ = set_inheritable(pipe.stdout.as_raw_fd(), false);
@@ -571,6 +620,7 @@ fn adopt(saved: SavedPipe) -> Result<()> {
         }),
         activity: AtomicU64::new(saved.activity),
         alive: AtomicBool::new(true),
+        closing: AtomicBool::new(false),
     });
     PIPES.lock().unwrap().insert(saved.id, pipe.clone());
     spawn_reader(pipe, 0)

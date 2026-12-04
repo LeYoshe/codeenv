@@ -130,6 +130,11 @@ record per line:
 | `{"d":"junk","text":"…"}` | A line that is not JSON |
 | `{"d":"exit","code":N,"stderr":"…"}` | The program ended, with the end of its error output |
 
+A session whose program ended on its own stays in `list` (its `command` is
+`ended`) with its log, until `kill` removes it. `pipe_attach` on it sends the
+log and closes; `pipe_send` fails. `kill` on a running session removes it once
+the program is gone. An upgrade does not carry ended sessions over.
+
 A message is logged before it is written, so the log shows a request before its
 answer. `pipe_attach` responds with `{"ok":true,"len":N}`, where `N` is the length of
 the log, then sends the log from byte `from` in binary frames, then each new record as it is written. Frames can cut a

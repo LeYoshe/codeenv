@@ -43,8 +43,9 @@ in `tools/codemirror/`.
 - An ACP session (`mode = "acp"`, `src/acp/`, `src/ptyd_pipe.rs`) runs as a
   pipe session of the daemon, which keeps a log of every message; codeenv only
   follows the log, so its state must stay a function of the log. Keep the
-  client's capabilities empty (no file access, no terminals for the agent)
-  unless a feature needs one and checks paths like the explorer does. The
+  client's capabilities to forms for the agent's questions (no file access, no
+  terminals for the agent) unless a feature needs more and checks paths like
+  the explorer does. The
   command comes from the configuration, as for any session. An incompatible
   change of the log format or of the pipe requests needs a new `PROTOCOL`.
 - A session runs a command from the configuration (`[[buttons]]`) or, for an

@@ -151,11 +151,36 @@ impl Session {
     }
 
     pub async fn choose(&self, index: usize) -> Result<()> {
-        let message = self.state.lock().unwrap().choose(index);
-        match message {
-            Some(message) => self.send(vec![message]).await,
+        let messages = self.state.lock().unwrap().choose(index);
+        match messages {
+            Some(messages) => self.answered(messages).await,
             None => anyhow::bail!("There is nothing to choose"),
         }
+    }
+
+    /// An answer the person wrote where a question offers `Other`.
+    pub async fn other(&self, index: usize, text: &str) -> Result<()> {
+        let messages = self.state.lock().unwrap().other(index, text);
+        match messages {
+            Some(messages) => self.answered(messages).await,
+            None => anyhow::bail!("There is no question to answer in words"),
+        }
+    }
+
+    pub async fn submit(&self) -> Result<()> {
+        let messages = self.state.lock().unwrap().submit();
+        match messages {
+            Some(messages) => self.answered(messages).await,
+            None => anyhow::bail!("There is nothing to submit"),
+        }
+    }
+
+    /// What a choice changed: the views see it at once, the agent hears of it
+    /// when the whole answer is ready.
+    async fn answered(&self, messages: Vec<Value>) -> Result<()> {
+        let version = self.state.lock().unwrap().version;
+        let _ = self.changed.send(version);
+        self.send(messages).await
     }
 
     pub async fn set_mode(&self, mode: &str) -> Result<()> {

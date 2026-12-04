@@ -335,6 +335,8 @@
      *  prompt. */
     function agentOf(tool) {
       if (tool.kind !== "agent") return null;
+      // An ACP agent names the helper by the call that started it.
+      if (conversation.agents[tool.id]) return { id: tool.id, agent: conversation.agents[tool.id] };
       const named = /agentId:\s*([0-9a-f]+)/i.exec(tool.output?.text || "");
       if (named && conversation.agents[named[1]]) return { id: named[1], agent: conversation.agents[named[1]] };
       const prompt = String(tool.input?.prompt || "").trim().slice(0, 80);
@@ -357,8 +359,9 @@
       box.append(...nodes);
       if (agent.working) {
         box.append(element("div", { class: "agent-working muted" }, element("span", { class: "spin" }), "Working…"));
-        // Text typed now would land in the terminal's menu.
-        if (conversation.menu) return box;
+        // Text typed now would land in the terminal's menu. An ACP session
+        // cannot write to a helper agent.
+        if (conversation.menu || acp) return box;
         const field = element("input", { "data-chat-key": `agent:${id}`, type: "text", placeholder: "Message this agent…", "aria-label": "Message this agent" });
         box.append(element("form", { class: "agent-message", onsubmit: (event) => {
           event.preventDefault();
@@ -505,7 +508,7 @@
         card.append(block);
       }
       if (question.answer != null) card.append(element("div", { class: "ask-answer" }, svg("check"), answerText(question.answer)));
-      else if (!item) card.append(element("div", { class: "ask-wait muted" }, "Waiting for the terminal to show the question…"));
+      else if (!item) card.append(element("div", { class: "ask-wait muted" }, acp ? "Waiting for the question…" : "Waiting for the terminal to show the question…"));
       return card;
     }
 

@@ -60,8 +60,9 @@ browser ◄── WebSocket ──► codeenv ◄── unix socket ──► pt
   and its report arrives as a `SubagentHandback` call. The page keeps them
   under the call that started the helper, as the [conversation view](chat.md)
   does, and the report is the result of that call. The adapter does not stream
-  a helper's own text. A helper that works in the background can be written
-  to from the page: the protocol has no way to write to a helper, so codeenv
+  a helper's own text. A helper that works in the background is
+  listed under the conversation, with what it does now, and can be written to
+  from there: the protocol has no way to write to a helper, so codeenv
   asks the agent that started it to pass the message on with its own
   `SendMessage` tool, which uses the name the agent gave the helper. A helper
   that runs in the foreground cannot be written to: the agent waits for it.

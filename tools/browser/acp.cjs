@@ -97,6 +97,26 @@ async function waitFor(check, child, what) {
   assert.match(await helper.textContent(), /a\.md is fine/, 'and its report is the result');
   await page.screenshot({ path: path.join(temporary, 'helper.png') });
 
+  // A helper in the background is listed under the conversation, with a box,
+  // that grows with the text, to write to it.
+  await page.locator('.chat-input').fill('background helper');
+  await page.keyboard.press('Enter');
+  const panel = page.locator('.chat-agents');
+  await panel.locator('.agent-row', { hasText: 'Watch' }).waitFor();
+  assert.equal(await page.locator('.chat-feed .agent-message').count(), 0, 'the box is in the list, not in the feed');
+  await panel.locator('.agent-row summary').click();
+  const message = panel.locator('.agent-message textarea');
+  await message.waitFor();
+  const small = await message.evaluate(node => node.getBoundingClientRect().height);
+  await message.fill('A long message for the helper that cannot fit on one line of this box, so it has to wrap onto the next lines and the box has to grow with it instead of hiding the text. '.repeat(2));
+  const grown = await message.evaluate(node => ({ height: node.getBoundingClientRect().height, clipped: node.scrollHeight > node.clientHeight + 1 }));
+  assert.ok(grown.height > small + 20, `the box grows (${small} -> ${grown.height})`);
+  assert.equal(grown.clipped, false, 'no text is hidden');
+  await page.screenshot({ path: path.join(temporary, 'helper-message.png') });
+  await message.press('Enter');
+  await page.locator('.chat-feed', { hasText: 'Relayed: Use SendMessage' }).waitFor();
+  assert.equal(await message.inputValue(), '', 'sent and emptied');
+
   // Questions are answered in the conversation, one after the other.
   await page.locator('.chat-input').fill('ask me');
   await page.keyboard.press('Enter');

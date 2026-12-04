@@ -298,7 +298,11 @@ impl Elicitation {
 /// its tool calls with the id of the call that started it.
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct Helper {
+    /// What the call that started it says it is for.
+    title: String,
     prompt: String,
+    /// It goes on after its call returned, and the person can write to it.
+    background: bool,
     parts: Vec<Part>,
     pub working: bool,
     /// What it handed back, which becomes the result of the call.
@@ -330,7 +334,10 @@ impl Helper {
         } else {
             (vec![prompt, work], Vec::new())
         };
-        json!({"turns": turns, "draft": draft, "working": self.working, "agent_id": self.agent_id})
+        json!({
+            "turns": turns, "draft": draft, "working": self.working,
+            "agent_id": self.agent_id, "title": self.title, "background": self.background,
+        })
     }
 }
 
@@ -844,6 +851,7 @@ impl State {
             return;
         };
         let prompt = str_of(&tool.input, "prompt").to_string();
+        let title = tool.summary.clone();
         let finished = tool.output.is_some();
         let result = tool
             .output
@@ -856,6 +864,8 @@ impl State {
             tool.input["run_in_background"] == true || result.starts_with("Async agent launched");
         if let Some(helper) = self.helpers.get_mut(id) {
             helper.prompt = prompt;
+            helper.title = title;
+            helper.background = background;
             if agent_id.is_some() {
                 helper.agent_id = agent_id;
             }
@@ -2185,6 +2195,7 @@ mod tests {
             state.helpers["task1"].view()["agent_id"],
             "a6e890cc5354839f1"
         );
+        assert_eq!(state.helpers["task1"].view()["background"], true);
         feed(
             &mut state,
             &media,

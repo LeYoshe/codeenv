@@ -65,6 +65,8 @@
     const feed = element("div", { class: "chat-feed", role: "log", "aria-live": "polite" });
     const status = element("div", { class: "chat-status" });
     const menuBox = element("div", { class: "chat-menu", hidden: true });
+    // The helper agents that work in the background, to read and to write to.
+    const agentsBox = element("div", { class: "chat-agents", hidden: true });
     const chips = element("div", { class: "chat-chips", hidden: true });
     const input = element("textarea", {
       class: "chat-input",
@@ -92,6 +94,7 @@
         ? "Experimental: this agent talks to codeenv through the Agent Client Protocol. There is no terminal."
         : "Experimental view: rebuilt from the agent's traffic. The terminal is the reference.", modeSelect),
       feed,
+      agentsBox,
       status,
       menuBox,
       composer,
@@ -172,7 +175,7 @@
           renderFeed();
           break;
         case "agent":
-          conversation.agents[message.id] = { turns: message.turns, draft: message.draft || [], working: message.working, agent_id: message.agent_id };
+          conversation.agents[message.id] = { turns: message.turns, draft: message.draft || [], working: message.working, agent_id: message.agent_id, title: message.title, background: message.background };
           renderFeed();
           break;
         case "agent_draft":
@@ -350,7 +353,27 @@
     /** A tool is running until it has a result, and a helper agent for as long as it works. */
     const isRunning = (tool) => !tool.output || !!agentOf(tool)?.agent.working;
 
-    function agentBody(tool, { id, agent }) {
+    /** The helpers working in the background, listed under the conversation
+     *  with what they do now. Each opens on its work and a box to write to it. */
+    function renderAgents() {
+      const working = Object.entries(conversation.agents).filter(([, agent]) => agent.working && agent.background);
+      agentsBox.hidden = !working.length;
+      const restore = preserveControls(agentsBox);
+      agentsBox.replaceChildren();
+      if (!working.length) return;
+      agentsBox.append(element("div", { class: "agents-head" }, svg("agent"), `Agents working in the background (${working.length})`));
+      for (const [id, agent] of working) {
+        const last = [...agent.draft].reverse().find((part) => part.type === "tool");
+        const row = element("details", { class: "agent-row", "data-chat-key": `agentrow:${id}` },
+          element("summary", {}, element("span", { class: "spin" }), element("b", {}, agent.title || "Sub-agent"),
+            last ? element("span", { class: "muted agent-last" }, `${last.name} ${last.summary || ""}`) : null, svg("chev")),
+          agentBody({ summary: agent.title || "" }, { id, agent }, { panel: true }));
+        agentsBox.append(row);
+      }
+      restore();
+    }
+
+    function agentBody(tool, { id, agent }, { panel = false } = {}) {
       const box = element("div", { class: "agent" });
       // The first message is the prompt, which the call already shows.
       const turns = agent.turns.slice(1);
@@ -361,13 +384,22 @@
         box.append(element("div", { class: "agent-working muted" }, element("span", { class: "spin" }), "Working…"));
         // Text typed now would land in the terminal's menu. An ACP session can
         // write to the helpers it knows the name of: those in the background.
-        if (conversation.menu || (acp && !agent.agent_id)) return box;
-        const field = element("input", { "data-chat-key": `agent:${id}`, type: "text", placeholder: "Message this agent…", "aria-label": "Message this agent" });
-        box.append(element("form", { class: "agent-message", onsubmit: (event) => {
+        // Written to from the list of background helpers, once it has a name.
+        if (conversation.menu || (acp && !(panel && agent.agent_id))) return box;
+        // A box that grows with the text, like the one of the conversation.
+        const field = element("textarea", { "data-chat-key": `agent:${id}`, "data-grow": "", rows: "1", placeholder: "Message this agent…", "aria-label": "Message this agent" });
+        const form = element("form", { class: "agent-message", onsubmit: (event) => {
           event.preventDefault();
           if (!field.value.trim()) return;
-          if (send({ t: "to_agent", agent: agent.agent_id || id, name: tool.summary || "", text: field.value.trim() })) field.value = "";
-        } }, field, element("button", { type: "submit" }, "Send")));
+          if (send({ t: "to_agent", agent: agent.agent_id || id, name: tool.summary || "", text: field.value.trim() })) { field.value = ""; grow(field); }
+        } }, field, element("button", { type: "submit" }, "Send"));
+        field.addEventListener("input", () => grow(field));
+        field.addEventListener("keydown", (event) => {
+          if (event.key === "Enter" && !event.shiftKey && !event.isComposing) { event.preventDefault(); form.requestSubmit(); }
+        });
+        box.append(form);
+        // Sized once it is in the page, where its width is known.
+        requestAnimationFrame(() => grow(field));
       }
       return box;
     }
@@ -408,7 +440,7 @@
       const hasDetail = !!(tool.output?.text || tool.output?.images?.length || ["shell", "edit", "write", "plan", "todo", "agent"].includes(tool.kind) || running);
       const row = element(
         "details",
-        { "data-chat-key": `tool:${tool.id}`, class: `step${running ? " running" : ""}${failed ? " failed" : ""}`, open: tool.kind === "plan" || tool.kind === "todo" || (tool.kind === "agent" && running) || undefined },
+        { "data-chat-key": `tool:${tool.id}`, class: `step${running ? " running" : ""}${failed ? " failed" : ""}`, open: tool.kind === "plan" || tool.kind === "todo" || (tool.kind === "agent" && running && !agentOf(tool)?.agent.background) || undefined },
         element("summary", {},
           running ? element("span", { class: "spin" }) : svg(failed ? "x" : KIND_ICON[tool.kind] || "tool"),
           toolLabel(tool), hasDetail ? svg("chev") : null),
@@ -592,6 +624,7 @@
           const state = saved.get(node.dataset.chatKey);
           if (!state) continue;
           if (state.value !== undefined) node.value = state.value;
+          if (node.dataset.grow !== undefined) grow(node);
           if (state.open !== undefined) node.open = state.open;
           if (state.focused) {
             node.focus({ preventScroll: true });
@@ -616,6 +649,7 @@
       feed.replaceChildren(...nodes);
       restore();
       if (nearBottom) feed.scrollTop = feed.scrollHeight;
+      renderAgents();
       renderStatus();
     }
 
@@ -745,14 +779,15 @@
       feed.scrollTop = feed.scrollHeight;
     }
 
-    function grow() {
-      input.style.height = "auto";
-      input.style.height = `${Math.min(input.scrollHeight, 200)}px`;
+    function grow(box = input) {
+      box.style.height = "auto";
+      // The border is outside what scrollHeight measures.
+      box.style.height = `${Math.min(box.scrollHeight + box.offsetHeight - box.clientHeight, 200)}px`;
     }
 
     feed.addEventListener("scroll", () => { following = feed.scrollHeight - feed.scrollTop - feed.clientHeight < 80; });
     composer.addEventListener("submit", (event) => { event.preventDefault(); submit(); });
-    input.addEventListener("input", grow);
+    input.addEventListener("input", () => grow());
     input.addEventListener("keydown", (event) => {
       if (event.key === "Enter" && !event.shiftKey && !event.isComposing) { event.preventDefault(); submit(); }
       else if (event.key === "Escape" && conversation.working) { event.preventDefault(); send({ t: "interrupt" }); }

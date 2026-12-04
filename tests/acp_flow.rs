@@ -407,6 +407,8 @@ async fn questions_helpers_and_a_session_that_ended() {
     })
     .await;
     assert_eq!(chat.agents["bg1"]["working"], true);
+    assert_eq!(chat.agents["bg1"]["background"], true);
+    assert_eq!(chat.agents["bg1"]["title"], "Watch");
     chat.say(json!({"t": "to_agent", "agent": "zzz", "name": "Watch", "text": "hi"}))
         .await;
     chat.until("a refusal", |chat| chat.notice.is_string())

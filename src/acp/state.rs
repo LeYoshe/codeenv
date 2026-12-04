@@ -303,6 +303,9 @@ pub struct Helper {
     pub working: bool,
     /// What it handed back, which becomes the result of the call.
     report: Option<String>,
+    /// The name the agent that started it uses to write to it, known once the
+    /// call returns.
+    pub agent_id: Option<String>,
     /// The version of the state at its last change.
     pub rev: u64,
 }
@@ -327,7 +330,7 @@ impl Helper {
         } else {
             (vec![prompt, work], Vec::new())
         };
-        json!({"turns": turns, "draft": draft, "working": self.working})
+        json!({"turns": turns, "draft": draft, "working": self.working, "agent_id": self.agent_id})
     }
 }
 
@@ -842,11 +845,20 @@ impl State {
         };
         let prompt = str_of(&tool.input, "prompt").to_string();
         let finished = tool.output.is_some();
+        let result = tool
+            .output
+            .as_ref()
+            .map_or("", |output| output.text.as_str());
+        let agent_id = agent_id_in(result);
         // A helper that runs in the background goes on after its call returns:
         // its report says it is done.
-        let background = tool.input["run_in_background"] == true;
+        let background =
+            tool.input["run_in_background"] == true || result.starts_with("Async agent launched");
         if let Some(helper) = self.helpers.get_mut(id) {
             helper.prompt = prompt;
+            if agent_id.is_some() {
+                helper.agent_id = agent_id;
+            }
             if finished && !background {
                 helper.working = false;
             }
@@ -913,6 +925,14 @@ impl State {
                 .rev()
                 .find(is_call),
         }
+    }
+
+    /// Whether a helper that works is known to the agent as `agent_id`: the
+    /// only ones it can be asked to pass a message to.
+    pub fn has_working_helper(&self, agent_id: &str) -> bool {
+        self.helpers
+            .values()
+            .any(|helper| helper.working && helper.agent_id.as_deref() == Some(agent_id))
     }
 
     /// Tells the views that a part changed where it is.
@@ -1110,6 +1130,21 @@ enum Place {
     Helper(String),
 }
 
+/// The name of a helper agent in the result of the call that started it:
+/// `agentId: …` when it runs in the background, `a message from "…"` when it
+/// has reported.
+fn agent_id_in(text: &str) -> Option<String> {
+    let after = text
+        .split_once("agentId:")
+        .map(|(_, rest)| rest.trim_start())
+        .or_else(|| text.split_once("message from \"").map(|(_, rest)| rest))?;
+    let id: String = after
+        .chars()
+        .take_while(char::is_ascii_alphanumeric)
+        .collect();
+    (!id.is_empty()).then_some(id)
+}
+
 /// The call that started the helper agent making this call, if there is one.
 fn parent_of(update: &Value) -> Option<&str> {
     update["_meta"]["claudeCode"]["parentToolUseId"].as_str()
@@ -1275,6 +1310,16 @@ fn output_of(update: &Value, media: &Media) -> Output {
                 _ => {}
             }
         }
+    }
+    // Some results come only as a list of text blocks.
+    if text.is_empty() && images.is_empty() {
+        let blocks: Vec<&str> = update["rawOutput"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter_map(|block| block["text"].as_str())
+            .collect();
+        text = blocks.join("\n");
     }
     Output {
         text,
@@ -2119,5 +2164,53 @@ mod tests {
         let menu = state.menu().unwrap();
         assert_eq!(menu.title, "Ready to code?");
         assert!(menu.body.ends_with("1. Do it"));
+    }
+
+    #[test]
+    fn a_helper_in_the_background_is_known_by_the_name_the_agent_gives_it() {
+        let (mut state, media) = ready_state();
+        feed(&mut state, &media, &[task("task1")]);
+        feed(
+            &mut state,
+            &media,
+            &[update(
+                json!({"toolCallId":"task1","sessionUpdate":"tool_call_update",
+            "status":"completed","rawOutput":[{"type":"text","text":"Async agent launched successfully.\nagentId: a6e890cc5354839f1 (internal ID)"}]}),
+            )],
+        );
+        // The launch result comes as a list of text blocks alone.
+        assert!(state.has_working_helper("a6e890cc5354839f1"));
+        assert!(!state.has_working_helper("other"));
+        assert_eq!(
+            state.helpers["task1"].view()["agent_id"],
+            "a6e890cc5354839f1"
+        );
+        feed(
+            &mut state,
+            &media,
+            &[update(json!({
+            "_meta":{"claudeCode":{"parentToolUseId":"task1","toolName":"SubagentHandback"}},
+            "toolCallId":"h1","sessionUpdate":"tool_call","rawInput":{"message":"Done."}}))],
+        );
+        // Once it has reported, nothing can be passed to it.
+        assert!(!state.has_working_helper("a6e890cc5354839f1"));
+        assert_eq!(
+            state.helpers["task1"].agent_id.as_deref(),
+            Some("a6e890cc5354839f1")
+        );
+    }
+
+    #[test]
+    fn the_name_of_a_helper_is_read_from_its_launch_or_its_report() {
+        assert_eq!(
+            agent_id_in("ok\nagentId: ab12 (internal)").as_deref(),
+            Some("ab12")
+        );
+        assert_eq!(
+            agent_id_in("report was delivered as a message from \"af43\" (its call)").as_deref(),
+            Some("af43")
+        );
+        assert_eq!(agent_id_in("nothing here"), None);
+        assert_eq!(agent_id_in("agentId: "), None);
     }
 }

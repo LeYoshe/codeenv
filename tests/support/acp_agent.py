@@ -1,6 +1,6 @@
 """A stand-in for an ACP agent, for tests: it speaks the protocol over stdin
 and stdout and asks for permission before it "runs" a tool. A message says
-what else it does: "run helper" starts a helper agent, "ask me" asks a form of
+what else it does: "run helper" starts a helper agent, "background helper" one that goes on, "ask me" asks a form of
 questions, "crash now" ends the program."""
 import json
 import sys
@@ -48,6 +48,18 @@ def run_helper(ident):
     end_turn(ident, "The helper said it is fine.")
 
 
+def run_background_helper(ident):
+    agent = {"claudeCode": {"toolName": "Agent"}}
+    update("s1", {"sessionUpdate": "tool_call", "toolCallId": "bg1", "title": "Task",
+                  "kind": "think", "status": "pending", "rawInput": {}, "_meta": agent})
+    update("s1", {"sessionUpdate": "tool_call_update", "toolCallId": "bg1", "_meta": agent,
+                  "rawInput": {"description": "Watch", "prompt": "Wait", "run_in_background": True}})
+    update("s1", {"sessionUpdate": "tool_call_update", "toolCallId": "bg1", "status": "completed",
+                  "rawOutput": [{"type": "text", "text": "Async agent launched successfully.\nagentId: abc123 (internal)"}],
+                  "_meta": agent})
+    end_turn(ident, "Launched.")
+
+
 def ask_questions():
     options = lambda *names: [{"const": n, "title": n} for n in names]
     asked = {"claudeCode": {"toolName": "AskUserQuestion"}}
@@ -89,6 +101,12 @@ for line in sys.stdin:
         if "crash now" in text:
             sys.stderr.write("the agent crashed\n")
             sys.exit(5)
+        if "SendMessage" in text:
+            end_turn(ident, "Relayed: " + text)
+            continue
+        if "background helper" in text:
+            run_background_helper(ident)
+            continue
         if "run helper" in text:
             run_helper(ident)
             continue

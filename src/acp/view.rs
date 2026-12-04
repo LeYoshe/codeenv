@@ -21,6 +21,9 @@
 //!                    {"t":"other","index":N,"text":…}  an answer in words
 //!                    {"t":"submit"}              the ticked options are final
 //!                    {"t":"mode","id":…}         run the session in another mode
+//!                    {"t":"to_agent","agent":…,"name":…,"text":…}
+//!                                                 a message for a helper agent
+//!                                                 that works in the background
 //!                    {"t":"interrupt"}
 //!
 //! Anyone who can see the terminal can use the view, as with a terminal.
@@ -69,6 +72,12 @@ enum Command {
     Submit,
     Mode {
         id: String,
+    },
+    /// A message for a helper agent working in the background.
+    ToAgent {
+        agent: String,
+        name: String,
+        text: String,
     },
     Interrupt,
     /// Commands of the terminal view that have no meaning here.
@@ -279,6 +288,9 @@ async fn run(app: &Arc<App>, session: &Session, id: &str, command: Command) -> R
         Command::Other { index, text } => session.other(index, &text).await,
         Command::Submit => session.submit().await,
         Command::Mode { id } => session.set_mode(&id).await,
+        Command::ToAgent { agent, name, text } => {
+            session.message_helper(&agent, &name, &text).await
+        }
         Command::Interrupt => session.interrupt().await,
         Command::Unsupported => Ok(()),
     }

@@ -22,7 +22,8 @@ particular version belongs here.
   a conversation without a terminal. The agent is kept by the daemon with a
   log of its messages, so it and its conversation survive restarts of codeenv.
   The page shows permission requests (with the plan or the diff), the agent's
-  questions, helper agents under the call that started them, the session's
+  questions, helper agents under the call that started them (and a way to
+  write to those in the background), the session's
   mode, the context used, the cost and the plan's limits. A session whose
   agent stopped stays, with its conversation, until it is closed. See
   [docs/acp.md](docs/acp.md).

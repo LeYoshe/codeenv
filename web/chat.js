@@ -172,7 +172,7 @@
           renderFeed();
           break;
         case "agent":
-          conversation.agents[message.id] = { turns: message.turns, draft: message.draft || [], working: message.working };
+          conversation.agents[message.id] = { turns: message.turns, draft: message.draft || [], working: message.working, agent_id: message.agent_id };
           renderFeed();
           break;
         case "agent_draft":
@@ -359,14 +359,14 @@
       box.append(...nodes);
       if (agent.working) {
         box.append(element("div", { class: "agent-working muted" }, element("span", { class: "spin" }), "Working…"));
-        // Text typed now would land in the terminal's menu. An ACP session
-        // cannot write to a helper agent.
-        if (conversation.menu || acp) return box;
+        // Text typed now would land in the terminal's menu. An ACP session can
+        // write to the helpers it knows the name of: those in the background.
+        if (conversation.menu || (acp && !agent.agent_id)) return box;
         const field = element("input", { "data-chat-key": `agent:${id}`, type: "text", placeholder: "Message this agent…", "aria-label": "Message this agent" });
         box.append(element("form", { class: "agent-message", onsubmit: (event) => {
           event.preventDefault();
           if (!field.value.trim()) return;
-          if (send({ t: "to_agent", agent: id, name: tool.summary || "", text: field.value.trim() })) field.value = "";
+          if (send({ t: "to_agent", agent: agent.agent_id || id, name: tool.summary || "", text: field.value.trim() })) field.value = "";
         } }, field, element("button", { type: "submit" }, "Send")));
       }
       return box;

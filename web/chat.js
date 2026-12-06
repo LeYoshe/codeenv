@@ -425,7 +425,7 @@
           element("summary", {}, element("span", { class: "spin" }), element("b", {}, agent.title || "Sub-agent"),
             last ? element("span", { class: "muted agent-last" }, `${last.name} ${last.summary || ""}`) : element("span", { class: "agent-last" }),
             agent.cancelable ? stop("Stop this agent", { t: "cancel_agent", id }) : null, svg("chev")),
-          agentBody({ summary: agent.title || "" }, { id, agent }, { panel: true }));
+          agentBody({ summary: agent.title || "" }, { id, agent }));
         agentsBox.append(row);
       }
       for (const command of commands) {
@@ -450,7 +450,7 @@
      *  what it says is a note for the agent. */
     const inBackground = (tool) => tool.kind === "shell" && tool.input?.run_in_background === true;
 
-    function agentBody(tool, { id, agent }, { panel = false } = {}) {
+    function agentBody(tool, { id, agent }) {
       const box = element("div", { class: "agent" });
       // The first message is the prompt, which the call already shows.
       const turns = agent.turns.slice(1);
@@ -459,10 +459,9 @@
       box.append(...nodes);
       if (agent.working) {
         box.append(element("div", { class: "agent-working muted" }, element("span", { class: "spin" }), "Working…"));
-        // Text typed now would land in the terminal's menu. An ACP session can
-        // write to the helpers it knows the name of: those in the background.
-        // Written to from the list of background helpers, once it has a name.
-        if (conversation.menu || (acp && !(panel && agent.agent_id))) return box;
+        // Text typed now would land in the terminal's menu. An ACP session has
+        // no way to write to a helper.
+        if (conversation.menu || acp) return box;
         // A box that grows with the text, like the one of the conversation.
         const field = element("textarea", { "data-chat-key": `agent:${id}`, "data-grow": "", rows: "1", placeholder: "Message this agent…", "aria-label": "Message this agent" });
         const form = element("form", { class: "agent-message", onsubmit: (event) => {
@@ -753,7 +752,7 @@
       else if (conversation.working) status.append(element("span", { class: "spin" }), "Working…");
       else status.append(conversation.model ? `Ready · ${conversation.model}` : "Ready");
       const used = usageText(conversation.usage);
-      if (used && !conversation.notice) status.append(element("span", { class: "chat-usage", title: "Context used, cost and plan limits, as the agent reports them" }, used));
+      if (used && !conversation.notice) status.append(element("span", { class: "chat-usage", title: "Context used and cost, as the agent reports them" }, used));
     }
 
     /** A list for each setting the agent offers (the model, the effort): it
@@ -784,15 +783,12 @@
     }
 
     const compact = (count) => (count >= 1e6 ? `${(count / 1e6).toFixed(1)}M` : count >= 1e3 ? `${Math.round(count / 1e3)}k` : String(count));
-    /** What the agent says about context, cost and the plan's limits. */
+    /** What the agent says about context and cost. */
     function usageText(usage) {
       if (!usage) return "";
       const parts = [];
       if (usage.used != null && usage.size) parts.push(`context ${compact(usage.used)} / ${compact(usage.size)}`);
       if (usage.cost?.amount != null) parts.push(`${usage.cost.currency === "USD" ? "$" : ""}${usage.cost.amount.toFixed(2)}${usage.cost.currency === "USD" ? "" : ` ${usage.cost.currency}`}`);
-      for (const [name, window] of Object.entries(usage.limits || {})) {
-        if (window?.utilization != null) parts.push(`${name.replace(/_/g, " ")} ${Math.round(window.utilization * 100)}%`);
-      }
       return parts.join(" · ");
     }
 

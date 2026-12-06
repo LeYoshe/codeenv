@@ -160,9 +160,7 @@ def ask_permission():
         "options": [{"optionId": "allow", "name": "Yes", "kind": "allow_once"},
                     {"optionId": "reject", "name": "No", "kind": "reject_once"}]}})
     update({"sessionUpdate": "usage_update", "used": 12400, "size": 1000000,
-            "cost": {"amount": 0.0123, "currency": "USD"},
-            "_meta": {"_claude/model": "Test model",
-                      "_claude/rateLimit": {"unifiedWindows": {"five_hour": {"utilization": 0.05}}}}})
+            "cost": {"amount": 0.0123, "currency": "USD"}})
 
 
 def login_method(ident):
@@ -236,8 +234,6 @@ for line in sys.stdin:
             finish_background_helper()
         elif "background command" in text:
             background_command()
-        elif "SendMessage" in text:
-            end_turn("Relayed: " + text)
         elif "background helper" in text:
             background_helper()
         elif "run helper" in text:

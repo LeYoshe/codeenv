@@ -62,12 +62,6 @@ pub(super) fn is_final(update: &Value) -> bool {
 }
 
 impl State {
-    /// The agent is Claude's adapter, whose helpers and reports have habits
-    /// the standard does not describe.
-    fn is_claude(&self) -> bool {
-        self.agent_name.contains("claude")
-    }
-
     pub(super) fn updated_v2(&mut self, session: &str, update: &Value, media: &Media) {
         // A helper's session is not the one of the conversation.
         let own = self.session_id.as_deref();
@@ -330,10 +324,6 @@ impl State {
                 Helper {
                     working: true,
                     rev: version,
-                    // Claude's helper sessions are named by the id its
-                    // `SendMessage` tool takes. The standard has no way to
-                    // write to a helper.
-                    agent_id: self.is_claude().then(|| id.to_string()),
                     ..Helper::default()
                 },
             );
@@ -431,8 +421,6 @@ impl State {
             .flatten()
             .filter(|block| str_of(block, "type") == "text")
             .map(|block| str_of(block, "text"))
-            // Claude's adapter starts a report with a note of the tools used.
-            .filter(|text| !(self.is_claude() && text.starts_with("<tools-used-before-summary>")))
             .collect();
         if text.is_empty() {
             return;

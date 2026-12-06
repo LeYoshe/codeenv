@@ -27,9 +27,6 @@
 //!                    {"t":"option","id":…,"value":…}  the model, the effort…
 //!                    {"t":"cancel_terminal","id":…}   stop a command in the background
 //!                    {"t":"cancel_agent","id":…}      stop a helper agent
-//!                    {"t":"to_agent","agent":…,"name":…,"text":…}
-//!                                                 a message for a helper agent
-//!                                                 that works in the background
 //!                    {"t":"interrupt"}
 //!
 //! Anyone who can see the terminal can use the view, as with a terminal.
@@ -92,12 +89,6 @@ enum Command {
     /// Stop a helper agent.
     CancelAgent {
         id: String,
-    },
-    /// A message for a helper agent working in the background.
-    ToAgent {
-        agent: String,
-        name: String,
-        text: String,
     },
     Interrupt,
     /// Commands of the terminal view that have no meaning here.
@@ -217,7 +208,6 @@ fn usage_json(state: &State) -> Value {
         "used": state.usage.used,
         "size": state.usage.size,
         "cost": state.usage.cost,
-        "limits": state.usage.limits,
         "last": state.usage.last,
     })
 }
@@ -369,9 +359,6 @@ async fn run(app: &Arc<App>, session: &Session, id: &str, command: Command) -> R
         Command::CancelTerminal { id } => session.cancel_terminal(&id).await,
         Command::CancelAgent { id } => session.cancel_helper(&id).await,
         Command::Option { id, value } => session.set_option(&id, &value).await,
-        Command::ToAgent { agent, name, text } => {
-            session.message_helper(&agent, &name, &text).await
-        }
         Command::Interrupt => session.interrupt().await,
         Command::Unsupported => Ok(()),
     }

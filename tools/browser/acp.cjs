@@ -181,11 +181,10 @@ async function waitFor(check, child, what) {
   await page.locator('.chat-feed', { hasText: 'Permission: allow' }).waitFor();
   await page.locator('.chat-feed', { hasText: 'You said: hello from the browser' }).waitFor();
   await page.locator('.chat-status', { hasText: /^Ready/ }).waitFor();
-  await page.locator('.chat-status', { hasText: 'Ready · Test model' }).waitFor();
+  await page.locator('.chat-status', { hasText: 'Ready · Deep' }).waitFor();
   const usage = await page.locator('.chat-usage').textContent();
   assert.match(usage, /context 12k \/ 1\.0M/);
   assert.match(usage, /\$0\.01/);
-  assert.match(usage, /five hour 5%/);
   await page.screenshot({ path: path.join(temporary, 'answer.png') });
   // Another mode, named by the agent: it stops asking.
   await page.locator('.chat-session-mode').selectOption({ label: 'Bypass' });
@@ -213,20 +212,9 @@ async function waitFor(check, child, what) {
   await panel.locator('.agent-row', { hasText: 'Watch' }).waitFor();
   // While it works it is in the list, not in the text of the conversation.
   assert.equal(await page.locator('.chat-feed .step', { hasText: 'Watch' }).count(), 0, 'not in the text while it works');
-  assert.equal(await page.locator('.chat-feed .agent-message').count(), 0, 'the box is in the list, not in the feed');
   await panel.locator('.agent-row summary').click();
-  const message = panel.locator('.agent-message textarea');
-  await message.waitFor();
-  const small = await message.evaluate(node => node.getBoundingClientRect().height);
-  await message.fill('A long message for the helper that cannot fit on one line of this box, so it has to wrap onto the next lines and the box has to grow with it instead of hiding the text. '.repeat(2));
-  const grown = await message.evaluate(node => ({ height: node.getBoundingClientRect().height, clipped: node.scrollHeight > node.clientHeight + 1 }));
-  assert.ok(grown.height > small + 20, `the box grows (${small} -> ${grown.height})`);
-  assert.equal(await message.evaluate(node => getComputedStyle(node).overflowY), 'hidden', 'no scrollbar while the box can grow');
-  assert.equal(grown.clipped, false, 'no text is hidden');
+  assert.equal(await page.locator('.agent-message').count(), 0, 'a helper cannot be written to');
   await page.screenshot({ path: path.join(temporary, 'helper-message.png') });
-  await message.press('Enter');
-  await page.locator('.chat-feed', { hasText: 'Relayed: Use SendMessage' }).waitFor();
-  assert.equal(await message.inputValue(), '', 'sent and emptied');
 
   // When it has reported, it leaves the list and its call is in the text, with the report.
   await page.locator('.chat-input').fill('finish background');

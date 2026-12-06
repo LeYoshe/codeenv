@@ -195,20 +195,6 @@ impl Session {
         self.send(messages).await
     }
 
-    /// A message for a helper agent that works in the background. The agent
-    /// that started it passes it on, with its own tool: nothing in the
-    /// protocol writes to a helper.
-    pub async fn message_helper(&self, agent: &str, name: &str, text: &str) -> Result<()> {
-        if !self.state.lock().unwrap().has_working_helper(agent) {
-            anyhow::bail!("That agent does not work in the background any more");
-        }
-        let name = name.replace('"', "'");
-        self.prompt(vec![serde_json::json!({"type": "text", "text": format!(
-            "Use SendMessage to pass this message to the sub-agent \"{name}\" (id {agent}), word for word: {text}"
-        )})])
-        .await
-    }
-
     /// The person chose a value for a setting of the session (model, effort).
     pub async fn set_option(&self, id: &str, value: &str) -> Result<()> {
         let message = self.state.lock().unwrap().set_config(id, value);

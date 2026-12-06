@@ -452,9 +452,6 @@ pub struct Helper {
     pub working: bool,
     /// What it handed back, which becomes the result of the call.
     report: Option<String>,
-    /// The name the agent that started it uses to write to it, known once the
-    /// call returns.
-    pub agent_id: Option<String>,
     /// The agent lets the person stop it.
     pub cancelable: bool,
     /// The version of the state at its last change.
@@ -483,7 +480,7 @@ impl Helper {
         };
         json!({
             "turns": turns, "draft": draft, "working": self.working,
-            "agent_id": self.agent_id, "title": self.title, "background": self.background,
+            "title": self.title, "background": self.background,
             "cancelable": self.cancelable,
         })
     }
@@ -495,8 +492,6 @@ pub struct Usage {
     pub used: Option<u64>,
     pub size: Option<u64>,
     pub cost: Option<Value>,
-    /// The windows of the plan's rate limit, as the agent reports them.
-    pub limits: Option<Value>,
     /// Tokens of the last finished request: input, output, cached.
     pub last: Option<Value>,
 }
@@ -536,9 +531,6 @@ pub struct State {
     /// The settings the person may choose (model, effort…), as the agent
     /// last reported them.
     pub config: Vec<ConfigOption>,
-    /// What the agent calls itself, to tell Claude's adapter from Codex's
-    /// where they differ from the standard.
-    agent_name: String,
     /// Whether the agent works, as its last `state_update` said.
     run: Run,
     /// The work that goes on in the background, as listed by the
@@ -593,7 +585,6 @@ impl Default for State {
             cancel: Vec::new(),
             mode_asked: false,
             config: Vec::new(),
-            agent_name: String::new(),
             run: Run::Idle,
             background: Vec::new(),
             terminals: HashMap::new(),
@@ -685,11 +676,6 @@ impl State {
                 None if result["protocolVersion"] != 2 => self
                     .fail("This agent does not speak ACP protocol 2: update its adapter.".into()),
                 None => {
-                    self.agent_name = result["info"]["name"]
-                        .as_str()
-                        .or_else(|| result["agentInfo"]["name"].as_str())
-                        .unwrap_or("")
-                        .to_lowercase();
                     self.auth_methods = result["authMethods"]
                         .as_array()
                         .into_iter()
@@ -1068,13 +1054,6 @@ impl State {
                 if let Some(cost) = update.get("cost") {
                     self.usage.cost = Some(cost.clone());
                 }
-                // Claude's adapter says the plan's limits and the model here.
-                if let Some(windows) = update["_meta"]["_claude/rateLimit"].get("unifiedWindows") {
-                    self.usage.limits = Some(windows.clone());
-                }
-                if let Some(model) = update["_meta"]["_claude/model"].as_str() {
-                    self.model = Some(model.to_string());
-                }
             }
             "config_option_update" => {
                 let options = &update["configOptions"];
@@ -1240,14 +1219,6 @@ impl State {
                 .rev()
                 .find(is_call),
         }
-    }
-
-    /// Whether a helper that works is known to the agent as `agent_id`: the
-    /// only ones it can be asked to pass a message to.
-    pub fn has_working_helper(&self, agent_id: &str) -> bool {
-        self.helpers
-            .values()
-            .any(|helper| helper.working && helper.agent_id.as_deref() == Some(agent_id))
     }
 
     /// Tells the views that a part changed where it is.
@@ -1782,8 +1753,7 @@ mod tests {
             ),
             update(
                 json!({"sessionUpdate":"usage_update","used":27624,"size":1000000,
-                "cost":{"amount":0.06,"currency":"USD"},
-                "_meta":{"_claude/rateLimit":{"unifiedWindows":{"five_hour":{"utilization":0.05}}}}}),
+                "cost":{"amount":0.06,"currency":"USD"}}),
             ),
             state_update(
                 "idle",
@@ -1860,12 +1830,7 @@ mod tests {
             }
         );
         assert_eq!(state.title.as_deref(), Some("Shell echo"));
-        assert_eq!(state.model.as_deref(), Some("claude-sonnet-5-5"));
         assert_eq!(state.usage.used, Some(27624));
-        assert_eq!(
-            state.usage.limits.as_ref().unwrap()["five_hour"]["utilization"],
-            0.05
-        );
         assert_eq!(state.usage.last.as_ref().unwrap()["outputTokens"], 96);
     }
 
@@ -2789,8 +2754,6 @@ mod tests {
             .collect();
         assert_eq!(reports.len(), 2);
         assert!(reports[0].contains("cowork1"), "{reports:?}");
-        // Claude's note of the tools used is not part of what is shown.
-        assert!(!reports[0].contains("tools-used"), "{reports:?}");
         // The command that ran in the background printed and ended.
         assert!(state.terminals.values().any(|terminal| terminal.exited));
         assert!(state.background_terminals().is_empty());
@@ -2843,9 +2806,7 @@ mod tests {
             state.draft.iter().find(|part| matches!(part, Part::Tool(tool) if &tool.id == id)),
             Some(Part::Tool(tool)) if tool.kind == ToolKind::Agent
         ));
-        // The person can stop it. Writing to it is Claude's own `SendMessage`,
-        // by the id of its session.
-        assert_eq!(helper.agent_id.as_deref(), Some(id.as_str()));
+        // The person can stop it.
         assert!(helper.cancelable);
     }
 
@@ -2868,7 +2829,6 @@ mod tests {
         let helper = state.helpers.values().next().unwrap();
         assert_eq!(helper.title, "Hostname");
         assert!(!helper.working);
-        assert!(helper.agent_id.is_none(), "Codex has no way to write to it");
         assert!(state.terminals.values().any(|terminal| terminal.exited));
         assert!(state.take_due("/work", "1", "").is_empty());
     }

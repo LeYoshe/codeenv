@@ -413,28 +413,16 @@ async fn questions_helpers_and_a_session_that_ended() {
         "contents of a"
     );
 
-    // A helper in the background can be written to, through the agent.
+    // A helper in the background is listed, and cannot be written to.
     chat.say(json!({"t": "send", "text": "background helper", "files": []}))
         .await;
-    chat.until("the helper's name", |chat| {
-        chat.agents["abc123"]["agent_id"] == "abc123" && !chat.working
+    chat.until("the helper", |chat| {
+        chat.agents["abc123"]["working"] == true && !chat.working
     })
     .await;
     assert_eq!(chat.agents["abc123"]["working"], true);
     assert_eq!(chat.agents["abc123"]["background"], true);
     assert_eq!(chat.agents["abc123"]["title"], "Watch");
-    chat.say(json!({"t": "to_agent", "agent": "zzz", "name": "Watch", "text": "hi"}))
-        .await;
-    chat.until("a refusal", |chat| chat.notice.is_string())
-        .await;
-    chat.say(json!({"t": "to_agent", "agent": "abc123", "name": "Watch", "text": "stop at once"}))
-        .await;
-    chat.until("the relay", |chat| {
-        chat.texts().contains(
-            r#"Relayed: Use SendMessage to pass this message to the sub-agent "Watch" (id abc123), word for word: stop at once"#,
-        )
-    })
-    .await;
 
     // Questions: one at a time, then the whole form goes back.
     chat.say(json!({"t": "send", "text": "ask me", "files": []}))

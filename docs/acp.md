@@ -104,11 +104,8 @@ agent allows it.
   they run, and works again when the agent goes on by itself. A command the
   agent starts in the background is marked as such in the text once it is
   listed no more (Claude marks it in the input of the call).
-- Writing to a helper that works in the background is specific to Claude's
-  adapter: the protocol has no way to do it, so codeenv asks the agent that
-  started it to pass the message on with its own `SendMessage` tool, naming
-  the helper by the id of its session. A helper of another agent has no box
-  to write to.
+- A helper cannot be written to: the protocol has no way to do it. The person
+  can only stop it.
 - The **mode** of the session, from the list the agent offers (for Claude:
   Manual, Accept edits, Plan, Auto, Bypass permissions). It decides how often
   the agent asks before it acts. The names are the agent's own: the protocol
@@ -135,8 +132,7 @@ agent allows it.
 - The folder the agent was started in, at the top of the conversation (the
   end of a long path; the whole path is in its tooltip). It cannot change
   during the session.
-- The context used, the cost, and the limits of the plan, as the agent
-  reports them. They come from the protocol: the [gateway](chat.md) is not
+- The context used and the cost, as the agent reports them. They come from the protocol: the [gateway](chat.md) is not
   involved.
 - Files attached to a message: a picture of up to 5 MiB goes inside the
   message, any other file is passed as a link to where it was stored under

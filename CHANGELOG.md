@@ -37,7 +37,7 @@ particular version belongs here.
   - the agent's questions, as cards to answer with a click or in words;
   - helper agents (sub-agents) under the call that started them, with their
     report as its result; those that work in the background are also listed
-    under the conversation, with a box to write to them, and not in the text
+    under the conversation, with a Stop button, and not in the text
     while they work (their call comes back in the text, with their report,
     once they are done); a command started in the background is marked as such;
   - the work that goes on in the background (protocol 2): the commands, with
@@ -47,7 +47,7 @@ particular version belongs here.
   - the model and the effort, as lists, when the agent offers them (Claude and
     Codex do);
   - an agent's errors with their reason, not just "Internal error";
-  - the session's mode, the context used, the cost and the plan's limits.
+  - the session's mode, the context used and the cost.
   A session whose agent stopped stays, with its conversation, until it is
   closed.
 - An ACP agent that asks for a login before opening a session (Codex) gets it

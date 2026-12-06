@@ -47,7 +47,7 @@ Closing the browser or restarting codeenv leaves terminals running. Closing
 a terminal tab **inside codeenv** stops it. Rebooting the VPS or stopping the
 daemon also closes terminals.
 
-Check the terminal panel: the tab may simply be hidden. Then check that the
+Check the Sessions panel: the tab may simply be hidden. Then check that the
 service uses the right `data_dir` and retains `KillMode=process`:
 
 ```sh

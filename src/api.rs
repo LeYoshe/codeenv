@@ -279,7 +279,7 @@ async fn create_terminal(
         return Err(ApiError(
             StatusCode::TOO_MANY_REQUESTS,
             format!(
-                "limit of {} terminals reached; close some before opening more",
+                "limit of {} sessions reached; end some before starting more",
                 app.config.max_terminals
             ),
         ));

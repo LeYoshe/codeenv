@@ -70,9 +70,9 @@
 
       <section class="panel" id="panel-terms">
         <div class="panel-head">
-          <button class="panel-toggle" data-panel="terms"><svg class="chev" viewBox="0 0 24 24"><path d="M9 6l6 6-6 6"/></svg>Terminals <span class="count" id="terms-count"></span></button>
+          <button class="panel-toggle" data-panel="terms"><svg class="chev" viewBox="0 0 24 24"><path d="M9 6l6 6-6 6"/></svg>Sessions <span class="count" id="terms-count"></span></button>
           <div class="panel-actions">
-            <button class="icon-btn sm" id="terms-new" title="New terminal in the selected folder (Alt+Shift+T)"><svg viewBox="0 0 24 24"><path d="M12 5v14M5 12h14"/></svg></button>
+            <button class="icon-btn sm" id="terms-new" title="New session (Alt+Shift+T)"><svg viewBox="0 0 24 24"><path d="M12 5v14M5 12h14"/></svg></button>
           </div>
         </div>
         <div class="panel-body"><ul id="term-list" class="list"></ul></div>
@@ -102,14 +102,14 @@
       <hr>
       <button class="icon-btn" data-panel="files" title="Explorer"><svg viewBox="0 0 24 24"><path d="M3 7a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z"/></svg></button>
       <button class="icon-btn" data-panel="search" title="Search (Alt+Shift+F)"><svg viewBox="0 0 24 24"><circle cx="11" cy="11" r="6"/><path d="M20 20l-4.5-4.5"/></svg></button>
-      <button class="icon-btn" data-panel="terms" title="Terminals"><svg viewBox="0 0 24 24"><path d="M5 7l5 5-5 5M12 18h7"/></svg></button>
+      <button class="icon-btn" data-panel="terms" title="Sessions"><svg viewBox="0 0 24 24"><path d="M5 7l5 5-5 5M12 18h7"/></svg></button>
       <button class="icon-btn" data-panel="ports" title="Ports"><svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><path d="M3 12h18M12 3a14 14 0 0 1 0 18M12 3a14 14 0 0 0 0 18"/></svg></button>
     </nav>
 
     <section id="workspace">
       <nav id="tabbar">
         <div id="tabs" role="tablist"></div>
-        <button class="icon-btn" id="tab-new" title="New terminal (Alt+Shift+T)"><svg viewBox="0 0 24 24"><path d="M12 5v14M5 12h14"/></svg></button>
+        <button class="icon-btn" id="tab-new" title="New session (Alt+Shift+T)"><svg viewBox="0 0 24 24"><path d="M12 5v14M5 12h14"/></svg></button>
         <span class="spacer"></span>
         <button class="icon-btn" id="kbd-lock" title="Fullscreen keyboard: send all keys, including Ctrl+W / Ctrl+T / Ctrl+N, to the terminal (hold Escape to exit)"><svg viewBox="0 0 24 24"><rect x="2" y="6" width="20" height="12" rx="2"/><path d="M6 10h.01M10 10h.01M14 10h.01M18 10h.01M8 14h8"/></svg></button>
       </nav>
@@ -162,7 +162,7 @@
             <p class="muted small">Shortcuts work outside terminal and editor views. The keyboard button enables fullscreen to pass through keys reserved by the browser.</p>
             <dl class="shortcuts">
               <dt><kbd>Alt+Shift+T</kbd></dt><dd>New session (choose a command)</dd>
-              <dt><kbd>Alt+Shift+P</kbd></dt><dd>Palette: terminals, commands, ports</dd>
+              <dt><kbd>Alt+Shift+P</kbd></dt><dd>Palette: sessions, commands, ports</dd>
               <dt><kbd>Alt+Shift+W</kbd></dt><dd>Close tab</dd>
               <dt><kbd>Alt+Shift+←/→</kbd></dt><dd>Previous / next tab</dd>
               <dt><kbd>Alt+Shift+1…9</kbd></dt><dd>Go to tab n</dd>
@@ -232,9 +232,9 @@
 
 <dialog id="session-dialog">
   <form method="dialog" id="session-form">
-    <h2>New terminal</h2>
+    <h2>New session</h2>
     <section id="session-resume" hidden>
-      <div class="dialog-label">Resume a terminal that is already running</div>
+      <div class="dialog-label">Resume a session that is already running</div>
       <ul id="session-resume-list" class="list"></ul>
       <div class="dialog-label">Or start a new one</div>
     </section>

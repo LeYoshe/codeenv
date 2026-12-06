@@ -66,20 +66,24 @@ audiences = ["REPLACE_WITH_ACCESS_AUD_TAG"]
 # and outlive their terminal. Off: they stay in memory.
 # keep = false
 
-# The commands users can run, not editable through the interface. A session
-# ends when its command exits. Add `admin = true` to restrict a command to
-# admins.
-[[buttons]]
-name = "htop"
-command = "htop"
-color = "#3fb950"
-# Working directory: absolute, ~/…, or relative to root.
+# The commands users can run. A session ends when its command exits. Add
+# `admin = true` to restrict a command to admins. Admins can also save
+# commands of their own in the interface. Uncomment and adapt:
+# [[buttons]]
+# name = "Claude"
+# command = "claude-agent-acp"
+# mode = "acp"
+# color = "#58a6ff"
+# cwd = "~"
+#
+# The settings of a command:
 # mode = "chat" is for a coding agent (Claude Code): its terminal also gets
 # the conversation view (see [chat]). mode = "acp" opens an agent that speaks
 # the Agent Client Protocol as a conversation, without a terminal. The default,
 # "terminal", is a plain terminal.
 # mode = "chat"
-# Without cwd, the command uses the folder selected in the explorer.
+# Working directory: absolute, ~/…, or relative to root. Without cwd, the
+# command uses the folder selected in the explorer.
 # cwd = "~"
 # One line shown with the command on the home screen and in the new session
 # list.

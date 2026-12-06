@@ -40,7 +40,7 @@ browser ◄── WebSocket ──► codeenv ◄── unix socket ──► pt
   [Pipe sessions](protocol.md#pipe-sessions).
 - codeenv opens the session itself (`initialize`, then `session/new` in the
   command's folder) and sends each message of the person as `session/prompt`.
-- The session appears in the Terminals list, can be shared, renamed and ended
+- The session appears in the Sessions list, can be shared, renamed and ended
   like a terminal, and follows the same visibility rules.
 
 ## What it shows

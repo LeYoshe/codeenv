@@ -1221,7 +1221,7 @@
     const ul = $("#term-list");
     $("#terms-count").textContent = state.terms.length || "";
     if (!state.terms.length) {
-      ul.replaceChildren(element("li", { class: "empty" }, isTouch ? "No terminals. Tap + to open one." : "No terminals. Press Alt+Shift+T to open one."));
+      ul.replaceChildren(element("li", { class: "empty" }, isTouch ? "No sessions. Tap + to start one." : "No sessions. Press Alt+Shift+T to start one."));
       return;
     }
     ul.replaceChildren(
@@ -1231,7 +1231,7 @@
         const title = element("span", { class: "title" }, terminal.title);
         const killBtn = element("button", {
           class: "icon-btn sm",
-          title: "End terminal",
+          title: "End session",
           html: ICON.trash,
           onclick: (e) => {
             e.stopPropagation();
@@ -1317,11 +1317,11 @@
         },
       },
       canShare && { label: terminal.shared ? "Make private" : "Share with everyone", icon: "share", run: () => setShared(id, !terminal.shared) },
-      terminal && { label: "New terminal in this folder", icon: "plus", run: () => startSession(terminal.cwd) },
+      terminal && { label: "New session in this folder", icon: "plus", run: () => startSession(terminal.cwd) },
       terminal && { label: "Copy folder path", icon: "copy", run: () => copyText(terminal.cwd) },
       open && { label: "Minimize tab (it keeps running)", icon: "close", run: () => removeTab(id) },
       "-",
-      { label: "End terminal", icon: "trash", danger: true, run: () => killTerminal(id) },
+      { label: "End session", icon: "trash", danger: true, run: () => killTerminal(id) },
     ]);
   }
 
@@ -2739,7 +2739,7 @@
 
   function paletteSource(query) {
     const items = [
-      { kind: "Action", label: "New terminal", hint: prettyPath(currentDir()), run: () => startSession() },
+      { kind: "Action", label: "New session", hint: prettyPath(currentDir()), run: () => startSession() },
       { kind: "Action", label: "Search files", hint: "Alt+Shift+F", run: openSearch },
       state.me.admin && { kind: "Action", label: "New command…", run: () => editButton(null) },
       { kind: "Action", label: "Help: where is everything?", run: () => startTour() },

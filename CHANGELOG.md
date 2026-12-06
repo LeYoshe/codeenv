@@ -40,7 +40,9 @@ particular version belongs here.
   `bypassPermissions`): it is asked when the session starts and the selector
   is locked. The names of modes belong to each agent.
 - Closing the tab of a session asks whether to minimize it (it keeps running
-  and stays in the Terminals list) or to end it, for everyone.
+  and stays in the Sessions list) or to end it, for everyone. The Terminals
+  panel is now called Sessions, and "New terminal" is "New session": a command
+  can open more than a terminal.
 - `anywhere = false` on a command keeps it in its own `cwd`: the server ignores
   any other folder, and it no longer appears in the menu of a folder. Commands
   can have a `description`.

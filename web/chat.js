@@ -65,7 +65,7 @@
     let retry = 0;
     let retryTimer = null;
     let visible = false;
-    const conversation = { turns: [], draft: [], working: false, model: null, notice: null, menu: null, connected: false, agents: {}, ready: !acp, usage: null, modes: null, options: [] };
+    const conversation = { turns: [], draft: [], working: false, model: null, notice: null, menu: null, connected: false, agents: {}, ready: !acp, usage: null, modes: null, options: [], terminals: [] };
     const uploads = []; // attachments of the message being written
 
     // ------------------------------------------------------------- DOM
@@ -200,7 +200,7 @@
       switch (message.t) {
         case "state":
           Object.assign(conversation, { turns: message.turns, draft: message.draft || [], working: message.working, model: message.model, notice: message.notice, agents: message.agents || {} });
-          if (acp) Object.assign(conversation, { ready: !!message.ready, usage: message.usage || null, menu: message.menu || null, modes: message.modes || null, options: message.options || [] });
+          if (acp) Object.assign(conversation, { ready: !!message.ready, usage: message.usage || null, menu: message.menu || null, modes: message.modes || null, options: message.options || [], terminals: message.terminals || [] });
           renderFeed();
           if (acp) { renderMenu(); renderStatus(); renderModes(); renderOptions(); }
           break;
@@ -240,6 +240,10 @@
         case "options":
           conversation.options = message.options;
           renderOptions();
+          break;
+        case "terminals":
+          conversation.terminals = message.terminals;
+          renderFeed();
           break;
         case "usage":
           conversation.usage = message.usage;
@@ -402,28 +406,42 @@
     /** A tool is running until it has a result, and a helper agent for as long as it works. */
     const isRunning = (tool) => !tool.output || !!agentOf(tool)?.agent.working;
 
-    /** The helpers working in the background, listed under the conversation
-     *  with what they do now. Each opens on its work and a box to write to it. */
+    /** The work going on in the background, listed under the conversation:
+     *  helpers with what they do now, and commands with what they printed.
+     *  Each can be stopped when the agent allows it. */
     function renderAgents() {
       const working = Object.entries(conversation.agents).filter(([, agent]) => agent.working && agent.background);
-      agentsBox.hidden = !working.length;
+      const commands = conversation.terminals || [];
+      const total = working.length + commands.length;
+      agentsBox.hidden = !total;
       const restore = preserveControls(agentsBox);
       agentsBox.replaceChildren();
-      if (!working.length) return;
-      agentsBox.append(element("div", { class: "agents-head" }, svg("agent"), `Agents working in the background (${working.length})`));
+      if (!total) return;
+      agentsBox.append(element("div", { class: "agents-head" }, svg("agent"), `Working in the background (${total})`));
+      const stop = (label, message) => element("button", { type: "button", class: "agent-stop", title: label, onclick: (event) => { event.preventDefault(); send(message); } }, svg("stop"), "Stop");
       for (const [id, agent] of working) {
         const last = [...agent.draft].reverse().find((part) => part.type === "tool");
         const row = element("details", { class: "agent-row", "data-chat-key": `agentrow:${id}` },
           element("summary", {}, element("span", { class: "spin" }), element("b", {}, agent.title || "Sub-agent"),
-            last ? element("span", { class: "muted agent-last" }, `${last.name} ${last.summary || ""}`) : null, svg("chev")),
+            last ? element("span", { class: "muted agent-last" }, `${last.name} ${last.summary || ""}`) : element("span", { class: "agent-last" }),
+            agent.cancelable ? stop("Stop this agent", { t: "cancel_agent", id }) : null, svg("chev")),
           agentBody({ summary: agent.title || "" }, { id, agent }, { panel: true }));
         agentsBox.append(row);
+      }
+      for (const command of commands) {
+        const first = (command.command || "A command").split("\n")[0];
+        agentsBox.append(element("details", { class: "agent-row", "data-chat-key": `terminalrow:${command.id}` },
+          element("summary", {}, command.running ? element("span", { class: "spin" }) : svg("check"), element("b", { class: "agent-command" }, first),
+            element("span", { class: "agent-last" }),
+            command.running && command.cancelable ? stop("Stop this command", { t: "cancel_terminal", id: command.id }) : null, svg("chev")),
+          element("div", { class: "agent" }, element("pre", { class: "code out" }, element("code", {}, clip(command.output || "No output yet."))))));
       }
       restore();
     }
 
-    /** Whether the list under the conversation shows this call's helper. */
+    /** Whether the list under the conversation shows this call. */
     function inBackgroundList(tool) {
+      if ((conversation.terminals || []).some((command) => command.tool === tool.id)) return true;
       const helper = agentOf(tool)?.agent;
       return !!helper && helper.working && !!helper.background;
     }

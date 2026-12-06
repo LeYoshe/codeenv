@@ -42,7 +42,9 @@ in `tools/codemirror/`.
   specifics stay in an adapter.
 - An ACP session (`mode = "acp"`, `src/acp/`, `src/ptyd_pipe.rs`) runs as a
   pipe session of the daemon, which keeps a log of every message; codeenv only
-  follows the log, so its state must stay a function of the log. Keep the
+  follows the log, so its state must stay a function of the log, protocol version included (the
+  log records it; keep versions 1 and 2 working, version 2 is in
+  `src/acp/state/v2.rs`). Keep the
   client's capabilities to forms for the agent's questions (no file access, no
   terminals for the agent) unless a feature needs more and checks paths like
   the explorer does. The

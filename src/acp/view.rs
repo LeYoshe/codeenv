@@ -14,6 +14,8 @@
 //!                    {"t":"ready","value":bool}  the agent accepts messages
 //!                    {"t":"modes","modes":[{id,name,description}],"mode":id}
 //!                    {"t":"options","options":[{id,name,category,current,choices}]}
+//!                    {"t":"terminals","terminals":[{id,command,running,cancelable,output}]}
+//!                                                 commands working in the background
 //!                    {"t":"agent","id":…,"turns":[…],"draft":[…],"working":bool}
 //!                                                 a helper agent, by the id of
 //!                                                 the call that started it
@@ -23,6 +25,8 @@
 //!                    {"t":"submit"}              the ticked options are final
 //!                    {"t":"mode","id":…}         run the session in another mode
 //!                    {"t":"option","id":…,"value":…}  the model, the effort…
+//!                    {"t":"cancel_terminal","id":…}   stop a command in the background
+//!                    {"t":"cancel_agent","id":…}      stop a helper agent
 //!                    {"t":"to_agent","agent":…,"name":…,"text":…}
 //!                                                 a message for a helper agent
 //!                                                 that works in the background
@@ -81,6 +85,14 @@ enum Command {
         id: String,
         value: String,
     },
+    /// Stop a command that works in the background.
+    CancelTerminal {
+        id: String,
+    },
+    /// Stop a helper agent.
+    CancelAgent {
+        id: String,
+    },
     /// A message for a helper agent working in the background.
     ToAgent {
         agent: String,
@@ -109,6 +121,7 @@ struct Sent {
     model: Option<String>,
     modes: String,
     options: String,
+    terminals: String,
     /// The revision of each helper agent the browser has.
     helpers: HashMap<String, u64>,
 }
@@ -145,8 +158,19 @@ pub async fn serve(
                 Some(Ok(Message::Text(text))) => match serde_json::from_str::<Command>(&text) {
                     Ok(command) => {
                         if !matches!(app.pty.get_visible(&user, &id).await, Ok(Some(_))) { return; }
+                        // The page shows a message as work at once. If the turn is
+                        // already over, say so, whatever it was told before.
+                        let shown_as_work = matches!(&command, Command::Send { text, .. } if !text.starts_with('/'));
                         if let Err(e) = run(&app, &session, &id, command).await {
                             let text = json!({"t": "notice", "text": format!("{e:#}")}).to_string();
+                            if ws.send(Message::Text(text.into())).await.is_err() { return; }
+                        }
+                        // When the agent is not working already, the turn was over
+                        // before the browser could hear that it had started, and
+                        // no change would ever tell it.
+                        if shown_as_work && !session.read(|state| state.working()) {
+                            sent.working = false;
+                            let text = json!({"t": "working", "value": false}).to_string();
                             if ws.send(Message::Text(text.into())).await.is_err() { return; }
                         }
                     }
@@ -215,6 +239,7 @@ fn snapshot(session: &Session, sent: &mut Sent) -> String {
             model: state.model.clone(),
             modes: modes_json(state, session.mode_is_fixed()).to_string(),
             options: options_json(state).to_string(),
+            terminals: json!(state.background_terminals()).to_string(),
             helpers: state
                 .helpers
                 .iter()
@@ -236,6 +261,7 @@ fn snapshot(session: &Session, sent: &mut Sent) -> String {
             "ready": sent.ready,
             "modes": modes_json(state, session.mode_is_fixed()),
             "options": options_json(state),
+            "terminals": state.background_terminals(),
             "agents": state
                 .helpers
                 .iter()
@@ -289,6 +315,13 @@ fn changes(session: &Session, sent: &mut Sent) -> Vec<String> {
             messages.push(json!({"t": "usage", "usage": usage_json(state)}).to_string());
             sent.usage = usage;
         }
+        let terminals = json!(state.background_terminals()).to_string();
+        if terminals != sent.terminals {
+            messages.push(
+                json!({"t": "terminals", "terminals": state.background_terminals()}).to_string(),
+            );
+            sent.terminals = terminals;
+        }
         let options = options_json(state).to_string();
         if options != sent.options {
             messages.push(json!({"t": "options", "options": options_json(state)}).to_string());
@@ -333,6 +366,8 @@ async fn run(app: &Arc<App>, session: &Session, id: &str, command: Command) -> R
         Command::Other { index, text } => session.other(index, &text).await,
         Command::Submit => session.submit().await,
         Command::Mode { id } => session.set_mode(&id).await,
+        Command::CancelTerminal { id } => session.cancel_terminal(&id).await,
+        Command::CancelAgent { id } => session.cancel_helper(&id).await,
         Command::Option { id, value } => session.set_option(&id, &value).await,
         Command::ToAgent { agent, name, text } => {
             session.message_helper(&agent, &name, &text).await

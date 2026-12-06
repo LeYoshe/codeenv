@@ -47,6 +47,15 @@ browser ◄── WebSocket ──► codeenv ◄── unix socket ──► pt
   [Pipe sessions](protocol.md#pipe-sessions).
 - codeenv opens the session itself (`initialize`, then `session/new` in the
   command's folder) and sends each message of the person as `session/prompt`.
+- codeenv asks for protocol version 2 and follows the version the agent
+  answers with, which the log records, so a conversation is rebuilt the same
+  way after a restart. With version 2 the agent says itself whether it works
+  (`state_update`) and which commands and helpers go on in the background;
+  with version 1 codeenv has to guess from what it receives. Claude's adapter
+  (0.115 and later) and the current Codex adapter (`@agentclientprotocol/codex-acp`)
+  speak version 2. The parts only an adapter provides are named in
+  [What it shows](#what-it-shows): the markers `_claude/origin`,
+  `SubagentHandback` and `SendMessage` of Claude's adapter in version 1.
 - The session appears in the Sessions list, can be shared, renamed and ended
   like a terminal, and follows the same visibility rules.
 
@@ -101,8 +110,13 @@ agent allows it.
   (`_claude/origin`), and what it wrote then becomes a turn of the
   conversation. An agent that has no such marker is not shown as working in
   that case, because nothing says when it stops.
-  The protocol does not say when it ends, so there is no list of the commands
-  that still run.
+  With protocol version 1 the protocol does not say when it ends, so there is
+  no list of the commands that still run. With version 2 the agent lists the
+  commands and helpers that go on in the background (`state_update`): they
+  are shown under the conversation, a command with what it printed, and each
+  has a **Stop** button when the agent can cancel it (`terminal/cancel`,
+  `session/cancel` for a helper). The conversation rests (no Working, no Stop
+  at the bottom) while they run.
 - The **mode** of the session, from the list the agent offers (for Claude:
   Manual, Accept edits, Plan, Auto, Bypass permissions). It decides how often
   the agent asks before it acts. The names are the agent's own: the protocol

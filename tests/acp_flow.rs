@@ -38,10 +38,12 @@ impl Server {
                  [[buttons]]\nname = \"Fixed agent\"\nmode = \"acp\"\nacp_mode = \"bypassPermissions\"\ncommand = \"python3 {agent}\"\n\
                  [[buttons]]\nname = \"Login agent\"\nmode = \"acp\"\ncommand = \"ACP_NEED_LOGIN=1 FAKE_KEY=1 python3 {agent}\"\n\
                  [[buttons]]\nname = \"Defaults agent\"\nmode = \"acp\"\nacp_model = \"deep\"\nacp_effort = \"HIGH\"\ncommand = \"python3 {agent}\"\n\
-                 [[buttons]]\nname = \"No key agent\"\nmode = \"acp\"\ncommand = \"ACP_NEED_LOGIN=1 python3 {agent}\"\n",
+                 [[buttons]]\nname = \"No key agent\"\nmode = \"acp\"\ncommand = \"ACP_NEED_LOGIN=1 python3 {agent}\"\n\
+                 [[buttons]]\nname = \"Agent 2\"\nmode = \"acp\"\ncommand = \"python3 {agent2}\"\n",
                 root = dir.join("root"),
                 data = dir.join("data"),
                 agent = agent.display(),
+                agent2 = agent.with_file_name("acp_agent_v2.py").display(),
             ),
         )
         .unwrap();
@@ -113,6 +115,7 @@ impl Server {
             notice: Value::Null,
             agents: json!({}),
             options: json!([]),
+            terminals: json!([]),
         }
     }
 }
@@ -131,6 +134,7 @@ struct Chat {
     notice: Value,
     agents: Value,
     options: Value,
+    terminals: Value,
 }
 
 impl Chat {
@@ -147,7 +151,9 @@ impl Chat {
                 self.notice = message["notice"].clone();
                 self.agents = message["agents"].clone();
                 self.options = message["options"].clone();
+                self.terminals = message["terminals"].clone();
             }
+            Some("terminals") => self.terminals = message["terminals"].clone(),
             Some("options") => self.options = message["options"].clone(),
             Some("agent") => self.agents[message["id"].as_str().unwrap()] = message.clone(),
             Some("turns") => {
@@ -828,6 +834,49 @@ async fn work_the_agent_goes_on_with_alone_is_shown_as_working_and_then_settles(
     })
     .await;
     assert!(chat.draft.is_empty());
+    drop(chat);
+    drop(server);
+    stop_daemon(&dir);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[tokio::test]
+async fn a_command_in_the_background_of_a_protocol_2_agent_can_be_stopped() {
+    let dir = temporary("acp8");
+    let port = free_port();
+    let server = Server::start(&dir, port).await;
+    let id = server
+        .call(
+            reqwest::Method::POST,
+            "/api/terminals",
+            json!({"button": "global-5", "title": "Two"}),
+        )
+        .await["id"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    let mut chat = server.chat(&id).await;
+    chat.until("a ready agent", |chat| chat.ready).await;
+    chat.say(json!({"t": "send", "text": "background command", "files": []}))
+        .await;
+    // The turn is over, and the command is listed as running.
+    chat.until("the command in the background", |chat| {
+        !chat.working
+            && chat.texts().contains("Started.")
+            && chat.terminals[0]["running"] == true
+            && chat.terminals[0]["cancelable"] == true
+    })
+    .await;
+    assert_eq!(chat.terminals[0]["command"], "sleep 60");
+    chat.say(json!({"t": "cancel_terminal", "id": "term1"}))
+        .await;
+    // The agent no longer lists it, so it leaves the list.
+    chat.until("the command stopped", |chat| {
+        chat.terminals
+            .as_array()
+            .is_some_and(|list| list.is_empty())
+    })
+    .await;
     drop(chat);
     drop(server);
     stop_daemon(&dir);

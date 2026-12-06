@@ -218,6 +218,24 @@ impl Session {
         }
     }
 
+    /// The person stops a terminal that works in the background.
+    pub async fn cancel_terminal(&self, id: &str) -> Result<()> {
+        let message = self.state.lock().unwrap().cancel_terminal(id);
+        match message {
+            Some(message) => self.send(vec![message]).await,
+            None => anyhow::bail!("That command cannot be stopped"),
+        }
+    }
+
+    /// The person stops a helper that the agent lets them stop.
+    pub async fn cancel_helper(&self, id: &str) -> Result<()> {
+        let message = self.state.lock().unwrap().cancel_helper(id);
+        match message {
+            Some(message) => self.send(vec![message]).await,
+            None => anyhow::bail!("That agent cannot be stopped"),
+        }
+    }
+
     /// Whether the person may not change the mode of the session.
     pub fn mode_is_fixed(&self) -> bool {
         !self.wanted.mode.is_empty()

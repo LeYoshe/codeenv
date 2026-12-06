@@ -111,9 +111,9 @@
       { class: `chat${acp ? " chat-acp" : ""}`, hidden: true },
       element("div", { class: "chat-badge" },
         cwd ? element("span", { class: "chat-cwd", title: cwdTitle }, svg("folder"), shortPath(cwd)) : null,
-        element("span", { class: "chat-note" }, acp
-          ? "Experimental: this agent talks to codeenv through the Agent Client Protocol. There is no terminal."
-          : "Experimental view: rebuilt from the agent's traffic. The terminal is the reference."),
+        // The conversation of an agent that speaks ACP is the whole session:
+        // nothing to explain. The other one says what it is a view of.
+        acp ? element("span", { class: "chat-fill" }) : element("span", { class: "chat-note" }, "Experimental view: rebuilt from the agent's traffic. The terminal is the reference."),
         optionBar, zoomBox, modeSelect),
       feed,
       agentsBox,

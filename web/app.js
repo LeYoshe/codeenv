@@ -1766,7 +1766,6 @@
     const activeTerm = active?.kind === "term" ? active : null;
     showMenu(x, y, [
       !isDir && { label: mediaKind(path) ? "View" : "Open in editor", icon: "code", run: () => openEditor(path), hint: "click" },
-      state.me.admin && { label: "Open terminal here", icon: "term", run: () => newTerminal(dir), hint: isDir ? "double-click" : null },
       buttons.length && { section: `Run in ${basename(dir)}/` },
       ...buttons.map((b) => ({ label: b.name, color: b.color || COLORS[0], run: () => runButton(b, dir) })),
       "-",

@@ -64,6 +64,8 @@ particular version belongs here.
   sessions, ports and tabs; it can be skipped, and the **?** button of the top
   bar starts it again. "New" (the `+` and `Alt+Shift+T`) asks which command to
   start.
+- The right-click menu of a folder lists the commands that can run there and
+  no longer has "Open terminal here".
 - The tab of a session shows the command that started it under its name.
 - An ACP session that is starting, or that cannot start (a login is missing,
   for example), says so in the middle of the conversation instead of showing

@@ -108,6 +108,7 @@ async function waitFor(check, child, what) {
   await page.locator('.node.dir .name', { hasText: /^sub$/ }).click({ button: 'right' });
   await page.locator('#ctxmenu button', { hasText: 'Fake agent' }).waitFor();
   assert.equal(await page.locator('#ctxmenu button', { hasText: 'Pinned agent' }).count(), 0, 'not offered in a folder');
+  assert.equal(await page.locator('#ctxmenu button', { hasText: 'Open terminal here' }).count(), 0, 'the commands replace it');
   await page.keyboard.press('Escape');
   const asked = await page.evaluate(async () => {
     const me = await (await fetch('/api/me')).json();
@@ -256,6 +257,11 @@ async function waitFor(check, child, what) {
   // Closing its tab asks: minimizing keeps the session in the list.
   await page.locator('.tab.active .t-close').click();
   await page.locator('#close-dialog[open]').waitFor();
+  // Minimize on the left, End session on the right, the same size.
+  const hide = await page.locator('#close-hide').boundingBox();
+  const end = await page.locator('#close-end').boundingBox();
+  assert.ok(hide.x < end.x, 'Minimize is on the left of End session');
+  assert.ok(Math.abs(hide.width - end.width) < 1 && Math.abs(hide.height - end.height) < 1, 'both buttons have the same size');
   await page.locator('#close-hide').click();
   await page.locator('.tab', { hasText: 'Fixed' }).waitFor({ state: 'detached' });
   await page.locator('#term-list li', { hasText: 'Fixed' }).waitFor();

@@ -365,6 +365,8 @@ dialog label.check input { width: auto; }
 .cmd-card .cmd-where { color: var(--faint); font-size: 11.5px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 #choose-dialog { width: min(720px, calc(100vw - 32px)); }
 #close-dialog { width: min(440px, calc(100vw - 32px)); }
+#close-dialog .choice { flex: 0 0 130px; justify-content: center; text-align: center; }
+#close-dialog .danger-btn { border: 1px solid var(--red); }
 #close-dialog p { margin: 0; line-height: 1.5; color: var(--muted); }
 .empty-mark { font: 700 28px/1 var(--font-mono); color: var(--green-soft); margin-bottom: 14px; }
 #empty h1 { font-size: 20px; font-weight: 600; margin: 0 0 6px; color: var(--text-strong); }
@@ -685,6 +687,7 @@ details[open] > summary > .ci:last-child { transform: rotate(90deg); }
 .chat-acp .chat-badge { display: flex; align-items: center; gap: 12px; padding-right: 16px; }
 .chat-cwd { flex: none; display: inline-flex; align-items: center; gap: 5px; max-width: 40%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-family: var(--font-mono); color: var(--muted); }
 .chat-cwd .ci svg { width: 12px; height: 12px; }
+.chat-fill { flex: 1; }
 .chat-note { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .chat-zoom { margin-left: auto; display: flex; align-items: center; gap: 2px; }
 .chat-zoom button { height: 22px; min-width: 26px; padding: 0 6px; background: var(--bg); color: var(--text); border: 1px solid var(--border-strong); border-radius: var(--radius); font-size: 12px; }

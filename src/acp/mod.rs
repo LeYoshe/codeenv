@@ -191,6 +191,15 @@ impl Session {
         .await
     }
 
+    /// The person chose a value for a setting of the session (model, effort).
+    pub async fn set_option(&self, id: &str, value: &str) -> Result<()> {
+        let message = self.state.lock().unwrap().set_config(id, value);
+        match message {
+            Some(message) => self.send(vec![message]).await,
+            None => anyhow::bail!("This session has no setting {id:?} with the value {value:?}"),
+        }
+    }
+
     /// Whether the person may not change the mode of the session.
     pub fn mode_is_fixed(&self) -> bool {
         !self.fixed_mode.is_empty()

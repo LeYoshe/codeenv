@@ -37,6 +37,9 @@ particular version belongs here.
     report as its result; those that work in the background are also listed
     under the conversation, with a box to write to them;
   - the folder the agent was started in, discreetly at the top;
+  - the model and the effort, as lists, when the agent offers them (Claude and
+    Codex do);
+  - an agent's errors with their reason, not just "Internal error";
   - the session's mode, the context used, the cost and the plan's limits.
   A session whose agent stopped stays, with its conversation, until it is
   closed.

@@ -694,6 +694,10 @@ details[open] > summary > .ci:last-child { transform: rotate(90deg); }
    size is a factor on the font sizes: `zoom` also changes how browsers measure
    boxes, and the box of a message would not fit its text. */
 .chat { font-size: calc(13px * var(--chat-zoom, 1.15)); }
+.chat-options { display: flex; align-items: center; gap: 8px; flex: none; }
+.chat-option { display: inline-flex; align-items: center; gap: 4px; color: var(--faint); }
+.chat-session-option { max-width: 160px; background: var(--bg); color: var(--text); border: 1px solid var(--border-strong); border-radius: var(--radius); padding: 3px 6px; font-size: 12px; }
+.chat-session-option:disabled { opacity: .6; }
 .chat-session-mode { margin-left: 0; max-width: 45%; background: var(--bg); color: var(--text); border: 1px solid var(--border-strong); border-radius: var(--radius); padding: 3px 8px; font-size: 12px; }
 .chat-usage { margin-left: auto; padding-left: 12px; color: var(--faint); font-size: calc(11px * var(--chat-zoom, 1.15)); white-space: nowrap; }
 @media (max-width: 760px) { .chat-badge { padding-right: 16px; } .view-modes { top: 40px; } }

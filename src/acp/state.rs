@@ -119,6 +119,63 @@ pub struct Elicitation {
     answered: bool,
 }
 
+/// A setting of the session the agent lets the person choose, such as the
+/// model or the effort: a list of values with the one in use.
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub struct ConfigOption {
+    pub id: String,
+    pub name: String,
+    /// What the setting is about: `model`, `thought_level` (the effort), `mode`…
+    pub category: String,
+    pub current: String,
+    pub choices: Vec<ConfigChoice>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub struct ConfigChoice {
+    pub value: String,
+    pub name: String,
+    pub description: String,
+}
+
+impl ConfigOption {
+    /// The settings of a session, from the `configOptions` the agent sends.
+    /// Only lists of values (`select`) can be drawn; groups are flattened.
+    fn parse_all(options: &Value) -> Vec<Self> {
+        options
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter_map(|option| {
+                let id = option["id"].as_str()?;
+                let choices: Vec<ConfigChoice> = option["options"]
+                    .as_array()?
+                    .iter()
+                    .flat_map(|choice| match choice["options"].as_array() {
+                        Some(group) => group.clone(),
+                        None => vec![choice.clone()],
+                    })
+                    .filter_map(|choice| {
+                        let value = choice["value"].as_str()?;
+                        Some(ConfigChoice {
+                            value: value.to_string(),
+                            name: choice["name"].as_str().unwrap_or(value).to_string(),
+                            description: str_of(&choice, "description").to_string(),
+                        })
+                    })
+                    .collect();
+                (!choices.is_empty()).then(|| Self {
+                    id: id.to_string(),
+                    name: str_of(option, "name").to_string(),
+                    category: str_of(option, "category").to_string(),
+                    current: option["currentValue"].as_str().unwrap_or("").to_string(),
+                    choices,
+                })
+            })
+            .collect()
+    }
+}
+
 /// A way to log in to the agent. Only the ones that read the environment of
 /// the agent's own process can be tried by this client: the others need a
 /// person with a browser or the agent's own tools.
@@ -418,6 +475,9 @@ pub struct State {
     /// A mode of the session has been requested, by the configuration or by
     /// the person.
     mode_asked: bool,
+    /// The settings the person may choose (model, effort…), as the agent
+    /// last reported them.
+    pub config: Vec<ConfigOption>,
     /// How the agent says it can be logged in, from `initialize`.
     auth_methods: Vec<AuthMethod>,
     /// `authenticate` requests made so far, one per method tried in order.
@@ -452,6 +512,7 @@ impl Default for State {
             refuse: Vec::new(),
             cancel: Vec::new(),
             mode_asked: false,
+            config: Vec::new(),
             auth_methods: Vec::new(),
             auth_attempts: 0,
             authenticated: false,
@@ -521,15 +582,7 @@ impl State {
         let Some(kind) = id.as_u64().and_then(|id| self.sent.remove(&id)) else {
             return;
         };
-        let failure = message.get("error").map(|error| {
-            let text = str_of(error, "message");
-            if text.is_empty() {
-                "The agent returned an error"
-            } else {
-                text
-            }
-            .to_string()
-        });
+        let failure = message.get("error").map(error_text);
         let auth_required = message["error"]["code"] == -32000;
         let result = &message["result"];
         match kind {
@@ -555,6 +608,7 @@ impl State {
             Sent::NewSession => match failure {
                 None => {
                     self.session_id = Some(str_of(result, "sessionId").to_string());
+                    self.config = ConfigOption::parse_all(&result["configOptions"]);
                     self.model = current_model(result);
                     self.modes = result["modes"]["availableModes"]
                         .as_array()
@@ -583,6 +637,10 @@ impl State {
             Sent::Other => {
                 if let Some(text) = failure {
                     self.notice = Some(text);
+                } else if result["configOptions"].is_array() {
+                    // The answer to a change of setting: all of them, as now.
+                    self.config = ConfigOption::parse_all(&result["configOptions"]);
+                    self.follow_config(&result["configOptions"]);
                 }
             }
             Sent::Prompt => {
@@ -606,6 +664,32 @@ impl State {
                 }
             }
         }
+    }
+
+    /// What the session shows of its settings: the mode and the model in use.
+    fn follow_config(&mut self, options: &Value) {
+        if let Some(mode) = config_value(options, "mode") {
+            self.mode = Some(mode);
+        }
+        if let Some(model) = current_model(&json!({"configOptions": options})) {
+            self.model = Some(model);
+        }
+    }
+
+    /// The person chose a value for one of the settings.
+    pub fn set_config(&mut self, id: &str, value: &str) -> Option<Value> {
+        let session = self.session_id.clone()?;
+        let known = self.config.iter().any(|option| {
+            option.id == id && option.choices.iter().any(|choice| choice.value == value)
+        });
+        if self.phase != Phase::Ready || !known {
+            return None;
+        }
+        let request = self.allocate(Sent::Other);
+        Some(json!({
+            "jsonrpc": "2.0", "id": request, "method": "session/set_config_option",
+            "params": {"sessionId": session, "configId": id, "value": value}
+        }))
     }
 
     /// The next way to log in, or the end of the session with what to do.
@@ -733,6 +817,9 @@ impl State {
                         self.auth_attempts += 1;
                         self.phase = Phase::Authenticating;
                     }
+                    "session/set_config_option" => {
+                        self.sent.insert(number, Sent::Other);
+                    }
                     "session/set_mode" => {
                         self.mode_asked = true;
                         self.sent.insert(number, Sent::Other);
@@ -846,12 +933,8 @@ impl State {
             // way, with all the options of the session.
             "config_option_update" => {
                 let options = &update["configOptions"];
-                if let Some(mode) = config_value(options, "mode") {
-                    self.mode = Some(mode);
-                }
-                if let Some(model) = current_model(&json!({"configOptions": options})) {
-                    self.model = Some(model);
-                }
+                self.config = ConfigOption::parse_all(options);
+                self.follow_config(options);
             }
             "session_info_update" => {
                 if let Some(title) = update["title"].as_str() {
@@ -1368,6 +1451,34 @@ fn change_tool(part: &mut Part, update: &Value, media: &Media) {
 }
 
 /// The current value of the option `id` of a session.
+/// What an error of the agent says: its message and, when it gives one, the
+/// reason. "Internal error" alone leaves the person guessing.
+fn error_text(error: &Value) -> String {
+    let message = match str_of(error, "message") {
+        "" => "The agent returned an error",
+        message => message,
+    };
+    let detail = match &error["data"] {
+        Value::String(text) => text.clone(),
+        data => data["message"].as_str().unwrap_or("").to_string(),
+    };
+    // The reason may be the JSON a model's service returned.
+    let detail = serde_json::from_str::<Value>(&detail)
+        .ok()
+        .and_then(|json| {
+            json["error"]["message"]
+                .as_str()
+                .or_else(|| json["message"].as_str())
+                .map(String::from)
+        })
+        .unwrap_or(detail);
+    if detail.is_empty() || detail == message {
+        message.to_string()
+    } else {
+        format!("{message}: {detail}")
+    }
+}
+
 fn config_value(options: &Value, id: &str) -> Option<String> {
     options
         .as_array()?
@@ -2641,5 +2752,73 @@ mod tests {
         );
         assert_eq!(state.phase, Phase::Failed);
         assert_eq!(state.notice.as_deref(), Some("boom"));
+    }
+
+    fn settings() -> Value {
+        json!([
+            {"id":"model","name":"Model","category":"model","type":"select","currentValue":"a",
+             "options":[{"value":"a","name":"A","description":"first"},{"value":"b","name":"B"}]},
+            {"id":"effort","name":"Effort","category":"thought_level","currentValue":"low",
+             "options":[{"group":"g","name":"Group","options":[{"value":"low","name":"Low"},{"value":"high","name":"High"}]}]},
+            {"id":"flag","name":"Flag","category":"other","type":"boolean","currentValue":true}
+        ])
+    }
+
+    #[test]
+    fn the_settings_of_a_session_are_kept_and_one_can_be_changed() {
+        let (mut state, media) = ready_state();
+        // A session that reports its settings when it opens.
+        let due = state.take_due("/work", "1", "");
+        assert!(due.is_empty());
+        state.apply(
+            &update(json!({"sessionUpdate":"config_option_update","configOptions":settings()})),
+            &media,
+        );
+        // Lists of values are kept (a group is flattened); other kinds are not.
+        let ids: Vec<_> = state
+            .config
+            .iter()
+            .map(|option| option.id.as_str())
+            .collect();
+        assert_eq!(ids, ["model", "effort"]);
+        assert_eq!(state.config[1].choices.len(), 2);
+        assert_eq!(state.config[0].current, "a");
+
+        // A known value is asked for; anything else is refused.
+        assert!(state.set_config("model", "nope").is_none());
+        assert!(state.set_config("unknown", "a").is_none());
+        let request = state.set_config("model", "b").unwrap();
+        assert_eq!(request["method"], "session/set_config_option");
+        assert_eq!(request["params"]["configId"], "model");
+        assert_eq!(request["params"]["value"], "b");
+        feed(&mut state, &media, &[out(request.clone())]);
+        // The answer carries the settings as they are now.
+        let mut changed = settings();
+        changed[0]["currentValue"] = json!("b");
+        feed(
+            &mut state,
+            &media,
+            &[incoming(
+                json!({"id":request["id"],"result":{"configOptions":changed}}),
+            )],
+        );
+        assert_eq!(state.config[0].current, "b");
+        assert_eq!(state.model.as_deref(), Some("B"));
+    }
+
+    #[test]
+    fn the_reason_of_an_error_is_shown_with_its_message() {
+        let plain = json!({"code":-1,"message":"Not allowed"});
+        assert_eq!(error_text(&plain), "Not allowed");
+        let text = json!({"code":-32603,"message":"Internal error","data":"model not found"});
+        assert_eq!(error_text(&text), "Internal error: model not found");
+        // Codex wraps the answer of the service in JSON.
+        let wrapped = json!({"code":-32603,"message":"Internal error","data":{
+            "message":"{\"error\":{\"message\":\"The model is not supported\"}}"}});
+        assert_eq!(
+            error_text(&wrapped),
+            "Internal error: The model is not supported"
+        );
+        assert_eq!(error_text(&json!({})), "The agent returned an error");
     }
 }

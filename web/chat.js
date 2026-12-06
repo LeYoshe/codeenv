@@ -65,7 +65,7 @@
     let retry = 0;
     let retryTimer = null;
     let visible = false;
-    const conversation = { turns: [], draft: [], working: false, model: null, notice: null, menu: null, connected: false, agents: {}, ready: !acp, usage: null, modes: null };
+    const conversation = { turns: [], draft: [], working: false, model: null, notice: null, menu: null, connected: false, agents: {}, ready: !acp, usage: null, modes: null, options: [] };
     const uploads = []; // attachments of the message being written
 
     // ------------------------------------------------------------- DOM
@@ -92,6 +92,8 @@
       element("div", { class: "chat-row" }, attachButton, input, stopButton, sendButton),
     );
     // How often an ACP agent asks before it acts: it names its own modes.
+    // The model and the effort, as the agent offers them.
+    const optionBar = acp ? element("div", { class: "chat-options" }) : null;
     const modeSelect = acp ? element("select", { class: "chat-session-mode", title: "How often the agent asks before it acts", "aria-label": "Mode", hidden: true }) : null;
     modeSelect?.addEventListener("change", () => send({ t: "mode", id: modeSelect.value }));
     // The size of the text, kept for every conversation of this browser.
@@ -112,7 +114,7 @@
         element("span", { class: "chat-note" }, acp
           ? "Experimental: this agent talks to codeenv through the Agent Client Protocol. There is no terminal."
           : "Experimental view: rebuilt from the agent's traffic. The terminal is the reference."),
-        zoomBox, modeSelect),
+        optionBar, zoomBox, modeSelect),
       feed,
       agentsBox,
       status,
@@ -198,9 +200,9 @@
       switch (message.t) {
         case "state":
           Object.assign(conversation, { turns: message.turns, draft: message.draft || [], working: message.working, model: message.model, notice: message.notice, agents: message.agents || {} });
-          if (acp) Object.assign(conversation, { ready: !!message.ready, usage: message.usage || null, menu: message.menu || null, modes: message.modes || null });
+          if (acp) Object.assign(conversation, { ready: !!message.ready, usage: message.usage || null, menu: message.menu || null, modes: message.modes || null, options: message.options || [] });
           renderFeed();
-          if (acp) { renderMenu(); renderStatus(); renderModes(); }
+          if (acp) { renderMenu(); renderStatus(); renderModes(); renderOptions(); }
           break;
         case "turns":
           conversation.turns = message.turns;
@@ -223,6 +225,7 @@
         case "working":
           conversation.working = message.value;
           renderStatus();
+          renderOptions();
           break;
         case "ready":
           conversation.ready = message.value;
@@ -233,6 +236,10 @@
         case "modes":
           conversation.modes = message.modes;
           renderModes();
+          break;
+        case "options":
+          conversation.options = message.options;
+          renderOptions();
           break;
         case "usage":
           conversation.usage = message.usage;
@@ -715,6 +722,21 @@
       else status.append(conversation.model ? `Ready · ${conversation.model}` : "Ready");
       const used = usageText(conversation.usage);
       if (used && !conversation.notice) status.append(element("span", { class: "chat-usage", title: "Context used, cost and plan limits, as the agent reports them" }, used));
+    }
+
+    /** A list for each setting the agent offers (the model, the effort): it
+     *  applies from the next message, so it waits while the agent works. */
+    function renderOptions() {
+      if (!optionBar) return;
+      const options = conversation.options || [];
+      optionBar.hidden = !options.length;
+      optionBar.replaceChildren(...options.map((option) => {
+        const select = element("select", { class: "chat-session-option", "aria-label": option.name, title: option.name, disabled: conversation.working || undefined },
+          ...option.choices.map((choice) => element("option", { value: choice.value, title: choice.description }, choice.name)));
+        select.value = option.current;
+        select.addEventListener("change", () => send({ t: "option", id: option.id, value: select.value }));
+        return element("label", { class: "chat-option" }, element("span", {}, option.name), select);
+      }));
     }
 
     function renderModes() {

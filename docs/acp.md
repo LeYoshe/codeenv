@@ -97,6 +97,13 @@ agent allows it.
 - The size of the text: larger than the rest of the page by default, with
   **A−** and **A+** at the top of the conversation (the percentage resets it).
   The choice is kept by the browser, for every conversation.
+- The **model** and the **effort** (reasoning level), as lists at the top of
+  the conversation, when the agent offers them as session settings (Claude and
+  Codex do). They apply from the next message, so they wait while the agent
+  works. The values are the agent's own. Other settings (Claude's fast mode,
+  for example) are left to the agent's own commands.
+- An error of the agent comes with its reason when it gives one: "Internal
+  error: The model is not supported…" instead of "Internal error".
 - The folder the agent was started in, at the top of the conversation (the
   end of a long path; the whole path is in its tooltip). It cannot change
   during the session.

@@ -111,6 +111,7 @@ impl Server {
             working: false,
             notice: Value::Null,
             agents: json!({}),
+            options: json!([]),
         }
     }
 }
@@ -128,6 +129,7 @@ struct Chat {
     working: bool,
     notice: Value,
     agents: Value,
+    options: Value,
 }
 
 impl Chat {
@@ -143,7 +145,9 @@ impl Chat {
                 self.working = message["working"] == true;
                 self.notice = message["notice"].clone();
                 self.agents = message["agents"].clone();
+                self.options = message["options"].clone();
             }
+            Some("options") => self.options = message["options"].clone(),
             Some("agent") => self.agents[message["id"].as_str().unwrap()] = message.clone(),
             Some("turns") => {
                 self.turns = array(&message["turns"]);
@@ -652,6 +656,88 @@ async fn an_agent_that_wants_a_login_gets_it_from_its_environment() {
     assert!(!other.ready);
     drop(chat);
     drop(other);
+    drop(server);
+    stop_daemon(&dir);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[tokio::test]
+async fn the_model_and_the_effort_can_be_chosen_when_the_agent_offers_them() {
+    let dir = temporary("acp5");
+    let port = free_port();
+    let server = Server::start(&dir, port).await;
+    let id = server
+        .call(
+            reqwest::Method::POST,
+            "/api/terminals",
+            json!({"button": "global-0", "title": "Settings"}),
+        )
+        .await["id"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    let mut chat = server.chat(&id).await;
+    chat.until("the settings", |chat| {
+        chat.options
+            .as_array()
+            .is_some_and(|options| options.len() == 2)
+    })
+    .await;
+    let current = |chat: &Chat, id: &str| {
+        chat.options
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|option| option["id"] == id)
+            .map(|option| option["current"].clone())
+    };
+    assert_eq!(current(&chat, "model"), Some(json!("fast")));
+    assert_eq!(current(&chat, "effort"), Some(json!("medium")));
+    assert_eq!(chat.options[0]["category"], "model");
+    assert_eq!(chat.options[0]["choices"][1]["value"], "deep");
+
+    chat.say(json!({"t": "option", "id": "model", "value": "deep"}))
+        .await;
+    chat.until("the new model", |chat| {
+        current(chat, "model") == Some(json!("deep"))
+    })
+    .await;
+    assert_eq!(
+        current(&chat, "effort"),
+        Some(json!("medium")),
+        "the others stay"
+    );
+
+    // A value the agent never offered is refused, and so is one it refuses,
+    // with the reason it gives.
+    chat.say(json!({"t": "option", "id": "model", "value": "nonsense"}))
+        .await;
+    chat.until("a refusal", |chat| {
+        chat.notice
+            .as_str()
+            .is_some_and(|notice| notice.contains("nonsense"))
+    })
+    .await;
+    chat.say(json!({"t": "option", "id": "model", "value": "broken"}))
+        .await;
+    chat.until("the reason", |chat| {
+        chat.notice
+            .as_str()
+            .is_some_and(|notice| notice == "Internal error: The model is not available")
+    })
+    .await;
+    assert_eq!(current(&chat, "model"), Some(json!("deep")));
+
+    // After a restart of the server, the settings are read again.
+    drop(chat);
+    drop(server);
+    let server = Server::start(&dir, port).await;
+    let mut chat = server.chat(&id).await;
+    chat.until("the settings again", |chat| {
+        current(chat, "model") == Some(json!("deep"))
+    })
+    .await;
+    drop(chat);
     drop(server);
     stop_daemon(&dir);
     let _ = std::fs::remove_dir_all(&dir);

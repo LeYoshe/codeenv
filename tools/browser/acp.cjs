@@ -133,6 +133,17 @@ async function waitFor(check, child, what) {
   console.log('fresh composer', JSON.stringify(fresh));
   await page.screenshot({ path: path.join(temporary, 'fresh.png') });
   assert.ok(fresh.sh <= fresh.h + 1 && fresh.sw <= fresh.w + 1, 'the empty box shows no scrollbar');
+  // The model and the effort the agent offers are lists in the header.
+  const model = page.locator('.view.active .chat-session-option[aria-label="Model"]');
+  await model.waitFor();
+  assert.equal(await page.locator('.view.active .chat-session-option').count(), 2, 'the model and the effort');
+  assert.equal(await model.inputValue(), 'fast');
+  await model.selectOption({ label: 'Deep' });
+  await page.waitForTimeout(600);
+  assert.equal(await model.inputValue(), 'deep', 'the choice is kept once the agent has answered');
+  await page.locator('.view.active .chat-session-option[aria-label="Effort"]').selectOption('high');
+  await page.waitForTimeout(600);
+  assert.equal(await page.locator('.view.active .chat-session-option[aria-label="Effort"]').inputValue(), 'high');
   // The folder the agent was started in is shown, discreetly.
   const folder = page.locator('.view.active .chat-cwd');
   await folder.waitFor();

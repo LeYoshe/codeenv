@@ -13,6 +13,7 @@
 //!                    {"t":"title","title":…|null}
 //!                    {"t":"ready","value":bool}  the agent accepts messages
 //!                    {"t":"modes","modes":[{id,name,description}],"mode":id}
+//!                    {"t":"options","options":[{id,name,category,current,choices}]}
 //!                    {"t":"agent","id":…,"turns":[…],"draft":[…],"working":bool}
 //!                                                 a helper agent, by the id of
 //!                                                 the call that started it
@@ -21,6 +22,7 @@
 //!                    {"t":"other","index":N,"text":…}  an answer in words
 //!                    {"t":"submit"}              the ticked options are final
 //!                    {"t":"mode","id":…}         run the session in another mode
+//!                    {"t":"option","id":…,"value":…}  the model, the effort…
 //!                    {"t":"to_agent","agent":…,"name":…,"text":…}
 //!                                                 a message for a helper agent
 //!                                                 that works in the background
@@ -74,6 +76,11 @@ enum Command {
     Mode {
         id: String,
     },
+    /// A choice for a setting of the session: the model, the effort.
+    Option {
+        id: String,
+        value: String,
+    },
     /// A message for a helper agent working in the background.
     ToAgent {
         agent: String,
@@ -101,6 +108,7 @@ struct Sent {
     title: Option<String>,
     model: Option<String>,
     modes: String,
+    options: String,
     /// The revision of each helper agent the browser has.
     helpers: HashMap<String, u64>,
 }
@@ -168,6 +176,18 @@ fn modes_json(state: &State, fixed: bool) -> Value {
     json!({"available": state.modes, "current": state.mode, "fixed": fixed})
 }
 
+/// The settings drawn as lists in the page: the model and the effort. The
+/// mode has its own list, and the others (fast, ultracode…) are left to the
+/// agent's own commands.
+fn options_json(state: &State) -> Value {
+    let shown: Vec<_> = state
+        .config
+        .iter()
+        .filter(|option| matches!(option.category.as_str(), "model" | "thought_level"))
+        .collect();
+    json!(shown)
+}
+
 fn usage_json(state: &State) -> Value {
     json!({
         "used": state.usage.used,
@@ -194,6 +214,7 @@ fn snapshot(session: &Session, sent: &mut Sent) -> String {
             title: state.title.clone(),
             model: state.model.clone(),
             modes: modes_json(state, session.mode_is_fixed()).to_string(),
+            options: options_json(state).to_string(),
             helpers: state
                 .helpers
                 .iter()
@@ -214,6 +235,7 @@ fn snapshot(session: &Session, sent: &mut Sent) -> String {
             "title": state.title,
             "ready": sent.ready,
             "modes": modes_json(state, session.mode_is_fixed()),
+            "options": options_json(state),
             "agents": state
                 .helpers
                 .iter()
@@ -267,6 +289,11 @@ fn changes(session: &Session, sent: &mut Sent) -> Vec<String> {
             messages.push(json!({"t": "usage", "usage": usage_json(state)}).to_string());
             sent.usage = usage;
         }
+        let options = options_json(state).to_string();
+        if options != sent.options {
+            messages.push(json!({"t": "options", "options": options_json(state)}).to_string());
+            sent.options = options;
+        }
         let modes = modes_json(state, session.mode_is_fixed()).to_string();
         if modes != sent.modes {
             messages.push(
@@ -306,6 +333,7 @@ async fn run(app: &Arc<App>, session: &Session, id: &str, command: Command) -> R
         Command::Other { index, text } => session.other(index, &text).await,
         Command::Submit => session.submit().await,
         Command::Mode { id } => session.set_mode(&id).await,
+        Command::Option { id, value } => session.set_option(&id, &value).await,
         Command::ToAgent { agent, name, text } => {
             session.message_helper(&agent, &name, &text).await
         }

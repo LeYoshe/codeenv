@@ -24,6 +24,16 @@ def prompt_text(params):
 
 mode = "default"
 pending = None
+settings = {"model": "fast", "effort": "medium"}
+
+
+def config_options():
+    def option(id, name, category, values):
+        return {"id": id, "name": name, "category": category, "type": "select",
+                "currentValue": settings[id],
+                "options": [{"value": v, "name": v.capitalize()} for v in values]}
+    return [option("model", "Model", "model", ["fast", "deep", "broken"]),
+            option("effort", "Effort", "thought_level", ["low", "medium", "high"])]
 logged_in = False
 
 
@@ -104,11 +114,20 @@ for line in sys.stdin:
     elif method == "session/new" and os.environ.get("ACP_NEED_LOGIN") and not logged_in:
         send({"jsonrpc": "2.0", "id": ident, "error": {"code": -32000, "message": "Authentication required"}})
     elif method == "session/new":
-        send({"jsonrpc": "2.0", "id": ident, "result": {"sessionId": "s1", "modes": {
+        send({"jsonrpc": "2.0", "id": ident, "result": {"sessionId": "s1", "configOptions": config_options(), "modes": {
             "currentModeId": mode,
             "availableModes": [
                 {"id": "default", "name": "Manual", "description": "Ask before acting"},
                 {"id": "bypassPermissions", "name": "Bypass", "description": "Never ask"}]}}})
+    elif method == "session/set_config_option":
+        params = message["params"]
+        if params["value"] == "broken":
+            send({"jsonrpc": "2.0", "id": ident, "error": {
+                "code": -32603, "message": "Internal error",
+                "data": json.dumps({"error": {"message": "The model is not available"}})}})
+        else:
+            settings[params["configId"]] = params["value"]
+            send({"jsonrpc": "2.0", "id": ident, "result": {"configOptions": config_options()}})
     elif method == "session/set_mode":
         mode = message["params"]["modeId"]
         update("s1", {"sessionUpdate": "current_mode_update", "currentModeId": mode})

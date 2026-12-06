@@ -9,6 +9,7 @@ const playwright = require('playwright');
 // BROWSER=webkit checks the layout with Safari's engine.
 const engine = playwright[process.env.BROWSER || 'chromium'];
 const assert = require('node:assert/strict');
+const quiet = require('./quiet.cjs');
 
 const repository = path.resolve(__dirname, '../..');
 const binary = process.env.CODEENV_BINARY || path.join(repository, 'target/debug/codeenv');
@@ -54,18 +55,41 @@ async function waitFor(check, child, what) {
 
   // SCROLLBARS=1 keeps the scrollbars that some systems always show.
   browser = await engine.launch({ executablePath: process.env.BROWSER ? undefined : process.env.CHROME_PATH, headless: true, ignoreDefaultArgs: process.env.SCROLLBARS ? ['--hide-scrollbars'] : undefined });
-  const page = await browser.newPage({ viewport: { width: 1280, height: 800 } });
+  const page = await quiet(browser, { viewport: { width: 1280, height: 800 } });
   const errors = [];
   page.on('pageerror', error => errors.push(error.message));
   // Ending a session closes its WebSocket, which Safari reports in the console.
   page.on('console', message => { if (message.type() === 'error' && !message.text().startsWith('WebSocket connection to')) errors.push(message.text()); });
   await page.goto(url);
 
+  // The first visit starts a tour that can be skipped; the help button starts it again.
+  const first = await browser.newPage({ viewport: { width: 1280, height: 800 } });
+  await first.goto(url);
+  await first.locator('#tour .tour-card').waitFor();
+  assert.equal(await first.locator('.tour-title').textContent(), 'Commands');
+  await first.screenshot({ path: path.join(temporary, 'tour.png') });
+  await first.keyboard.press('ArrowRight');
+  assert.equal(await first.locator('.tour-title').textContent(), 'Files');
+  await first.keyboard.press('Escape');
+  await first.locator('#tour').waitFor({ state: 'detached' });
+  await first.reload();
+  await first.locator('#buttons .cmd-btn').first().waitFor();
+  assert.equal(await first.locator('#tour').count(), 0, 'skipped once, not shown again');
+  await first.locator('#help-btn').click();
+  await first.locator('#tour .tour-card').waitFor();
+  for (let step = 0; step < 6; step++) await first.locator('.tour-card .primary-btn', { hasText: 'Next' }).click();
+  await first.locator('.tour-card .primary-btn', { hasText: 'Done' }).click();
+  await first.locator('#tour').waitFor({ state: 'detached' });
+  await first.close();
   // With nothing open, the screen says what can be started and where things are.
   await page.locator('#empty:not([hidden]) .cmd-card', { hasText: 'Fake agent' }).waitFor();
   assert.match(await page.locator('#home-command-list').textContent(), /Answers and asks for permission/, 'a command shows its description');
   assert.equal(await page.locator('#home-command-list .cmd-card', { hasText: 'Shell' }).count(), 1, 'an admin can open a shell');
-  for (const section of ['Commands', 'Open sessions', 'Ports', 'Files']) await page.locator('.home-card h2', { hasText: section }).waitFor();
+  assert.doesNotMatch(await page.locator('#home-command-list').textContent(), /python3/, 'the command line is not shown');
+  assert.match(await page.locator('#home-command-list .cmd-card', { hasText: 'Fixed agent' }).textContent(), /conversation with a coding agent/i, 'a card without a description says what it opens');
+  assert.equal(await page.locator('#home-command-list .cmd-card.add').count(), 0, 'no card to add a command');
+  for (const section of ['Commands', 'Where to find things']) await page.locator('.home-card h2', { hasText: section }).waitFor();
+  assert.equal(await page.locator('#home-map .map-legend li').count(), 6, 'each part of the drawing is explained');
   await page.screenshot({ path: path.join(temporary, 'home.png') });
   // "New" asks which command to start.
   await page.locator('#tab-new').click();

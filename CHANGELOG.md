@@ -44,10 +44,12 @@ particular version belongs here.
 - `anywhere = false` on a command keeps it in its own `cwd`: the server ignores
   any other folder, and it no longer appears in the menu of a folder. Commands
   can have a `description`.
-- With nothing open, the main area is a home screen: the commands as cards,
-  the running sessions, the ports and where the files are. "New" (the `+` and
-  `Alt+Shift+T`) asks which command to start, for admins too, who also get a
-  shell card.
+- With nothing open, the main area is a home screen: the commands as cards
+  (their description, never the command line) and a drawing of the page that
+  says where the files, the sessions and the ports are. The first visit of a
+  browser starts a short tour, which can be skipped; the **?** button of the
+  top bar starts it again. "New" (the `+` and `Alt+Shift+T`) asks which
+  command to start, for admins too, who also get a shell card.
 - The text of conversations (the conversation view too) is larger by default,
   and **A−** / **A+** change its size. The browser keeps the choice.
 - `tools/browser/acp.cjs` checks the ACP page with a stand-in agent, in Chrome

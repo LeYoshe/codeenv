@@ -73,8 +73,11 @@ insert its path.
 Closing the tab of a session asks what you want: **Minimize** hides the tab
 and the session keeps running (as it does when you close the browser tab);
 reopen it from the Terminals panel. **End session** stops it, for everyone who
-has access to it. With nothing open, the main area lists the commands, the
-running sessions, the listening ports, and where the files are.
+has access to it. With nothing open, the main area shows the commands as
+cards and a drawing of the page that says where to find the files, the
+sessions and the ports. The first visit of a browser starts a short tour of
+the page, which can be skipped; the **?** button in the top bar starts it
+again.
 
 | Shortcut | Action |
 |---|---|

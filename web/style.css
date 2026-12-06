@@ -334,8 +334,32 @@ dialog label.check input { width: auto; }
 .home-card.wide { grid-column: 1 / -1; }
 .home-card h2 { margin: 0 0 4px; font-size: 14px; font-weight: 600; color: var(--text-strong); }
 .home-card p { margin: 0 0 10px; font-size: 12.5px; }
-.home-card .list li { cursor: pointer; }
 .empty-actions.left { justify-content: flex-start; margin: 0; flex-wrap: wrap; }
+/* A drawing of the page, with numbers that match the list beside it. */
+.map-wrap { display: grid; grid-template-columns: minmax(240px, 340px) 1fr; gap: 18px; align-items: start; margin-bottom: 12px; }
+.map { display: flex; flex-direction: column; gap: 6px; padding: 8px; background: var(--bg); border: 1px solid var(--border-strong); border-radius: 8px; font-size: 11.5px; color: var(--muted); }
+.map-top, .map-body, .map-side, .map-main { display: flex; gap: 6px; }
+.map-top { align-items: center; }
+.map-body { align-items: stretch; min-height: 170px; }
+.map-side { flex-direction: column; width: 34%; }
+.map-main { flex: 1; flex-direction: column; min-width: 0; }
+.map .zone { display: flex; align-items: center; gap: 6px; padding: 6px 8px; border: 1px solid var(--border-strong); border-radius: 6px; background: var(--surface); color: var(--text); }
+.map .zone i { display: inline-grid; place-items: center; width: 16px; height: 16px; border-radius: 50%; background: var(--accent-strong); color: #fff; font: 600 10px/1 var(--font-ui); font-style: normal; flex: none; }
+.map-side .zone { flex: 1; }
+.map-view { flex: 1; display: grid; place-items: center; text-align: center; padding: 8px; border: 1px dashed var(--border-strong); border-radius: 6px; }
+.map-legend { margin: 0; padding: 0; list-style: none; counter-reset: map; display: flex; flex-direction: column; gap: 8px; font-size: 12.5px; color: var(--muted); }
+.map-legend li { counter-increment: map; position: relative; padding-left: 26px; line-height: 1.45; }
+.map-legend li::before { content: counter(map); position: absolute; left: 0; top: 1px; display: grid; place-items: center; width: 17px; height: 17px; border-radius: 50%; background: var(--accent-strong); color: #fff; font: 600 10px/1 var(--font-ui); }
+.map-legend b { color: var(--text-strong); font-weight: 600; }
+@media (max-width: 760px) { .map-wrap { grid-template-columns: 1fr; } }
+/* The tour: the part of the page it talks about stays lit, the rest is dimmed. */
+#tour { position: fixed; inset: 0; z-index: 1000; }
+.tour-spot { position: fixed; border-radius: 8px; box-shadow: 0 0 0 100vmax rgba(1, 4, 9, .62); outline: 2px solid var(--accent); pointer-events: none; transition: left .15s, top .15s, width .15s, height .15s; }
+.tour-card { position: fixed; padding: 14px 16px; background: var(--surface-2); color: var(--text); border: 1px solid var(--border-strong); border-radius: 10px; box-shadow: 0 16px 48px rgba(0, 0, 0, .5); display: flex; flex-direction: column; gap: 6px; }
+.tour-title { font-size: 14px; color: var(--text-strong); }
+.tour-text { margin: 0; line-height: 1.5; font-size: 13px; color: var(--muted); }
+.tour-actions { display: flex; align-items: center; gap: 8px; margin-top: 8px; }
+.tour-count { font-size: 12px; }
 .shortcuts-box { text-align: left; color: var(--muted); font-size: 12.5px; }
 .shortcuts-box summary { cursor: pointer; text-align: center; margin-bottom: 10px; }
 @media (max-width: 760px) { .home-grid { grid-template-columns: 1fr; } }

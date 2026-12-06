@@ -114,7 +114,7 @@ async function waitFor(check, child) {
   browser = await chromium.launch({ executablePath: process.env.CHROME_PATH, headless: true });
   // First prepare a clean initial state without recording startup screens.
   // The ports of the machine running the capture are not demo content.
-  const hidePorts = `localStorage.setItem('codeenv:demo@example.com:collapsed', JSON.stringify({ ports: true }))`;
+  const hidePorts = `localStorage.setItem('codeenv:demo@example.com:collapsed', JSON.stringify({ ports: true })); localStorage.setItem('codeenv:tour', 'done')`;
   const context = await browser.newContext({ viewport: { width: 1440, height: 900 }, deviceScaleFactor: 1 });
   await context.addInitScript(hidePorts);
   const page = await context.newPage();

@@ -1825,18 +1825,26 @@
     newTerminal(cwd, button, button.name);
   }
 
+  /** What a command opens, for a card without a description of its own. The
+   *  command line itself is not shown: it says little to most people. */
+  const MODE_SUMMARY = {
+    terminal: "Opens a terminal",
+    chat: "A coding agent in a terminal, with a conversation view",
+    acp: "A conversation with a coding agent",
+  };
+
   /** A command as a card: its name, what it does and where it starts. */
   function commandCard(button, onclick) {
     const where = !button.cwd ? "Starts in the selected folder" : runsAnywhere(button) ? `Starts in ${prettyPath(button.cwd)}` : `Only in ${prettyPath(button.cwd)}`;
     return element(
       "button",
-      { type: "button", class: "cmd-card", style: { "--c": button.color || COLORS[0] }, title: button.command, onclick },
+      { type: "button", class: "cmd-card", style: { "--c": button.color || COLORS[0] }, onclick },
       element("span", { class: "dot" }),
       element(
         "span",
         { class: "cmd-main" },
         element("b", {}, button.name, button.global ? icon("lock") : null),
-        element("span", { class: button.description ? "cmd-desc" : "cmd-desc cmd-code" }, button.description || button.command),
+        element("span", { class: "cmd-desc" }, button.description || MODE_SUMMARY[button.mode || "terminal"]),
         element("span", { class: "cmd-where" }, where),
       ),
     );
@@ -1873,45 +1881,13 @@
     runButton(choice.button, dir);
   }
 
-  /** The screen shown when nothing is open: what can be started, what runs,
-   *  and where the files and ports are. */
+  /** The commands on the screen shown when nothing is open. */
   function renderHome() {
     const commands = $("#home-command-list");
     if (!commands || !state.me) return;
     const cards = allButtons().map((button) => commandCard(button, () => runButton(button)));
-    if (state.me.admin) {
-      cards.push(commandCard(SHELL_CARD, () => newTerminal(currentDir())));
-      cards.push(element("button", { type: "button", class: "cmd-card add", onclick: () => editButton(null) }, element("b", {}, "+ New command")));
-    }
+    if (state.me.admin) cards.push(commandCard(SHELL_CARD, () => newTerminal(currentDir())));
     commands.replaceChildren(...(cards.length ? cards : [element("p", { class: "muted" }, "No commands are set up.")]));
-
-    $("#home-session-list").replaceChildren(
-      ...(state.terms.length
-        ? state.terms.map((terminal) =>
-            element(
-              "li",
-              { title: terminal.cwd, onclick: () => openTab(terminal.id) },
-              element("span", { class: `status-dot ${terminal.clients > 0 ? "attached" : ""}` }),
-              element("span", { class: "main" }, element("span", { class: "title" }, terminal.title), element("span", { class: "sub" }, terminalSubtitle(terminal))),
-              terminal.shared ? element("span", { class: "badge shared" }, "shared") : null,
-            ),
-          )
-        : [element("li", { class: "empty" }, "No session is running.")]),
-    );
-
-    const canForward = forwardingEnabled();
-    $("#home-port-list").replaceChildren(
-      ...(state.ports.length
-        ? state.ports.slice(0, 8).map((port) =>
-            element(
-              "li",
-              { title: canForward ? `Open ${portUrl(port.port)}` : "Port forwarding is not configured", onclick: () => canForward && openPort(port.port) },
-              element("span", { class: "port-num" }, `:${port.port}`),
-              element("span", { class: "main" }, element("span", { class: "title" }, port.process || "?")),
-            ),
-          )
-        : [element("li", { class: "empty" }, "No server is listening.")]),
-    );
   }
 
   function renderButtons() {
@@ -2025,6 +2001,111 @@
       if (e.key === "Enter" && (e.ctrlKey || e.metaKey)) form.requestSubmit();
       e.stopPropagation();
     });
+  }
+
+  // ------------------------------------------------------------------ tour
+  /** A short walk through the page: what each part is for. It starts the
+   *  first time, can be skipped, and the help button starts it again. */
+  const TOUR = [
+    { target: "#buttons", title: "Commands", text: "Start a session here. Each command opens in its own folder, and the + at the end of the tabs asks which one to start." },
+    { target: "#panel-files", title: "Files", text: "Click a file to open it, double-click to edit it. Right-click a folder to run a command in it. Drop files or folders here to upload them." },
+    { target: "#panel-terms", title: "Sessions", text: "Every session you can reach. They keep running when you close their tab or leave the page: click one to come back." },
+    { target: "#panel-ports", title: "Ports", text: "Servers started from a session show up here. Click one to open it in a new tab." },
+    { target: "#tabbar", title: "Tabs", text: "What is open now. Closing the tab of a session asks whether to minimize it (it keeps running) or to end it." },
+    { target: "#open-palette", title: "Search", text: "Find files, sessions, commands and ports, and run actions, from one box." },
+    { target: "#help-btn", title: "Come back any time", text: "This button starts the tour again." },
+  ];
+
+  let tour = null;
+
+  function startTour() {
+    if (tour) return;
+    document.body.classList.remove("no-sidebar");
+    const spot = element("div", { class: "tour-spot" });
+    const title = element("b", { class: "tour-title" });
+    const text = element("p", { class: "tour-text" });
+    const count = element("span", { class: "tour-count muted" });
+    const back = element("button", { type: "button", class: "ghost-btn" }, "Back");
+    const next = element("button", { type: "button", class: "primary-btn" });
+    const skip = element("button", { type: "button", class: "ghost-btn tour-skip" }, "Skip");
+    const card = element("div", { class: "tour-card", role: "dialog", "aria-label": "Tour of the page" }, title, text, element("div", { class: "tour-actions" }, count, element("span", { class: "spacer" }), skip, back, next));
+    const overlay = element("div", { id: "tour" }, spot, card);
+    document.body.append(overlay);
+    // The steps whose part of the page is not there (a hidden sidebar on a
+    // small screen) are left out.
+    const visible = (step) => {
+      const box = document.querySelector(step.target)?.getBoundingClientRect();
+      return box && box.width > 0 && box.height > 0;
+    };
+    const steps = TOUR.filter(visible);
+    let at = 0;
+    const place = () => {
+      const step = steps[at];
+      const box = document.querySelector(step.target).getBoundingClientRect();
+      const pad = 6;
+      Object.assign(spot.style, { left: `${box.left - pad}px`, top: `${box.top - pad}px`, width: `${box.width + 2 * pad}px`, height: `${box.height + 2 * pad}px` });
+      title.textContent = step.title;
+      text.textContent = step.text;
+      count.textContent = `${at + 1} / ${steps.length}`;
+      back.hidden = at === 0;
+      next.textContent = at === steps.length - 1 ? "Done" : "Next";
+      // Below the part when there is room, else beside it.
+      const width = Math.min(320, innerWidth - 24);
+      card.style.width = `${width}px`;
+      const height = card.offsetHeight;
+      let left = Math.min(Math.max(12, box.left), innerWidth - width - 12);
+      let top = box.bottom + pad + 12;
+      if (top + height > innerHeight - 12) {
+        top = Math.max(12, Math.min(box.top, innerHeight - height - 12));
+        left = box.right + pad + 12 + width <= innerWidth ? box.right + pad + 12 : Math.max(12, box.left - width - pad - 12);
+      }
+      Object.assign(card.style, { left: `${left}px`, top: `${top}px` });
+    };
+    const finish = () => {
+      tourSeen(true);
+      removeEventListener("resize", place);
+      document.removeEventListener("keydown", keys, true);
+      overlay.remove();
+      tour = null;
+    };
+    const go = (delta) => {
+      at += delta;
+      if (at >= steps.length) return finish();
+      place();
+    };
+    const keys = (e) => {
+      if (e.key === "Escape") finish();
+      else if (e.key === "ArrowRight" || e.key === "Enter") go(1);
+      else if (e.key === "ArrowLeft" && at > 0) go(-1);
+      else return;
+      e.preventDefault();
+      e.stopPropagation();
+    };
+    back.onclick = () => go(-1);
+    next.onclick = () => go(1);
+    skip.onclick = finish;
+    addEventListener("resize", place);
+    document.addEventListener("keydown", keys, true);
+    tour = { finish };
+    if (!steps.length) return finish();
+    place();
+    next.focus();
+  }
+
+  /** The first time this browser opens the page, with nothing open. */
+  function maybeTour() {
+    if (!tourSeen() && !state.order.length) startTour();
+  }
+
+  /** Whether this browser has had the tour: a fact about the browser, not
+   *  about who signed in. */
+  function tourSeen(set) {
+    try {
+      if (set) localStorage.setItem("codeenv:tour", "done");
+      return localStorage.getItem("codeenv:tour") === "done";
+    } catch {
+      return true;
+    }
   }
 
   // ---------------------------------------------------------------- search
@@ -2661,6 +2742,7 @@
       { kind: "Action", label: "New terminal", hint: prettyPath(currentDir()), run: () => startSession() },
       { kind: "Action", label: "Search files", hint: "Alt+Shift+F", run: openSearch },
       state.me.admin && { kind: "Action", label: "New command…", run: () => editButton(null) },
+      { kind: "Action", label: "Help: where is everything?", run: () => startTour() },
       { kind: "Action", label: "New file…", hint: prettyPath(currentDir()), run: () => startCreate(currentDir(), false) },
       { kind: "Action", label: "New folder…", hint: prettyPath(currentDir()), run: () => startCreate(currentDir(), true) },
       { kind: "Action", label: "Upload files…", hint: prettyPath(currentDir()), run: () => pickUpload(currentDir(), false) },
@@ -3035,8 +3117,8 @@
     $("#empty-palette").onclick = openPalette;
     $("#tab-new").onclick = () => startSession();
     $("#terms-new").onclick = () => startSession();
-    $("#home-upload").onclick = () => pickUpload(currentDir(), false);
-    $("#home-newfile").onclick = () => startCreate(currentDir(), false);
+    $("#help-btn").onclick = () => startTour();
+    $("#home-tour").onclick = () => startTour();
     $("#fs-refresh").onclick = refreshTree;
     $("#fs-hidden").onclick = toggleHidden;
     $("#fs-collapse").onclick = () => {
@@ -3179,6 +3261,7 @@
     document.fonts?.addEventListener("loadingdone", remeasure);
 
     refreshPorts();
+    maybeTour();
     setInterval(() => !document.hidden && refreshTerms(), 4000);
     setInterval(() => !document.hidden && !$("#panel-ports").classList.contains("collapsed") && refreshPorts(), 5000);
   }

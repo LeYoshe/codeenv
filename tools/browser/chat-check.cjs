@@ -1,8 +1,9 @@
 const assert = require('node:assert/strict');
+const quiet = require('./quiet.cjs');
 
 // Exercise the shipped chat UI with controlled socket and upload failures.
 module.exports = async function checkChat(browser, url) {
-  const page = await browser.newPage();
+  const page = await quiet(browser);
   try {
     await page.goto(url);
     const result = await page.evaluate(async () => {

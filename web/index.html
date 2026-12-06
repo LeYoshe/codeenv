@@ -23,6 +23,9 @@
       <svg viewBox="0 0 24 24"><circle cx="11" cy="11" r="6"/><path d="M20 20l-4.5-4.5"/></svg>
       <span>Search…</span><kbd id="palette-kbd">Alt+Shift+P</kbd>
     </button>
+    <button class="icon-btn" id="help-btn" title="Where is everything? A short tour" aria-label="Help: tour of the page">
+      <svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><path d="M9.5 9.5a2.5 2.5 0 1 1 3.5 2.3c-.7.3-1 .9-1 1.7M12 17h.01"/></svg>
+    </button>
     <span id="user" title=""></span>
   </header>
 
@@ -122,23 +125,35 @@
               <p class="muted">Each command starts a session in its own folder. Commands that can run anywhere also appear when you right-click a folder in the explorer.</p>
               <div class="cmd-cards" id="home-command-list"></div>
             </section>
-            <section class="home-card" id="home-sessions">
-              <h2>Open sessions</h2>
-              <p class="muted">Sessions keep running when you close their tab or leave the page.</p>
-              <ul class="list" id="home-session-list"></ul>
-            </section>
-            <section class="home-card" id="home-ports">
-              <h2>Ports</h2>
-              <p class="muted">Servers started in a session appear here. Click one to open it.</p>
-              <ul class="list" id="home-port-list"></ul>
-            </section>
-            <section class="home-card wide" id="home-files">
-              <h2>Files</h2>
-              <p class="muted">The explorer is on the left. Click a file to open it, double-click to edit it, and right-click for more. Drop files or folders on the window to upload them to the selected folder.</p>
+            <section class="home-card wide" id="home-map">
+              <h2>Where to find things</h2>
+              <div class="map-wrap">
+                <div class="map" role="img" aria-label="Layout of the page: commands and search at the top, files, sessions and ports on the left, tabs and the open session on the right">
+                  <div class="map-top"><span class="zone z1"><i>1</i>Commands</span><span class="spacer"></span><span class="zone z6"><i>6</i>Search</span></div>
+                  <div class="map-body">
+                    <div class="map-side">
+                      <span class="zone z2"><i>2</i>Files</span>
+                      <span class="zone z3"><i>3</i>Sessions</span>
+                      <span class="zone z4"><i>4</i>Ports</span>
+                    </div>
+                    <div class="map-main">
+                      <span class="zone z5"><i>5</i>Tabs</span>
+                      <div class="map-view">The open session or file</div>
+                    </div>
+                  </div>
+                </div>
+                <ol class="map-legend">
+                  <li><b>Commands</b> start a session. Right-click a folder to run a command there.</li>
+                  <li><b>Files</b>: click to open, double-click to edit, right-click for more. Drop files on the window to upload them.</li>
+                  <li><b>Sessions</b> keep running when you close their tab or leave. Click one to come back.</li>
+                  <li><b>Ports</b>: servers started in a session. Click one to open it.</li>
+                  <li><b>Tabs</b>: closing a session asks whether to minimize it or end it. <kbd>+</kbd> starts a new one.</li>
+                  <li><b>Search</b> finds files, sessions and commands.</li>
+                </ol>
+              </div>
               <div class="empty-actions left">
-                <button class="ghost-btn" id="home-upload">Upload files…</button>
-                <button class="ghost-btn" id="home-newfile">New file…</button>
-                <button class="ghost-btn" id="empty-palette">Command palette</button>
+                <button class="primary-btn" id="home-tour">Take the tour</button>
+                <button class="ghost-btn" id="empty-palette">Search and actions</button>
               </div>
             </section>
           </div>

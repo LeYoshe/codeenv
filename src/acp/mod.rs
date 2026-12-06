@@ -18,7 +18,7 @@ use anyhow::Result;
 use serde_json::Value;
 use tokio::sync::watch;
 
-use crate::chat::model::{Media, Part};
+use crate::chat::model::Media;
 use crate::pty::PtyClient;
 use crate::ptyd::{KIND_DATA, read_frame};
 use state::{Phase, State};
@@ -43,6 +43,8 @@ pub struct Session {
     generation: AtomicU64,
     /// The state's version, sent after each change: views wake up and read it.
     changed: watch::Sender<u64>,
+    /// A failed send may have changed state without reaching the log.
+    replay: tokio::sync::Notify,
 }
 
 impl Acp {
@@ -71,6 +73,7 @@ impl Acp {
             state: Mutex::new(State::default()),
             generation: AtomicU64::new(0),
             changed: watch::channel(0).0,
+            replay: tokio::sync::Notify::new(),
         });
         sessions.insert(id.into(), session.clone());
         tokio::spawn(follow(self.clone(), session.clone()));
@@ -116,27 +119,15 @@ impl Session {
     }
 
     pub fn contains_media(&self, media: &str) -> bool {
-        let has = |part: &Part| match part {
-            Part::Image { image } => image.id == media,
-            Part::Tool(tool) => tool
-                .output
-                .as_ref()
-                .is_some_and(|output| output.images.iter().any(|image| image.id == media)),
-            _ => false,
-        };
-        self.read(|state| {
-            state
-                .turns
-                .iter()
-                .flat_map(|turn| &turn.parts)
-                .chain(&state.draft)
-                .any(has)
-        })
+        self.read(|state| state.contains_media(media))
     }
 
     async fn send(&self, messages: Vec<Value>) -> Result<()> {
         for message in &messages {
-            self.pty.pipe_send(&self.id, message).await?;
+            if let Err(error) = self.pty.pipe_send(&self.id, message).await {
+                self.replay.notify_one();
+                return Err(error);
+            }
         }
         Ok(())
     }
@@ -257,17 +248,25 @@ async fn read_log(acp: &Acp, session: &Session, offset: &mut u64) -> Result<Flow
     if *offset >= log.len {
         drive(session).await?;
     }
-    while let Some((kind, data)) = read_frame(&mut log.stream).await? {
+    loop {
+        let frame = tokio::select! {
+            frame = read_frame(&mut log.stream) => frame?,
+            _ = session.replay.notified() => anyhow::bail!("rebuilding after a failed send"),
+        };
+        let Some((kind, data)) = frame else { break };
+
         if kind != KIND_DATA {
             continue;
         }
-        *offset += data.len() as u64;
         pending.extend_from_slice(&data);
         let mut ended = false;
         {
             let mut state = session.state.lock().unwrap();
             while let Some(end) = pending.iter().position(|byte| *byte == b'\n') {
                 let line: Vec<u8> = pending.drain(..=end).collect();
+                // Reattach at the last complete record if the stream closes
+                // during a record split across several frames.
+                *offset += line.len() as u64;
                 match serde_json::from_slice::<Value>(&line) {
                     Ok(record) => {
                         state.apply(&record, acp.media());
@@ -296,4 +295,157 @@ async fn drive(session: &Session) -> Result<()> {
         .unwrap()
         .take_due(&session.cwd, env!("CARGO_PKG_VERSION"));
     session.send(due).await
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::ptyd::{KIND_JSON, Response, write_frame, write_json};
+
+    #[tokio::test]
+    async fn a_failed_send_rebuilds_the_conversation_without_a_phantom_prompt() {
+        let path = std::env::temp_dir().join(format!("ce-replay-{}.sock", rand::random::<u64>()));
+        let listener = tokio::net::UnixListener::bind(&path).unwrap();
+        let server = tokio::spawn(async move {
+            let records = [
+                serde_json::json!({"d":"out","m":{"id":1,"method":"initialize"}}),
+                serde_json::json!({"d":"in","m":{"id":1,"result":{}}}),
+                serde_json::json!({"d":"out","m":{"id":2,"method":"session/new"}}),
+                serde_json::json!({"d":"in","m":{"id":2,"result":{"sessionId":"s1"}}}),
+            ];
+            let log = records
+                .iter()
+                .map(|record| format!("{record}\n"))
+                .collect::<String>();
+            let mut attached = Vec::new();
+            loop {
+                let (mut stream, _) = listener.accept().await.unwrap();
+                let (_, bytes) = read_frame(&mut stream).await.unwrap().unwrap();
+                let request: Value = serde_json::from_slice(&bytes).unwrap();
+                if request["op"] == "pipe_attach" {
+                    assert_eq!(request["from"], 0);
+                    write_json(
+                        &mut stream,
+                        &Response {
+                            ok: true,
+                            len: Some(log.len() as u64),
+                            ..Default::default()
+                        },
+                    )
+                    .await
+                    .unwrap();
+                    write_frame(&mut stream, KIND_DATA, log.as_bytes())
+                        .await
+                        .unwrap();
+                    attached.push(stream);
+                } else {
+                    assert_eq!(request["op"], "pipe_send");
+                    write_json(
+                        &mut stream,
+                        &Response {
+                            ok: false,
+                            error: Some("send refused".into()),
+                            ..Default::default()
+                        },
+                    )
+                    .await
+                    .unwrap();
+                }
+            }
+        });
+        let pty = PtyClient::for_test(path.clone());
+        let acp = Acp::new(pty.clone());
+        let session = Arc::new(Session {
+            id: "test".into(),
+            cwd: "/".into(),
+            pty,
+            state: Mutex::new(State::default()),
+            generation: AtomicU64::new(0),
+            changed: watch::channel(0).0,
+            replay: tokio::sync::Notify::new(),
+        });
+        let following = tokio::spawn(follow(acp, session.clone()));
+        tokio::time::timeout(Duration::from_secs(3), async {
+            while session.read(|state| state.phase) != Phase::Ready {
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+            assert!(
+                session
+                    .prompt(vec![serde_json::json!({"type":"text","text":"hello"})])
+                    .await
+                    .is_err()
+            );
+            while session.generation() == 0 || session.read(|state| state.phase) != Phase::Ready {
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+            session.read(|state| {
+                assert!(!state.working());
+                assert!(state.turns.is_empty());
+            });
+        })
+        .await
+        .unwrap();
+        following.abort();
+        server.abort();
+        std::fs::remove_file(path).unwrap();
+    }
+
+    #[tokio::test]
+    async fn a_cut_in_a_record_replays_it_from_its_start() {
+        let path = std::env::temp_dir().join(format!("ce-log-{}.sock", rand::random::<u64>()));
+        let listener = tokio::net::UnixListener::bind(&path).unwrap();
+        let pty = PtyClient::for_test(path.clone());
+        let acp = Acp::new(pty.clone());
+        let session = Session {
+            id: "test".into(),
+            cwd: "/".into(),
+            pty,
+            state: Mutex::new(State::default()),
+            generation: AtomicU64::new(0),
+            changed: watch::channel(0).0,
+            replay: tokio::sync::Notify::new(),
+        };
+        let server = tokio::spawn(async move {
+            let record = b"{\"d\":\"exit\",\"code\":0}\n";
+            for cut in [true, false] {
+                let (mut stream, _) = listener.accept().await.unwrap();
+                let (kind, request) = read_frame(&mut stream).await.unwrap().unwrap();
+                assert_eq!(kind, KIND_JSON);
+                assert_eq!(
+                    serde_json::from_slice::<Value>(&request).unwrap()["from"],
+                    0
+                );
+                write_json(
+                    &mut stream,
+                    &Response {
+                        ok: true,
+                        len: Some(record.len() as u64),
+                        ..Default::default()
+                    },
+                )
+                .await
+                .unwrap();
+                write_frame(
+                    &mut stream,
+                    KIND_DATA,
+                    if cut { &record[..10] } else { record },
+                )
+                .await
+                .unwrap();
+            }
+        });
+        let mut offset = 0;
+        assert!(matches!(
+            read_log(&acp, &session, &mut offset).await.unwrap(),
+            Flow::Cut
+        ));
+        assert_eq!(offset, 0);
+        assert!(matches!(
+            read_log(&acp, &session, &mut offset).await.unwrap(),
+            Flow::Ended
+        ));
+        assert_eq!(session.read(|s| s.phase), Phase::Ended);
+        server.await.unwrap();
+        std::fs::remove_file(path).unwrap();
+    }
 }

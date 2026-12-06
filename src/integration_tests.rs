@@ -1137,7 +1137,7 @@ async fn request_picture(server: &Server, terminal: &str, image: &str) -> Vec<u8
 /// subscribes to changes. No notification is available to that new subscriber.
 #[tokio::test]
 async fn revoked_during_handshake_never_sends_a_snapshot() {
-    for view in ["chat", "ws"] {
+    for (view, acp) in [("chat", false), ("ws", false), ("chat", true)] {
         let workspace = Workspace::new();
         let listener = UnixListener::bind(workspace.0.join("ptyd.sock")).unwrap();
         let daemon = tokio::spawn(async move {
@@ -1149,7 +1149,7 @@ async fn revoked_during_handshake_never_sends_a_snapshot() {
                     ptyd::Request::List => {
                         lists += 1;
                         ptyd::write_json(&mut stream, &json!({"ok":true,"terminals":[
-                            {"id":"0123456789ab","owner":"bob@example.com","title":"Private now","created":0,"cwd":"/","command":"claude","clients":0,"activity":0,"shared":lists == 1,"agent":true}
+                            {"id":"0123456789ab","owner":"bob@example.com","title":"Private now","created":0,"cwd":"/","command":"claude","clients":0,"activity":0,"shared":lists == 1,"agent":true,"acp":acp}
                         ]})).await.unwrap();
                     }
                     ptyd::Request::Attach { .. } => {

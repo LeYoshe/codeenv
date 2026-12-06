@@ -136,15 +136,16 @@ log and closes; `pipe_send` fails. `kill` on a running session removes it once
 the program is gone. An upgrade does not carry ended sessions over.
 
 A message is logged before it is written, so the log shows a request before its
-answer. `pipe_attach` responds with `{"ok":true,"len":N}`, where `N` is the length of
-the log, then sends the log from byte `from` in binary frames, then each new record as it is written. Frames can cut a
-record anywhere: the client joins them and counts bytes, and attaches again
-from the count it reached. A client that attaches from 0 gets the whole history,
-which is how the web server rebuilds a conversation after it restarts. The
-client has caught up with the log once it has received `len` bytes: what it
-reads after that is live. A client
-that reads too slowly is disconnected. After the `exit` record the stream ends
-and the session is removed, with its files.
+answer. `pipe_attach` responds with `{"ok":true,"len":N}`, where `N` is the length
+of the log, then sends the log from byte `from` in binary frames, followed by
+new records as they are written. Frames can cut a record anywhere: the client
+joins them and counts bytes, and attaches again from the last complete record
+(or retains any partial record across reconnects). A client that attaches from
+0 gets the whole history, which is how the web server rebuilds a conversation
+after it restarts. The client has caught up with the log once it has received
+`len` bytes: what it reads after that is live. A client that reads too slowly
+is disconnected. After the `exit` record the stream ends. The session and its
+files remain until it is closed, unless it was already asked to stop.
 
 The program runs in its own process group. `kill` sends SIGTERM to the group,
 and SIGKILL after three seconds. The error output goes to `<id>.err`.

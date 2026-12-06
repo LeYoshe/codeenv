@@ -291,10 +291,13 @@ impl Pipe {
         // while writing: a program that is not reading must not stop us from
         // reading what it prints.
         let mut stdin = self.stdin.lock().unwrap();
-        self.log
-            .lock()
-            .unwrap()
-            .append(&json!({"d": "out", "m": message}));
+        {
+            let mut log = self.log.lock().unwrap();
+            if log.frozen {
+                bail!("ptyd is restarting; try again");
+            }
+            log.append(&json!({"d": "out", "m": message}));
+        }
         stdin.write_all(&line).context("writing to the program")
     }
 
@@ -351,13 +354,25 @@ fn spawn_reader(pipe: Arc<Pipe>, epoch: u64) -> Result<()> {
                     }
                 }
             }
-            let code = reap(pipe.pid);
-            pipe.alive.store(false, Ordering::SeqCst);
-            let stderr = tail_of(&stderr_path(&pipe.id).unwrap_or_default());
-            let mut log = pipe.log.lock().unwrap();
-            log.append(&json!({"d": "exit", "code": code, "stderr": stderr}));
-            log.clients.clear();
-            drop(log);
+            loop {
+                let mut log = pipe.log.lock().unwrap();
+                if log.frozen || log.epoch != epoch {
+                    return;
+                }
+                // Reap and record the exit under the same lock as freeze.
+                // A child still running after closing stdout must not hold
+                // that lock while we wait for it.
+                let Some(code) = reap(pipe.pid) else {
+                    drop(log);
+                    std::thread::sleep(Duration::from_millis(10));
+                    continue;
+                };
+                pipe.alive.store(false, Ordering::SeqCst);
+                let stderr = tail_of(&stderr_path(&pipe.id).unwrap_or_default());
+                log.append(&json!({"d": "exit", "code": code, "stderr": stderr}));
+                log.clients.clear();
+                break;
+            }
             tracing::info!("pipe session {} exited", pipe.id);
             if pipe.closing.load(Ordering::SeqCst) {
                 forget(&pipe);
@@ -393,19 +408,25 @@ fn split_lines(log: &mut Log, bytes: &[u8]) {
     }
 }
 
-/// Collects the exit status of the program, which is our child.
-fn reap(pid: u32) -> Option<i32> {
+/// Collects the exit status without waiting. None means it is still running;
+/// Some(None) means the status could not be collected.
+fn reap(pid: u32) -> Option<Option<i32>> {
     let mut status = 0;
     loop {
         // SAFETY: waitpid writes the status through a valid pointer.
-        let result = unsafe { libc::waitpid(pid as libc::pid_t, &mut status, 0) };
-        if result >= 0 {
-            return libc::WIFEXITED(status)
-                .then(|| libc::WEXITSTATUS(status))
-                .or_else(|| libc::WIFSIGNALED(status).then(|| 128 + libc::WTERMSIG(status)));
+        let result = unsafe { libc::waitpid(pid as libc::pid_t, &mut status, libc::WNOHANG) };
+        if result == 0 {
+            return None;
+        }
+        if result > 0 {
+            return Some(
+                libc::WIFEXITED(status)
+                    .then(|| libc::WEXITSTATUS(status))
+                    .or_else(|| libc::WIFSIGNALED(status).then(|| 128 + libc::WTERMSIG(status))),
+            );
         }
         if std::io::Error::last_os_error().kind() != std::io::ErrorKind::Interrupted {
-            return None;
+            return Some(None);
         }
     }
 }
@@ -516,11 +537,17 @@ pub fn freeze() -> Result<Vec<SavedPipe>> {
     let mut saved = Vec::new();
     let result = (|| {
         for pipe in &pipes {
+            // A blocked writer must not stall the upgrade. Once frozen, new
+            // sends fail before changing the saved log length.
+            let stdin = pipe
+                .stdin
+                .try_lock()
+                .map_err(|_| anyhow::anyhow!("a pipe send is still in progress"))?;
             let mut log = pipe.log.lock().unwrap();
             log.frozen = true;
             let (log_len, partial) = (log.len, log.partial.clone());
             drop(log);
-            let stdin_fd = pipe.stdin.lock().unwrap().as_raw_fd();
+            let stdin_fd = stdin.as_raw_fd();
             let stdout_fd = pipe.stdout.as_raw_fd();
             set_inheritable(stdin_fd, true)?;
             set_inheritable(stdout_fd, true)?;
@@ -552,6 +579,9 @@ pub fn freeze() -> Result<Vec<SavedPipe>> {
 pub fn unfreeze() {
     let pipes = live();
     for pipe in pipes {
+        if !pipe.log.lock().unwrap().frozen {
+            continue;
+        }
         let _ = set_inheritable(pipe.stdin.lock().unwrap().as_raw_fd(), false);
         let _ = set_inheritable(pipe.stdout.as_raw_fd(), false);
         let epoch = {
@@ -624,4 +654,58 @@ fn adopt(saved: SavedPipe) -> Result<()> {
     });
     PIPES.lock().unwrap().insert(saved.id, pipe.clone());
     spawn_reader(pipe, 0)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn freezing_refuses_busy_writers_and_prevents_later_log_writes() {
+        let path = std::env::temp_dir().join(format!("ce-freeze-{}", rand::random::<u64>()));
+        let file = std::fs::OpenOptions::new()
+            .create_new(true)
+            .read(true)
+            .write(true)
+            .open(&path)
+            .unwrap();
+        let pipe = Arc::new(Pipe {
+            id: "freeze-test".into(),
+            owner: "test".into(),
+            title: Mutex::new("test".into()),
+            shared: AtomicBool::new(false),
+            cwd: "/".into(),
+            created: 0,
+            pid: 0,
+            stdin: Mutex::new(file.try_clone().unwrap()),
+            stdout: file.try_clone().unwrap().into(),
+            log: Mutex::new(Log {
+                file,
+                len: 0,
+                partial: Vec::new(),
+                clients: Vec::new(),
+                frozen: false,
+                epoch: 0,
+            }),
+            activity: AtomicU64::new(0),
+            alive: AtomicBool::new(true),
+            closing: AtomicBool::new(false),
+        });
+        PIPES.lock().unwrap().insert(pipe.id.clone(), pipe.clone());
+        let writer = pipe.stdin.lock().unwrap();
+        assert!(freeze().is_err());
+        assert!(!pipe.log.lock().unwrap().frozen);
+        drop(writer);
+        let saved = freeze().unwrap();
+        assert_eq!(saved.len(), 1);
+        assert!(pipe.send(&json!({"message":"late"})).is_err());
+        assert_eq!(
+            pipe.log.lock().unwrap().file.metadata().unwrap().len(),
+            saved[0].log_len
+        );
+        set_inheritable(saved[0].stdin_fd, false).unwrap();
+        set_inheritable(saved[0].stdout_fd, false).unwrap();
+        PIPES.lock().unwrap().remove(&pipe.id);
+        std::fs::remove_file(path).unwrap();
+    }
 }

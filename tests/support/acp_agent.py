@@ -139,7 +139,7 @@ for line in sys.stdin:
         # The turn goes on when the permission is answered.
         update("s1", {"sessionUpdate": "usage_update", "used": 12400, "size": 1000000,
                       "cost": {"amount": 0.0123, "currency": "USD"},
-                      "_meta": {"_claude/rateLimit": {"unifiedWindows": {"five_hour": {"utilization": 0.05}}}}})
+                      "_meta": {"_claude/model": "Test model", "_claude/rateLimit": {"unifiedWindows": {"five_hour": {"utilization": 0.05}}}}})
         pending = (ident, text)
     elif ident == 901 and "result" in message:
         update("s1", {"sessionUpdate": "tool_call_update", "toolCallId": "q1", "status": "completed",

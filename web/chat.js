@@ -58,7 +58,7 @@
     let retry = 0;
     let retryTimer = null;
     let visible = false;
-    const conversation = { turns: [], draft: [], working: false, model: null, notice: null, menu: null, connected: false, agents: {}, ready: true, usage: null, modes: null };
+    const conversation = { turns: [], draft: [], working: false, model: null, notice: null, menu: null, connected: false, agents: {}, ready: !acp, usage: null, modes: null };
     const uploads = []; // attachments of the message being written
 
     // ------------------------------------------------------------- DOM
@@ -224,6 +224,10 @@
           break;
         case "usage":
           conversation.usage = message.usage;
+          renderStatus();
+          break;
+        case "model":
+          conversation.model = message.name;
           renderStatus();
           break;
         case "notice":
@@ -788,6 +792,7 @@
       const text = input.value.trim();
       const ready = uploads.filter((upload) => upload.path);
       if ((!text && !ready.length) || uploads.some((upload) => !upload.path && !upload.error)) return;
+      if (acp && !conversation.ready) { toast("The agent is not ready to receive a message", "error"); return; }
       if (conversation.menu) { toast("The agent is waiting for an answer first", "error"); return; }
       if (!send({ t: "send", text, files: ready.map((upload) => upload.path) })) return;
       input.value = "";

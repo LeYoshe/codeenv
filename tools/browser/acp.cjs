@@ -82,6 +82,7 @@ async function waitFor(check, child, what) {
   await page.locator('.chat-feed', { hasText: 'Permission: allow' }).waitFor();
   await page.locator('.chat-feed', { hasText: 'You said: hello from the browser' }).waitFor();
   await page.locator('.chat-status', { hasText: /^Ready/ }).waitFor();
+  await page.locator('.chat-status', { hasText: 'Ready · Test model' }).waitFor();
   const usage = await page.locator('.chat-usage').textContent();
   assert.match(usage, /context 12k \/ 1\.0M/);
   assert.match(usage, /\$0\.01/);
@@ -165,6 +166,13 @@ async function waitFor(check, child, what) {
   assert.equal(await page.locator('.zoom-value').textContent(), '130%', 'the size is kept');
   await page.locator('.zoom-value').click();
   assert.equal(await page.locator('.zoom-value').textContent(), '115%', 'and can be reset');
+  // An ended session keeps an unsent message instead of clearing it on Enter.
+  await page.locator('.chat-input').fill('crash now');
+  await page.locator('.chat-input').press('Enter');
+  await page.locator('.chat-status', { hasText: 'the agent crashed' }).waitFor();
+  await page.locator('.chat-input').fill('keep this message');
+  await page.locator('.chat-input').press('Enter');
+  assert.equal(await page.locator('.chat-input').inputValue(), 'keep this message');
   assert.deepEqual(errors, []);
   console.log('PASS ACP session: conversation only, permission, answer, usage, helper, questions');
   console.log('Screenshots in', temporary);

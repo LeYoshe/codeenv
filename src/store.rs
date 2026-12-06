@@ -42,8 +42,14 @@ impl Store {
     fn read(&self, email: &str) -> Result<UserData> {
         let path = self.path(email);
         match std::fs::read(&path) {
-            Ok(bytes) => serde_json::from_slice(&bytes)
-                .with_context(|| format!("parsing {}", path.display())),
+            Ok(bytes) => {
+                let mut data: UserData = serde_json::from_slice(&bytes)
+                    .with_context(|| format!("parsing {}", path.display()))?;
+                for button in &mut data.buttons {
+                    button.normalize()?;
+                }
+                Ok(data)
+            }
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(UserData::default()),
             Err(e) => Err(e).with_context(|| format!("reading {}", path.display())),
         }
@@ -87,6 +93,24 @@ fn file_key(email: &str) -> String {
 
 #[cfg(test)]
 mod tests {
+    #[tokio::test]
+    async fn legacy_personal_commands_keep_the_conversation_mode() {
+        let dir = std::env::temp_dir().join(format!("ce-store-{}", rand::random::<u64>()));
+        let store = super::Store::new(&dir).unwrap();
+        std::fs::write(
+            store.path("user"),
+            r#"{"buttons":[{"id":"old","name":"Agent","command":"claude","agent":true}]}"#,
+        )
+        .unwrap();
+        let data = store.load("user").await.unwrap();
+        assert_eq!(data.buttons[0].mode, crate::config::Mode::Chat);
+        assert_eq!(
+            serde_json::to_value(&data).unwrap()["buttons"][0]["mode"],
+            "chat"
+        );
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
     #[test]
     fn file_key() {
         assert_eq!(super::file_key("a.b@x.io"), "a.b@x.io");

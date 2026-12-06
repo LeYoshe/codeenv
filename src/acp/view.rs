@@ -29,6 +29,7 @@
 //! Anyone who can see the terminal can use the view, as with a terminal.
 
 use std::collections::HashMap;
+use std::io::Read;
 use std::path::{Component, Path};
 use std::sync::Arc;
 use std::time::Duration;
@@ -98,6 +99,7 @@ struct Sent {
     menu: String,
     usage: String,
     title: Option<String>,
+    model: Option<String>,
     modes: String,
     /// The revision of each helper agent the browser has.
     helpers: HashMap<String, u64>,
@@ -182,6 +184,7 @@ fn snapshot(session: &Session, sent: &mut Sent) -> String {
             menu: serde_json::to_string(&state.menu()).unwrap_or_default(),
             usage: usage_json(state).to_string(),
             title: state.title.clone(),
+            model: state.model.clone(),
             modes: modes_json(state).to_string(),
             helpers: state
                 .helpers
@@ -270,6 +273,10 @@ fn changes(session: &Session, sent: &mut Sent) -> Vec<String> {
                 messages.push(message.to_string());
             }
         }
+        if state.model != sent.model {
+            sent.model = state.model.clone();
+            messages.push(json!({"t": "model", "name": state.model}).to_string());
+        }
         if state.title != sent.title {
             sent.title = state.title.clone();
             messages.push(json!({"t": "title", "title": state.title}).to_string());
@@ -309,6 +316,9 @@ fn blocks(data_dir: &Path, terminal: &str, text: &str, files: &[String]) -> Resu
         if !path.starts_with(&uploads) || path.components().any(|c| c == Component::ParentDir) {
             bail!("{file} is not a file attached to this terminal");
         }
+        let root = uploads.canonicalize()?;
+        let resolved = crate::files::resolve(&root, file)?;
+        let attached = crate::files::open_regular(&resolved)?;
         let name = path
             .file_name()
             .map(|name| name.to_string_lossy().into_owned())
@@ -321,16 +331,87 @@ fn blocks(data_dir: &Path, terminal: &str, text: &str, files: &[String]) -> Resu
             _ => None,
         };
         match picture {
-            Some(mime) if std::fs::metadata(path)?.len() <= MAX_EMBEDDED => {
-                let data = base64::engine::general_purpose::STANDARD.encode(std::fs::read(path)?);
+            Some(mime) if attached.metadata()?.len() <= MAX_EMBEDDED => {
+                let mut bytes = Vec::new();
+                attached.take(MAX_EMBEDDED + 1).read_to_end(&mut bytes)?;
+                if bytes.len() as u64 > MAX_EMBEDDED {
+                    bail!("The attached picture grew beyond 5 MiB; attach it again");
+                }
+                let data = base64::engine::general_purpose::STANDARD.encode(bytes);
                 blocks.push(json!({"type": "image", "mimeType": mime, "data": data}));
             }
             _ => blocks.push(json!({
                 "type": "resource_link",
-                "uri": format!("file://{}", path.display()),
+                "uri": reqwest::Url::from_file_path(&resolved).map_err(|_| anyhow::anyhow!("Invalid attachment path"))?.as_str(),
                 "name": name,
             })),
         }
     }
     Ok(blocks)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn attachments_stay_in_the_session_and_must_be_regular_files() {
+        use std::os::unix::fs::symlink;
+        let dir = std::env::temp_dir().join(format!("ce-attachment-{}", rand::random::<u64>()));
+        let uploads = crate::chat::view::uploads_dir(&dir, "one");
+        std::fs::create_dir_all(&uploads).unwrap();
+        let outside = dir.join("secret.png");
+        std::fs::write(&outside, b"secret").unwrap();
+        let link = uploads.join("link.png");
+        symlink(&outside, &link).unwrap();
+        assert!(blocks(&dir, "one", "", &[link.to_string_lossy().into_owned()]).is_err());
+        let fifo = uploads.join("pipe.png");
+        let name = std::ffi::CString::new(fifo.as_os_str().as_encoded_bytes()).unwrap();
+        // SAFETY: name is a valid NUL-terminated path in this test's directory.
+        assert_eq!(unsafe { libc::mkfifo(name.as_ptr(), 0o600) }, 0);
+        assert!(blocks(&dir, "one", "", &[fifo.to_string_lossy().into_owned()]).is_err());
+        let picture = uploads.join("image.png");
+        std::fs::write(&picture, b"picture").unwrap();
+        let content = blocks(
+            &dir,
+            "one",
+            "hello",
+            &[picture.to_string_lossy().into_owned()],
+        )
+        .unwrap();
+        assert_eq!(content[1]["type"], "image");
+        assert_eq!(content[1]["data"], "cGljdHVyZQ==");
+        let document = uploads.join("notes #1.txt");
+        std::fs::write(&document, b"notes").unwrap();
+        let content = blocks(&dir, "one", "", &[document.to_string_lossy().into_owned()]).unwrap();
+        let uri = reqwest::Url::parse(content[0]["uri"].as_str().unwrap()).unwrap();
+        assert_eq!(
+            uri.to_file_path().unwrap(),
+            document.canonicalize().unwrap()
+        );
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn model_changes_are_sent_to_an_existing_view() {
+        let session = Session {
+            id: "test".into(),
+            cwd: "/".into(),
+            pty: crate::pty::PtyClient::for_test("/unused".into()),
+            state: std::sync::Mutex::new(State::default()),
+            generation: std::sync::atomic::AtomicU64::new(0),
+            changed: tokio::sync::watch::channel(0).0,
+            replay: tokio::sync::Notify::new(),
+        };
+        let mut sent = Sent::default();
+        snapshot(&session, &mut sent);
+        session.state.lock().unwrap().model = Some("New model".into());
+        assert!(
+            changes(&session, &mut sent)
+                .iter()
+                .any(|message| serde_json::from_str::<Value>(message).unwrap()
+                    == json!({"t":"model", "name":"New model"}))
+        );
+        assert!(changes(&session, &mut sent).is_empty());
+    }
 }

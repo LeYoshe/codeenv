@@ -7,7 +7,7 @@
 //! the session owes it (the opening exchange, refusals), and the other methods
 //! build the messages for what the person does.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, VecDeque};
 
 use serde::Serialize;
 use serde_json::{Value, json};
@@ -365,6 +365,8 @@ pub struct State {
     pub notice: Option<String>,
     pub permission: Option<Permission>,
     pub elicitation: Option<Elicitation>,
+    permissions: VecDeque<Permission>,
+    elicitations: VecDeque<Elicitation>,
     /// Helper agents by the id of the tool call that started them.
     pub helpers: HashMap<String, Helper>,
     pub commands: Vec<Value>,
@@ -395,6 +397,8 @@ impl Default for State {
             notice: None,
             permission: None,
             elicitation: None,
+            permissions: VecDeque::new(),
+            elicitations: VecDeque::new(),
             helpers: HashMap::new(),
             commands: Vec::new(),
             modes: Vec::new(),
@@ -414,6 +418,22 @@ fn str_of<'a>(value: &'a Value, key: &str) -> &'a str {
 }
 
 impl State {
+    pub fn contains_media(&self, media: &str) -> bool {
+        self.turns
+            .iter()
+            .flat_map(|turn| &turn.parts)
+            .chain(&self.draft)
+            .chain(self.helpers.values().flat_map(|helper| &helper.parts))
+            .any(|part| match part {
+                Part::Image { image } => image.id == media,
+                Part::Tool(tool) => tool
+                    .output
+                    .as_ref()
+                    .is_some_and(|output| output.images.iter().any(|image| image.id == media)),
+                _ => false,
+            })
+    }
+
     pub fn working(&self) -> bool {
         self.sent.values().any(|sent| *sent == Sent::Prompt)
     }
@@ -532,7 +552,8 @@ impl State {
     fn requested(&mut self, id: &Value, method: &str, message: &Value) {
         if method == "elicitation/create" {
             match Elicitation::parse(id, &message["params"]) {
-                Some(form) => self.elicitation = Some(form),
+                Some(form) if self.elicitation.is_none() => self.elicitation = Some(form),
+                Some(form) => self.elicitations.push_back(form),
                 None => self.cancel.push(id.clone()),
             }
             return;
@@ -567,7 +588,7 @@ impl State {
             Some(tool) => format!("Allow {tool}?"),
             None => "Your permission is needed".to_string(),
         };
-        self.permission = Some(Permission {
+        let permission = Permission {
             request: id.clone(),
             title,
             body,
@@ -584,7 +605,12 @@ impl State {
                 })
                 .unwrap_or_default(),
             answered: false,
-        });
+        };
+        if self.permission.is_none() {
+            self.permission = Some(permission);
+        } else {
+            self.permissions.push_back(permission);
+        }
     }
 
     /// A message we sent, as the log shows it.
@@ -635,14 +661,14 @@ impl State {
                     .as_ref()
                     .is_some_and(|form| &form.request == id)
                 {
-                    self.elicitation = None;
+                    self.elicitation = self.elicitations.pop_front();
                 }
                 if self
                     .permission
                     .as_ref()
                     .is_some_and(|permission| &permission.request == id)
                 {
-                    self.permission = None;
+                    self.permission = self.permissions.pop_front();
                 }
             }
             _ => {}
@@ -654,6 +680,8 @@ impl State {
         self.sent.clear();
         self.permission = None;
         self.elicitation = None;
+        self.permissions.clear();
+        self.elicitations.clear();
         self.stop_helpers();
         self.phase = Phase::Ended;
         let stderr = str_of(record, "stderr").trim();
@@ -1109,13 +1137,23 @@ impl State {
     /// told to cancel.
     pub fn interrupt(&mut self) -> Vec<Value> {
         let mut messages = Vec::new();
-        if let Some(form) = self.elicitation.as_mut().filter(|form| !form.answered) {
+        for form in self
+            .elicitation
+            .iter_mut()
+            .chain(&mut self.elicitations)
+            .filter(|form| !form.answered)
+        {
             form.answered = true;
             messages.push(json!({
                 "jsonrpc": "2.0", "id": form.request, "result": {"action": "cancel"}
             }));
         }
-        if let Some(permission) = self.permission.as_mut().filter(|p| !p.answered) {
+        for permission in self
+            .permission
+            .iter_mut()
+            .chain(&mut self.permissions)
+            .filter(|p| !p.answered)
+        {
             permission.answered = true;
             messages.push(json!({
                 "jsonrpc": "2.0", "id": permission.request,
@@ -2209,6 +2247,57 @@ mod tests {
             state.helpers["task1"].agent_id.as_deref(),
             Some("a6e890cc5354839f1")
         );
+    }
+
+    #[test]
+    fn concurrent_permissions_and_forms_are_not_overwritten() {
+        let (mut state, media) = ready_state();
+        for id in [10, 11] {
+            state.apply(
+                &incoming(json!({"id":id,"method":"session/request_permission",
+                "params":{"toolCall":{"title":format!("tool {id}")},
+                    "options":[{"optionId":"allow","name":"Yes"}]}})),
+                &media,
+            );
+        }
+        assert_eq!(state.menu().unwrap().body, "tool 10");
+        let reply = state.choose(0).unwrap().remove(0);
+        assert_eq!(reply["id"], 10);
+        state.apply(&out(reply), &media);
+        assert_eq!(state.menu().unwrap().body, "tool 11");
+        for id in [12, 13] {
+            state.apply(&ask(id, two_questions(), "Questions"), &media);
+        }
+        assert!(state.choose(0).unwrap().is_empty());
+        let reply = state.submit().unwrap().remove(0);
+        assert_eq!(reply["id"], 12);
+        state.apply(&out(reply), &media);
+        assert_eq!(state.menu().unwrap().title, "Color");
+        let cancelled = state.interrupt();
+        assert_eq!(cancelled[0]["id"], 13);
+        assert_eq!(cancelled[1]["id"], 11);
+        for reply in cancelled {
+            state.apply(&out(reply), &media);
+        }
+        assert!(state.menu().is_none());
+        assert!(state.permissions.is_empty());
+        assert!(state.elicitations.is_empty());
+    }
+
+    #[test]
+    fn images_in_a_helpers_tools_belong_to_the_session() {
+        let (mut state, media) = ready_state();
+        let image = media.put_base64("image/png", "cGljdHVyZQ==").unwrap();
+        state.apply(&task("task1"), &media);
+        state.apply(
+            &update(json!({"sessionUpdate":"tool_call", "toolCallId":"read1",
+            "name":"Read", "status":"completed",
+            "_meta":{"claudeCode":{"parentToolUseId":"task1"}},
+            "content":[{"type":"image","mimeType":"image/png","data":"cGljdHVyZQ=="}]})),
+            &media,
+        );
+        assert!(state.contains_media(&image.id));
+        assert!(!state.contains_media("another-session"));
     }
 
     #[test]

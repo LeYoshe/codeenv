@@ -35,7 +35,8 @@ browser ◄── WebSocket ──► codeenv ◄── unix socket ──► pt
   replacing itself with a newer binary.
 - The daemon appends every message to a log, in order, and codeenv follows it.
   After a restart, codeenv reads the log from the start and rebuilds the
-  conversation, so nothing is lost and nothing is sent twice. See
+  conversation without resending the requests already recorded. A request
+  logged just before a failed pipe write may not have reached the agent. See
   [Pipe sessions](protocol.md#pipe-sessions).
 - codeenv opens the session itself (`initialize`, then `session/new` in the
   command's folder) and sends each message of the person as `session/prompt`.

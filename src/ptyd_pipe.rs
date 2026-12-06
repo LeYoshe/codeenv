@@ -58,6 +58,9 @@ pub struct Pipe {
     owner: String,
     /// The mode the configuration keeps the agent in. Empty: free.
     acp_mode: String,
+    /// The model and the effort the configuration starts the agent with.
+    acp_model: String,
+    acp_effort: String,
     /// The name of the command that started it.
     button: String,
     title: Mutex<String>,
@@ -222,6 +225,8 @@ pub fn create(request: CreateRequest) -> Result<String> {
         id: id.clone(),
         owner: request.owner,
         acp_mode: request.acp_mode,
+        acp_model: request.acp_model,
+        acp_effort: request.acp_effort,
         button: request.button,
         title: Mutex::new(request.title),
         shared: AtomicBool::new(request.shared),
@@ -274,6 +279,8 @@ impl Pipe {
             agent: false,
             acp: true,
             acp_mode: self.acp_mode.clone(),
+            acp_model: self.acp_model.clone(),
+            acp_effort: self.acp_effort.clone(),
             button: self.button.clone(),
         }
     }
@@ -517,6 +524,10 @@ pub struct SavedPipe {
     #[serde(default)]
     acp_mode: String,
     #[serde(default)]
+    acp_model: String,
+    #[serde(default)]
+    acp_effort: String,
+    #[serde(default)]
     button: String,
     title: String,
     shared: bool,
@@ -568,6 +579,8 @@ pub fn freeze() -> Result<Vec<SavedPipe>> {
                 id: pipe.id.clone(),
                 owner: pipe.owner.clone(),
                 acp_mode: pipe.acp_mode.clone(),
+                acp_model: pipe.acp_model.clone(),
+                acp_effort: pipe.acp_effort.clone(),
                 button: pipe.button.clone(),
                 title: pipe.title.lock().unwrap().clone(),
                 shared: pipe.shared.load(Ordering::Relaxed),
@@ -649,6 +662,8 @@ fn adopt(saved: SavedPipe) -> Result<()> {
         id: saved.id.clone(),
         owner: saved.owner,
         acp_mode: saved.acp_mode,
+        acp_model: saved.acp_model,
+        acp_effort: saved.acp_effort,
         button: saved.button,
         title: Mutex::new(saved.title),
         shared: AtomicBool::new(saved.shared),
@@ -690,6 +705,8 @@ mod tests {
             id: "freeze-test".into(),
             owner: "test".into(),
             acp_mode: String::new(),
+            acp_model: String::new(),
+            acp_effort: String::new(),
             button: String::new(),
             title: Mutex::new("test".into()),
             shared: AtomicBool::new(false),

@@ -118,10 +118,10 @@ pub async fn serve(
     user: String,
     id: String,
     cwd: String,
-    acp_mode: String,
+    wanted: super::Wanted,
     mut ws: WebSocket,
 ) {
-    let session = app.acp.open(&id, &cwd, &acp_mode);
+    let session = app.acp.open(&id, &cwd, wanted);
     // Subscribe first, so nothing between the snapshot and the first wake-up
     // is lost.
     let mut changed = session.subscribe();
@@ -436,7 +436,7 @@ mod tests {
         let session = Session {
             id: "test".into(),
             cwd: "/".into(),
-            fixed_mode: String::new(),
+            wanted: crate::acp::Wanted::default(),
             pty: crate::pty::PtyClient::for_test("/unused".into()),
             state: std::sync::Mutex::new(State::default()),
             generation: std::sync::atomic::AtomicU64::new(0),

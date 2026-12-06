@@ -98,3 +98,8 @@ audiences = ["REPLACE_WITH_ACCESS_AUD_TAG"]
 # does not offer it, the agent's default applies. Without it, the person
 # chooses in the session.
 # acp_mode = "bypassPermissions"
+# For mode = "acp": the model and the effort a session starts with, by the
+# agent's value or by the name it shows. The person can change them afterwards.
+# One the agent does not offer is ignored.
+# acp_model = "gpt-6.1-sol"
+# acp_effort = "high"

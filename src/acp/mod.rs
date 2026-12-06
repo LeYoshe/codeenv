@@ -33,11 +33,29 @@ pub struct Acp {
     sessions: Mutex<HashMap<String, Arc<Session>>>,
 }
 
+/// What the configuration asks of a session: the mode the agent is kept in,
+/// and the model and effort it starts with. Empty: the person chooses.
+#[derive(Debug, Clone, Default)]
+pub struct Wanted {
+    pub mode: String,
+    pub model: String,
+    pub effort: String,
+}
+
+impl From<&crate::ptyd::TerminalInfo> for Wanted {
+    fn from(terminal: &crate::ptyd::TerminalInfo) -> Self {
+        Self {
+            mode: terminal.acp_mode.clone(),
+            model: terminal.acp_model.clone(),
+            effort: terminal.acp_effort.clone(),
+        }
+    }
+}
+
 pub struct Session {
     id: String,
     cwd: String,
-    /// The mode the configuration keeps the agent in. Empty: the person chooses.
-    fixed_mode: String,
+    wanted: Wanted,
     pty: PtyClient,
     state: Mutex<State>,
     /// Counts the times the state was rebuilt from the whole log, so a view
@@ -63,7 +81,7 @@ impl Acp {
     }
 
     /// The session of terminal `id`, following its log from now on.
-    pub fn open(self: &Arc<Self>, id: &str, cwd: &str, fixed_mode: &str) -> Arc<Session> {
+    pub fn open(self: &Arc<Self>, id: &str, cwd: &str, wanted: Wanted) -> Arc<Session> {
         let mut sessions = self.sessions.lock().unwrap();
         if let Some(session) = sessions.get(id) {
             return session.clone();
@@ -71,7 +89,7 @@ impl Acp {
         let session = Arc::new(Session {
             id: id.into(),
             cwd: cwd.into(),
-            fixed_mode: fixed_mode.into(),
+            wanted,
             pty: self.pty.clone(),
             state: Mutex::new(State::default()),
             generation: AtomicU64::new(0),
@@ -87,7 +105,7 @@ impl Acp {
     pub async fn resume(self: &Arc<Self>) -> Result<()> {
         for terminal in self.pty.list_all().await? {
             if terminal.acp {
-                self.open(&terminal.id, &terminal.cwd, &terminal.acp_mode);
+                self.open(&terminal.id, &terminal.cwd, Wanted::from(&terminal));
             }
         }
         Ok(())
@@ -202,7 +220,7 @@ impl Session {
 
     /// Whether the person may not change the mode of the session.
     pub fn mode_is_fixed(&self) -> bool {
-        !self.fixed_mode.is_empty()
+        !self.wanted.mode.is_empty()
     }
 
     pub async fn set_mode(&self, mode: &str) -> Result<()> {
@@ -309,11 +327,16 @@ async fn read_log(acp: &Acp, session: &Session, offset: &mut u64) -> Result<Flow
 
 /// Sends what the conversation owes the agent.
 async fn drive(session: &Session) -> Result<()> {
-    let due = session.state.lock().unwrap().take_due(
-        &session.cwd,
-        env!("CARGO_PKG_VERSION"),
-        &session.fixed_mode,
-    );
+    let due = {
+        let mut state = session.state.lock().unwrap();
+        let mut due = state.take_due(
+            &session.cwd,
+            env!("CARGO_PKG_VERSION"),
+            &session.wanted.mode,
+        );
+        due.extend(state.take_defaults(&session.wanted.model, &session.wanted.effort));
+        due
+    };
     session.send(due).await
 }
 
@@ -378,7 +401,7 @@ mod tests {
         let session = Arc::new(Session {
             id: "test".into(),
             cwd: "/".into(),
-            fixed_mode: String::new(),
+            wanted: Wanted::default(),
             pty,
             state: Mutex::new(State::default()),
             generation: AtomicU64::new(0),
@@ -420,7 +443,7 @@ mod tests {
         let session = Session {
             id: "test".into(),
             cwd: "/".into(),
-            fixed_mode: String::new(),
+            wanted: Wanted::default(),
             pty,
             state: Mutex::new(State::default()),
             generation: AtomicU64::new(0),

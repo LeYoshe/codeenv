@@ -239,13 +239,17 @@ async fn create_terminal(
         request.title
     };
     // {name} stands for the session's name.
-    let (command, mode, acp_mode) = match &button {
+    let (command, mode, wanted) = match &button {
         Some(button) => (
             Some(button.command.replace("{name}", &shell_quote(&title))),
             button.mode,
-            button.acp_mode.clone(),
+            acp::Wanted {
+                mode: button.acp_mode.clone(),
+                model: button.acp_model.clone(),
+                effort: button.acp_effort.clone(),
+            },
         ),
-        None => (None, Mode::Terminal, String::new()),
+        None => (None, Mode::Terminal, acp::Wanted::default()),
     };
     let agent = mode == Mode::Chat;
     let acp = mode == Mode::Acp;
@@ -279,7 +283,9 @@ async fn create_terminal(
             shared,
             agent: agent && app.chat.is_some(),
             acp,
-            acp_mode: &acp_mode,
+            acp_mode: &wanted.mode,
+            acp_model: &wanted.model,
+            acp_effort: &wanted.effort,
             button: button.as_ref().map_or("", |button| button.name.as_str()),
             env: chat_env,
         })
@@ -287,7 +293,7 @@ async fn create_terminal(
     if acp {
         // Follow the session from its first record: the opening exchange
         // with the agent starts now.
-        app.acp.open(&id, &cwd.to_string_lossy(), &acp_mode);
+        app.acp.open(&id, &cwd.to_string_lossy(), wanted);
     }
     let info = app
         .pty
@@ -657,7 +663,8 @@ async fn chat_ws(
     let terminal = visible_terminal(&app, &user, &id).await?;
     if terminal.acp {
         return Ok(ws.on_upgrade(move |socket| {
-            acp::view::serve(app, user.email, id, terminal.cwd, terminal.acp_mode, socket)
+            let wanted = acp::Wanted::from(&terminal);
+            acp::view::serve(app, user.email, id, terminal.cwd, wanted, socket)
         }));
     }
     if app.chat.is_none() || !terminal.agent {
@@ -678,7 +685,7 @@ async fn chat_media(
     let found = if terminal.acp {
         Some(&app.acp)
             .filter(|acp| {
-                acp.open(&id, &terminal.cwd, &terminal.acp_mode)
+                acp.open(&id, &terminal.cwd, acp::Wanted::from(&terminal))
                     .contains_media(&media)
             })
             .and_then(|acp| acp.media().get(&media))

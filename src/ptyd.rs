@@ -110,6 +110,11 @@ pub struct CreateRequest {
     /// configuration. Empty: the person chooses.
     #[serde(default)]
     pub acp_mode: String,
+    /// The model and the effort an agent starts with, from the configuration.
+    #[serde(default)]
+    pub acp_model: String,
+    #[serde(default)]
+    pub acp_effort: String,
     /// The name of the command that started it, for the lists.
     #[serde(default)]
     pub button: String,
@@ -147,6 +152,11 @@ pub struct TerminalInfo {
     /// The mode fixed by the configuration, for a pipe session.
     #[serde(default)]
     pub acp_mode: String,
+    /// The model and the effort the configuration starts an agent with.
+    #[serde(default)]
+    pub acp_model: String,
+    #[serde(default)]
+    pub acp_effort: String,
     /// The name of the command that started it. Empty for a shell, and for a
     /// session started before this was kept.
     #[serde(default)]
@@ -814,6 +824,8 @@ fn terminal_info(session: &Session) -> TerminalInfo {
         agent: session.agent,
         acp: false,
         acp_mode: String::new(),
+        acp_model: String::new(),
+        acp_effort: String::new(),
         button: session.button.clone(),
     }
 }

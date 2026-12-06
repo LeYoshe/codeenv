@@ -46,6 +46,8 @@ particular version belongs here.
 - An ACP agent that asks for a login before opening a session (Codex) gets it
   from the environment of its command (`CODEX_API_KEY`, `OPENAI_API_KEY`): see
   [docs/acp.md](docs/acp.md#logging-in-to-the-agent).
+- `acp_model` and `acp_effort` on a command start its ACP sessions with a
+  model and an effort, which the person can change afterwards.
 - `acp_mode` on a command keeps its ACP sessions in a mode (for Claude,
   `bypassPermissions`): it is asked when the session starts and the selector
   is locked. The names of modes belong to each agent.

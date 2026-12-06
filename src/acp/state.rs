@@ -478,6 +478,8 @@ pub struct State {
     /// The settings the person may choose (model, effort…), as the agent
     /// last reported them.
     pub config: Vec<ConfigOption>,
+    /// The model and the effort of the configuration have been asked for.
+    defaults_asked: bool,
     /// How the agent says it can be logged in, from `initialize`.
     auth_methods: Vec<AuthMethod>,
     /// `authenticate` requests made so far, one per method tried in order.
@@ -513,6 +515,7 @@ impl Default for State {
             cancel: Vec::new(),
             mode_asked: false,
             config: Vec::new(),
+            defaults_asked: false,
             auth_methods: Vec::new(),
             auth_attempts: 0,
             authenticated: false,
@@ -676,6 +679,38 @@ impl State {
         }
     }
 
+    /// The model and the effort the configuration starts the session with,
+    /// asked once the session is open. The person may choose others after.
+    /// A value is the agent's own value or its name for it; one the agent
+    /// does not offer leaves its default.
+    pub fn take_defaults(&mut self, model: &str, effort: &str) -> Vec<Value> {
+        if self.phase != Phase::Ready || self.defaults_asked {
+            return Vec::new();
+        }
+        self.defaults_asked = true;
+        let mut due = Vec::new();
+        for (category, wanted) in [("model", model), ("thought_level", effort)] {
+            if wanted.is_empty() {
+                continue;
+            }
+            let found = self
+                .config
+                .iter()
+                .find(|option| option.category == category)
+                .and_then(|option| {
+                    let choice = option.choices.iter().find(|choice| {
+                        choice.value == wanted || choice.name.eq_ignore_ascii_case(wanted)
+                    })?;
+                    (option.current != choice.value)
+                        .then(|| (option.id.clone(), choice.value.clone()))
+                });
+            if let Some((id, value)) = found {
+                due.extend(self.set_config(&id, &value));
+            }
+        }
+        due
+    }
+
     /// The person chose a value for one of the settings.
     pub fn set_config(&mut self, id: &str, value: &str) -> Option<Value> {
         let session = self.session_id.clone()?;
@@ -818,6 +853,7 @@ impl State {
                         self.phase = Phase::Authenticating;
                     }
                     "session/set_config_option" => {
+                        self.defaults_asked = true;
                         self.sent.insert(number, Sent::Other);
                     }
                     "session/set_mode" => {
@@ -2820,5 +2856,44 @@ mod tests {
             "Internal error: The model is not supported"
         );
         assert_eq!(error_text(&json!({})), "The agent returned an error");
+    }
+
+    #[test]
+    fn the_model_and_the_effort_of_the_configuration_are_asked_once_and_may_change_after() {
+        let (mut state, media) = ready_state();
+        state.apply(
+            &update(json!({"sessionUpdate":"config_option_update","configOptions":settings()})),
+            &media,
+        );
+        // By value, or by the name the agent shows (whatever the case).
+        let due = state.take_defaults("b", "HIGH");
+        assert_eq!(due.len(), 2);
+        assert_eq!(due[0]["params"]["configId"], "model");
+        assert_eq!(due[0]["params"]["value"], "b");
+        assert_eq!(due[1]["params"]["configId"], "effort");
+        assert_eq!(due[1]["params"]["value"], "high");
+        // Once.
+        assert!(state.take_defaults("b", "high").is_empty());
+        // After a restart the log shows the requests: not made again.
+        let (mut again, media) = ready_state();
+        again.apply(
+            &update(json!({"sessionUpdate":"config_option_update","configOptions":settings()})),
+            &media,
+        );
+        again.apply(&out(due[0].clone()), &media);
+        assert!(again.take_defaults("b", "high").is_empty());
+    }
+
+    #[test]
+    fn a_model_the_agent_does_not_offer_or_already_uses_is_not_asked() {
+        let (mut state, media) = ready_state();
+        state.apply(
+            &update(json!({"sessionUpdate":"config_option_update","configOptions":settings()})),
+            &media,
+        );
+        // "a" is in use, and "nonsense" is not offered: nothing to ask.
+        assert!(state.take_defaults("a", "nonsense").is_empty());
+        let (mut none, _) = ready_state();
+        assert!(none.take_defaults("", "").is_empty());
     }
 }

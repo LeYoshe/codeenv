@@ -23,6 +23,13 @@ It runs under the account of the codeenv service and uses that account's
 Claude login. Install it and pin its version; do not use a command that
 fetches the latest release each time a session starts.
 
+For Codex, use [`@agentclientprotocol/codex-acp`](https://github.com/agentclientprotocol/codex-acp),
+which runs on Codex's app server and follows its releases. It is installed with
+npm (it needs Node.js) and carries its own `codex`. Do not use the older
+`zed-industries/codex-acp`: its development moved, and its last release is
+built on an old Codex that cannot reach the newer models of a ChatGPT account.
+Which models appear depends on the adapter's Codex, not on codeenv.
+
 ## How it works
 
 ```
@@ -50,7 +57,8 @@ the ways it accepts in its answer to `initialize`. codeenv tries, in order, the
 ones that read the environment of the agent's own process (for Codex,
 `CODEX_API_KEY`, then `OPENAI_API_KEY`), then asks for the session again. Set
 the variable in the command, for example
-`command = "OPENAI_API_KEY=… ~/acp/codex-acp/0.16.0/codex-acp"`. The agent may
+`command = "OPENAI_API_KEY=… ~/acp/codex-acp/2.13.0/node_modules/.bin/codex-acp"`
+(with Node.js in the `PATH`). The agent may
 keep what it was given: Codex writes the key to `~/.codex/auth.json` of the
 service's account. A login that needs a browser (ChatGPT) is not something
 codeenv can do: log in on the machine with the agent's own tools first. When
@@ -101,7 +109,10 @@ agent allows it.
   the conversation, when the agent offers them as session settings (Claude and
   Codex do). They apply from the next message, so they wait while the agent
   works. The values are the agent's own. Other settings (Claude's fast mode,
-  for example) are left to the agent's own commands.
+  for example) are left to the agent's own commands. A command can start its
+  sessions with a model and an effort (`acp_model`, `acp_effort`: the value or
+  the name the agent shows), which the person can change afterwards. One the
+  agent does not offer is ignored.
 - An error of the agent comes with its reason when it gives one: "Internal
   error: The model is not supported…" instead of "Internal error".
 - The folder the agent was started in, at the top of the conversation (the

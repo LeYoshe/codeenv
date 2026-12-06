@@ -162,6 +162,15 @@ pub struct Button {
     /// default applies. Empty: the person chooses.
     #[serde(default)]
     pub acp_mode: String,
+    /// For `mode = "acp"`: the model the agent starts the session with, by its
+    /// value or its name in the agent's list (for Codex, `gpt-5.4`). The person
+    /// may choose another afterwards. One the agent does not offer is ignored.
+    #[serde(default)]
+    pub acp_model: String,
+    /// For `mode = "acp"`: the effort (reasoning level) the session starts
+    /// with, as the model is.
+    #[serde(default)]
+    pub acp_effort: String,
 }
 
 fn yes() -> bool {
@@ -195,8 +204,11 @@ impl Button {
         if !self.anywhere && self.cwd.trim().is_empty() {
             bail!("a command that does not run anywhere needs a `cwd`");
         }
-        if !self.acp_mode.is_empty() && self.mode != Mode::Acp {
-            bail!("`acp_mode` only applies to `mode = \"acp\"`");
+        self.acp_model = self.acp_model.trim().to_string();
+        self.acp_effort = self.acp_effort.trim().to_string();
+        let acp_only = [&self.acp_mode, &self.acp_model, &self.acp_effort];
+        if self.mode != Mode::Acp && acp_only.iter().any(|setting| !setting.is_empty()) {
+            bail!("`acp_mode`, `acp_model` and `acp_effort` only apply to `mode = \"acp\"`");
         }
         if std::mem::take(&mut self.agent) {
             if self.mode == Mode::Acp {

@@ -37,6 +37,7 @@ impl Server {
                  [[buttons]]\nname = \"Fake agent\"\nmode = \"acp\"\ncommand = \"python3 {agent}\"\n\
                  [[buttons]]\nname = \"Fixed agent\"\nmode = \"acp\"\nacp_mode = \"bypassPermissions\"\ncommand = \"python3 {agent}\"\n\
                  [[buttons]]\nname = \"Login agent\"\nmode = \"acp\"\ncommand = \"ACP_NEED_LOGIN=1 FAKE_KEY=1 python3 {agent}\"\n\
+                 [[buttons]]\nname = \"Defaults agent\"\nmode = \"acp\"\nacp_model = \"deep\"\nacp_effort = \"HIGH\"\ncommand = \"python3 {agent}\"\n\
                  [[buttons]]\nname = \"No key agent\"\nmode = \"acp\"\ncommand = \"ACP_NEED_LOGIN=1 python3 {agent}\"\n",
                 root = dir.join("root"),
                 data = dir.join("data"),
@@ -639,7 +640,7 @@ async fn an_agent_that_wants_a_login_gets_it_from_its_environment() {
         .call(
             reqwest::Method::POST,
             "/api/terminals",
-            json!({"button": "global-3", "title": "No key"}),
+            json!({"button": "global-4", "title": "No key"}),
         )
         .await["id"]
         .as_str()
@@ -737,6 +738,57 @@ async fn the_model_and_the_effort_can_be_chosen_when_the_agent_offers_them() {
         current(chat, "model") == Some(json!("deep"))
     })
     .await;
+    drop(chat);
+    drop(server);
+    stop_daemon(&dir);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[tokio::test]
+async fn the_model_and_the_effort_of_a_command_are_applied_at_the_start() {
+    let dir = temporary("acp6");
+    let port = free_port();
+    let server = Server::start(&dir, port).await;
+    let id = server
+        .call(
+            reqwest::Method::POST,
+            "/api/terminals",
+            json!({"button": "global-3", "title": "Defaults"}),
+        )
+        .await["id"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    let mut chat = server.chat(&id).await;
+    let current = |chat: &Chat, id: &str| {
+        chat.options
+            .as_array()
+            .and_then(|options| options.iter().find(|option| option["id"] == id))
+            .map(|option| option["current"].clone())
+    };
+    // Nobody chose anything: the command did.
+    chat.until("the defaults of the command", |chat| {
+        current(chat, "model") == Some(json!("deep"))
+            && current(chat, "effort") == Some(json!("high"))
+    })
+    .await;
+    // And the person may choose another afterwards.
+    chat.say(json!({"t": "option", "id": "model", "value": "fast"}))
+        .await;
+    chat.until("the choice of the person", |chat| {
+        current(chat, "model") == Some(json!("fast"))
+    })
+    .await;
+    // A restart does not put the default back.
+    drop(chat);
+    drop(server);
+    let server = Server::start(&dir, port).await;
+    let mut chat = server.chat(&id).await;
+    chat.until("the same choice", |chat| {
+        current(chat, "model") == Some(json!("fast"))
+    })
+    .await;
+    assert_eq!(current(&chat, "effort"), Some(json!("high")));
     drop(chat);
     drop(server);
     stop_daemon(&dir);

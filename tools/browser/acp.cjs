@@ -211,10 +211,8 @@ async function waitFor(check, child, what) {
   await page.keyboard.press('Enter');
   const panel = page.locator('.chat-agents');
   await panel.locator('.agent-row', { hasText: 'Watch' }).waitFor();
-  // In the conversation it is a closed line, not a step that stays open.
-  const inline = page.locator('.chat-feed .step', { hasText: 'Watch' }).first();
-  await inline.waitFor();
-  assert.equal(await inline.evaluate(node => node.open), false, 'the helper is not open in the conversation');
+  // While it works it is in the list, not in the text of the conversation.
+  assert.equal(await page.locator('.chat-feed .step', { hasText: 'Watch' }).count(), 0, 'not in the text while it works');
   assert.equal(await page.locator('.chat-feed .agent-message').count(), 0, 'the box is in the list, not in the feed');
   await panel.locator('.agent-row summary').click();
   const message = panel.locator('.agent-message textarea');
@@ -230,6 +228,21 @@ async function waitFor(check, child, what) {
   await page.locator('.chat-feed', { hasText: 'Relayed: Use SendMessage' }).waitFor();
   assert.equal(await message.inputValue(), '', 'sent and emptied');
 
+  // When it has reported, it leaves the list and its call is in the text, with the report.
+  await page.locator('.chat-input').fill('finish background');
+  await page.keyboard.press('Enter');
+  await panel.locator('.agent-row').waitFor({ state: 'detached' });
+  const done = page.locator('.chat-feed .step', { hasText: 'Watch' });
+  await done.waitFor();
+  assert.equal(await done.evaluate(node => node.open), false, 'a closed line');
+  // A command started in the background says so, without the note meant for the agent.
+  await page.locator('.chat-input').fill('background command');
+  await page.keyboard.press('Enter');
+  const command = page.locator('.chat-feed .step', { hasText: 'Wait a minute' });
+  await command.waitFor();
+  assert.match(await command.locator('summary').textContent(), /Started in the background/);
+  await command.locator('summary').click();
+  assert.doesNotMatch(await command.textContent(), /Command running in background with ID/, 'the note for the agent is not shown');
   // Questions are answered in the conversation, one after the other.
   await page.locator('.chat-input').fill('ask me');
   await page.keyboard.press('Enter');

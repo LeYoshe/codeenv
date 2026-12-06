@@ -371,6 +371,7 @@
     const clip = (text) => (text.length > MAX_OUTPUT ? `${text.slice(0, MAX_OUTPUT)}\n… (${text.length - MAX_OUTPUT} more characters)` : text);
 
     function toolLabel(tool) {
+      if (inBackground(tool)) return element("span", { class: "step-label" }, element("b", {}, tool.output ? "Started in the background" : "Starting in the background"), tool.summary ? ` ${tool.summary}` : "");
       const verbs = KIND_VERB[tool.kind];
       const done = !!tool.output;
       const verb = verbs ? verbs[done ? 1 : 0] : done ? tool.name : `Using ${tool.name}`;
@@ -420,6 +421,16 @@
       }
       restore();
     }
+
+    /** Whether the list under the conversation shows this call's helper. */
+    function inBackgroundList(tool) {
+      const helper = agentOf(tool)?.agent;
+      return !!helper && helper.working && !!helper.background;
+    }
+
+    /** A command the agent started in the background: it returns at once, and
+     *  what it says is a note for the agent. */
+    const inBackground = (tool) => tool.kind === "shell" && tool.input?.run_in_background === true;
 
     function agentBody(tool, { id, agent }, { panel = false } = {}) {
       const box = element("div", { class: "agent" });
@@ -472,7 +483,7 @@
       if (tool.output) {
         for (const image of tool.output.images || []) box.append(picture(image));
         // The text a helper agent's start returns is internal metadata.
-        if (tool.output.text && tool.kind !== "plan" && !(helper && /agentId:/.test(tool.output.text))) box.append(element("pre", { class: `code out${tool.output.error ? " error" : ""}` }, element("code", {}, clip(tool.output.text))));
+        if (tool.output.text && tool.kind !== "plan" && !inBackground(tool) && !(helper && /agentId:/.test(tool.output.text))) box.append(element("pre", { class: `code out${tool.output.error ? " error" : ""}` }, element("code", {}, clip(tool.output.text))));
       }
       return box;
     }
@@ -610,6 +621,10 @@
       let tools = [];
       const flush = () => { if (tools.length) nodes.push(steps(tools, { live })); tools = []; };
       for (const part of parts) {
+        // A helper working in the background is in the list under the
+        // conversation, not in the text. Its call comes back here with its
+        // report once it is done.
+        if (part.type === "tool" && inBackgroundList(part)) continue;
         if (part.type === "tool") { tools.push(part); continue; }
         flush();
         if (part.type === "text") nodes.push(markdown(part.text));

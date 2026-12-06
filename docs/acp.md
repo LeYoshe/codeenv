@@ -87,11 +87,16 @@ agent allows it.
   under the call that started the helper, as the [conversation view](chat.md)
   does, and the report is the result of that call. The adapter does not stream
   a helper's own text. A helper that works in the background is
-  listed under the conversation, with what it does now, and can be written to
-  from there: the protocol has no way to write to a helper, so codeenv
+  not in the text while it works: it is listed under the conversation, with
+  what it does now, and can be written to from there. Its call comes back in
+  the text, with its report, once it is done. The protocol has no way to write
+  to a helper, so codeenv
   asks the agent that started it to pass the message on with its own
   `SendMessage` tool, which uses the name the agent gave the helper. A helper
   that runs in the foreground cannot be written to: the agent waits for it.
+  A command the agent starts in the background is marked as such in the text.
+  The protocol does not say when it ends, so there is no list of the commands
+  that still run.
 - The **mode** of the session, from the list the agent offers (for Claude:
   Manual, Accept edits, Plan, Auto, Bypass permissions). It decides how often
   the agent asks before it acts. The names are the agent's own: the protocol

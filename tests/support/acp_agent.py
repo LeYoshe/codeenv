@@ -137,6 +137,22 @@ for line in sys.stdin:
         if "crash now" in text:
             sys.stderr.write("the agent crashed\n")
             sys.exit(5)
+        if "finish background" in text:
+            back = {"claudeCode": {"toolName": "SubagentHandback", "parentToolUseId": "bg1"}}
+            update("s1", {"sessionUpdate": "tool_call", "toolCallId": "bgh", "title": "SubagentHandback",
+                          "kind": "other", "status": "pending", "rawInput": {"message": "Background done"}, "_meta": back})
+            end_turn(ident, "It finished.")
+            continue
+        if "background command" in text:
+            bash = {"claudeCode": {"toolName": "Bash"}}
+            update("s1", {"sessionUpdate": "tool_call", "toolCallId": "bc1", "title": "Terminal", "kind": "execute",
+                          "status": "pending", "rawInput": {"command": "sleep 60", "description": "Wait a minute",
+                                                              "run_in_background": True}, "_meta": bash})
+            update("s1", {"sessionUpdate": "tool_call_update", "toolCallId": "bc1", "status": "completed",
+                          "rawOutput": "Command running in background with ID: b1. Output is being written to: /tmp/b1.output. You will be notified when it completes.",
+                          "_meta": bash})
+            end_turn(ident, "Started.")
+            continue
         if "SendMessage" in text:
             end_turn(ident, "Relayed: " + text)
             continue

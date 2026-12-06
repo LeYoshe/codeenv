@@ -35,7 +35,9 @@ particular version belongs here.
   - the agent's questions, as cards to answer with a click or in words;
   - helper agents (sub-agents) under the call that started them, with their
     report as its result; those that work in the background are also listed
-    under the conversation, with a box to write to them;
+    under the conversation, with a box to write to them, and not in the text
+    while they work (their call comes back in the text, with their report,
+    once they are done); a command started in the background is marked as such;
   - the folder the agent was started in, discreetly at the top;
   - the model and the effort, as lists, when the agent offers them (Claude and
     Codex do);

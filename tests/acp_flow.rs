@@ -794,3 +794,42 @@ async fn the_model_and_the_effort_of_a_command_are_applied_at_the_start() {
     stop_daemon(&dir);
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+#[tokio::test]
+async fn work_the_agent_goes_on_with_alone_is_shown_as_working_and_then_settles() {
+    let dir = temporary("acp7");
+    let port = free_port();
+    let server = Server::start(&dir, port).await;
+    let id = server
+        .call(
+            reqwest::Method::POST,
+            "/api/terminals",
+            json!({"button": "global-0", "title": "Alone"}),
+        )
+        .await["id"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    let mut chat = server.chat(&id).await;
+    chat.until("a ready agent", |chat| chat.ready).await;
+    chat.say(json!({"t": "send", "text": "background answer", "files": []}))
+        .await;
+    // The turn of the message ends...
+    chat.until("the end of the turn", |chat| {
+        chat.texts().contains("Started.") && !chat.working
+    })
+    .await;
+    // ...then the agent goes on with nothing to answer: it is working.
+    chat.until("work alone", |chat| chat.working && !chat.draft.is_empty())
+        .await;
+    // Its own marker ends it: what it wrote is a turn, and it rests.
+    chat.until("the end of the work alone", |chat| {
+        !chat.working && chat.texts().contains("Late news.")
+    })
+    .await;
+    assert!(chat.draft.is_empty());
+    drop(chat);
+    drop(server);
+    stop_daemon(&dir);
+    let _ = std::fs::remove_dir_all(&dir);
+}

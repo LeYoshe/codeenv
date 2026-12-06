@@ -95,6 +95,12 @@ agent allows it.
   `SendMessage` tool, which uses the name the agent gave the helper. A helper
   that runs in the foreground cannot be written to: the agent waits for it.
   A command the agent starts in the background is marked as such in the text.
+  When it ends, or a helper reports, the Claude adapter goes on by itself with
+  no message of yours to answer. The page shows it as working (with the Stop
+  button) until the adapter's own marker of the end of a turn
+  (`_claude/origin`), and what it wrote then becomes a turn of the
+  conversation. An agent that has no such marker is not shown as working in
+  that case, because nothing says when it stops.
   The protocol does not say when it ends, so there is no list of the commands
   that still run.
 - The **mode** of the session, from the list the agent offers (for Claude:

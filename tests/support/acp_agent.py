@@ -37,8 +37,14 @@ def config_options():
 logged_in = False
 
 
+def origin(kind):
+    update("s1", {"sessionUpdate": "usage_update", "used": 1, "size": 1000000,
+                  "_meta": {"_claude/origin": {"kind": kind}}})
+
+
 def end_turn(ident, text):
     update("s1", {"sessionUpdate": "agent_message_chunk", "content": {"type": "text", "text": text}})
+    origin("human")
     send({"jsonrpc": "2.0", "id": ident, "result": {"stopReason": "end_turn"}})
 
 
@@ -137,6 +143,16 @@ for line in sys.stdin:
         if "crash now" in text:
             sys.stderr.write("the agent crashed\n")
             sys.exit(5)
+        if "background answer" in text:
+            end_turn(ident, "Started. ")
+            # Later, with no message to answer: a background command ended and
+            # the agent went on by itself.
+            time.sleep(0.5)
+            update("s1", {"sessionUpdate": "agent_message_chunk", "content": {"type": "text", "text": "Late "}})
+            time.sleep(0.8)
+            update("s1", {"sessionUpdate": "agent_message_chunk", "content": {"type": "text", "text": "news."}})
+            origin("task-notification")
+            continue
         if "finish background" in text:
             back = {"claudeCode": {"toolName": "SubagentHandback", "parentToolUseId": "bg1"}}
             update("s1", {"sessionUpdate": "tool_call", "toolCallId": "bgh", "title": "SubagentHandback",

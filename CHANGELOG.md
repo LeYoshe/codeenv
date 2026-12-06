@@ -69,6 +69,10 @@ particular version belongs here.
 - The right-click menu of a folder lists the commands that can run there and
   no longer has "Open terminal here".
 - The tab of a session shows the command that started it under its name.
+- Work the Claude agent goes on with by itself (after a background command
+  ended or a helper reported) is shown as working, with its Stop button, and
+  becomes a turn of the conversation when it ends. Before, it stayed as a live
+  draft that never settled.
 - An ACP session that is starting, or that cannot start (a login is missing,
   for example), says so in the middle of the conversation instead of showing
   an empty page with a small line of text below.

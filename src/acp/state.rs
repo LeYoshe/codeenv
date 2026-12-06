@@ -480,6 +480,13 @@ pub struct State {
     pub config: Vec<ConfigOption>,
     /// The model and the effort of the configuration have been asked for.
     defaults_asked: bool,
+    /// The agent works on its own, outside any message of the person: a
+    /// background command ended, or a helper reported, and it went on. It is
+    /// told by the agent's own marker of where a turn ends.
+    autonomous: bool,
+    /// The agent marks the end of its turns (`_claude/origin`). Without that,
+    /// the end of work it starts by itself cannot be known.
+    marks_turns: bool,
     /// How the agent says it can be logged in, from `initialize`.
     auth_methods: Vec<AuthMethod>,
     /// `authenticate` requests made so far, one per method tried in order.
@@ -516,6 +523,8 @@ impl Default for State {
             mode_asked: false,
             config: Vec::new(),
             defaults_asked: false,
+            autonomous: false,
+            marks_turns: false,
             auth_methods: Vec::new(),
             auth_attempts: 0,
             authenticated: false,
@@ -545,7 +554,7 @@ impl State {
     }
 
     pub fn working(&self) -> bool {
-        self.sent.values().any(|sent| *sent == Sent::Prompt)
+        self.autonomous || self.sent.values().any(|sent| *sent == Sent::Prompt)
     }
 
     pub fn menu(&self) -> Option<Menu> {
@@ -862,6 +871,7 @@ impl State {
                     }
                     "session/prompt" => {
                         self.sent.insert(number, Sent::Prompt);
+                        self.autonomous = false;
                         self.flush_draft();
                         let parts = message["params"]["prompt"]
                             .as_array()
@@ -911,6 +921,7 @@ impl State {
         self.permissions.clear();
         self.elicitations.clear();
         self.stop_helpers();
+        self.autonomous = false;
         self.phase = Phase::Ended;
         let stderr = str_of(record, "stderr").trim();
         let code = record["code"]
@@ -941,7 +952,20 @@ impl State {
 
     /// A `session/update` notification.
     fn updated(&mut self, update: &Value, media: &Media) {
-        match str_of(update, "sessionUpdate") {
+        let kind = str_of(update, "sessionUpdate");
+        // Output with no message of the person to answer: the agent went on
+        // by itself. Only an agent that marks the end of its turns can say
+        // when it stops, so only then is it shown as working.
+        if self.marks_turns
+            && !self.working()
+            && matches!(
+                kind,
+                "agent_message_chunk" | "agent_thought_chunk" | "tool_call"
+            )
+        {
+            self.autonomous = true;
+        }
+        match kind {
             "agent_message_chunk" => self.append_text(update, media, false),
             "agent_thought_chunk" => self.append_text(update, media, true),
             "tool_call" => self.tool_called(update, media),
@@ -958,6 +982,13 @@ impl State {
                 }
                 if let Some(model) = update["_meta"]["_claude/model"].as_str() {
                     self.model = Some(model.to_string());
+                }
+                // The last update of a turn says who started it.
+                if update["_meta"]["_claude/origin"].is_object() {
+                    self.marks_turns = true;
+                    if std::mem::take(&mut self.autonomous) {
+                        self.flush_draft();
+                    }
                 }
             }
             "current_mode_update" => {
@@ -2895,5 +2926,92 @@ mod tests {
         assert!(state.take_defaults("a", "nonsense").is_empty());
         let (mut none, _) = ready_state();
         assert!(none.take_defaults("", "").is_empty());
+    }
+
+    fn origin_update(kind: &str) -> Value {
+        update(json!({"sessionUpdate":"usage_update","used":1,"size":10,
+            "_meta":{"_claude/origin":{"kind":kind}}}))
+    }
+
+    #[test]
+    fn work_the_agent_goes_on_with_by_itself_shows_as_working_until_its_turn_ends() {
+        let (mut state, media) = ready_state();
+        // A turn of the person ends with the agent's marker: from then on the
+        // end of work it starts alone can be known.
+        feed(
+            &mut state,
+            &media,
+            &[
+                out(
+                    json!({"jsonrpc":"2.0","id":3,"method":"session/prompt","params":{"sessionId":"s1",
+                    "prompt":[{"type":"text","text":"start it"}]}}),
+                ),
+                update(
+                    json!({"sessionUpdate":"agent_message_chunk","content":{"type":"text","text":"Started."}}),
+                ),
+                origin_update("human"),
+                incoming(json!({"jsonrpc":"2.0","id":3,"result":{"stopReason":"end_turn"}})),
+            ],
+        );
+        assert!(!state.working());
+        // The background command ends and the agent reacts, with no message
+        // of the person to answer.
+        feed(
+            &mut state,
+            &media,
+            &[update(
+                json!({"sessionUpdate":"agent_message_chunk","content":{"type":"text","text":"It finished."}}),
+            )],
+        );
+        assert!(
+            state.working(),
+            "it is working, though no message waits for an answer"
+        );
+        assert_eq!(state.draft.len(), 1);
+        let turns = state.turns.len();
+        feed(&mut state, &media, &[origin_update("task-notification")]);
+        assert!(!state.working());
+        assert!(state.draft.is_empty(), "what it wrote is a turn now");
+        assert_eq!(state.turns.len(), turns + 1);
+    }
+
+    #[test]
+    fn an_agent_that_does_not_mark_its_turns_is_never_shown_as_working_alone() {
+        let (mut state, media) = ready_state();
+        feed(
+            &mut state,
+            &media,
+            &[update(
+                json!({"sessionUpdate":"agent_message_chunk","content":{"type":"text","text":"Hello."}}),
+            )],
+        );
+        // Nothing says when this would end: it is not shown as working.
+        assert!(!state.working());
+    }
+
+    #[test]
+    fn a_message_of_the_person_ends_the_work_the_agent_was_doing_alone() {
+        let (mut state, media) = ready_state();
+        feed(&mut state, &media, &[origin_update("human")]);
+        feed(
+            &mut state,
+            &media,
+            &[update(
+                json!({"sessionUpdate":"agent_message_chunk","content":{"type":"text","text":"Alone."}}),
+            )],
+        );
+        assert!(state.working());
+        feed(
+            &mut state,
+            &media,
+            &[out(
+                json!({"jsonrpc":"2.0","id":9,"method":"session/prompt","params":{"sessionId":"s1",
+                "prompt":[{"type":"text","text":"and?"}]}}),
+            )],
+        );
+        // Working because of the message now, and what it said alone is kept.
+        assert!(state.working());
+        assert!(!state.autonomous);
+        assert_eq!(state.turns.len(), 2);
     }
 }

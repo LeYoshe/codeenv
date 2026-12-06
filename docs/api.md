@@ -168,7 +168,8 @@ A terminal has `id`, `title`, `owner`, `created`, `cwd`, `command`, `clients`,
 `activity`, `pid`, `shared`, `agent` (the terminal runs a coding agent, so it
 has the [conversation view](chat.md)), `acp` (an [ACP session](acp.md):
 there is no terminal, so `/ws` does not apply and the page uses `/chat`), and
-`acp_mode` (the mode the command keeps the session in, empty if none).
+`acp_mode` (the mode the command keeps the session in, empty if none), and
+`button` (the name of the command that started it, empty for a shell).
 
 The `cwd` of `POST /api/terminals` is ignored for a command with
 `anywhere = false`: it runs in its own `cwd`.

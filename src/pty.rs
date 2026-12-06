@@ -23,6 +23,8 @@ pub struct NewTerminal<'a> {
     pub acp: bool,
     /// The mode the agent is kept in, from the configuration. Empty: free.
     pub acp_mode: &'a str,
+    /// The name of the command, for the lists. Empty for a shell.
+    pub button: &'a str,
     /// Variables added to the terminal's environment.
     pub env: Vec<(String, String)>,
 }
@@ -235,6 +237,7 @@ impl PtyClient {
                 agent: terminal.agent,
                 acp: terminal.acp,
                 acp_mode: terminal.acp_mode.into(),
+                button: terminal.button.into(),
                 cols: 120,
                 rows: 32,
             }))

@@ -280,6 +280,7 @@
 
       this.tab = makeTab(this, {
         title: this.info()?.title || "terminal",
+        subtitle: commandName(this.info()),
         cls: "connecting",
         closeTitle: "Close tab (minimize it or end the session)",
         onDblClick: (title) => startRename(this.id, title),
@@ -310,7 +311,8 @@
     }
 
     setTitle(title) {
-      if (this.titleEl.textContent !== title) this.titleEl.textContent = title;
+      // While the name is being edited, the field is in its place.
+      if (state.renamingTerm !== this.id && this.titleEl.textContent !== title) this.titleEl.textContent = title;
       this.tab.title = title;
     }
 
@@ -473,6 +475,7 @@
       $("#views").append(this.el);
       this.tab = makeTab(this, {
         title: this.info()?.title || "agent",
+        subtitle: commandName(this.info()),
         closeTitle: "Close tab (minimize it or end the session)",
         onDblClick: (title) => startRename(this.id, title),
         onContextMenu: (e) => showTermMenu(e.clientX, e.clientY, this.id),
@@ -488,7 +491,8 @@
     }
 
     setTitle(title) {
-      if (this.titleEl.textContent !== title) this.titleEl.textContent = title;
+      // While the name is being edited, the field is in its place.
+      if (state.renamingTerm !== this.id && this.titleEl.textContent !== title) this.titleEl.textContent = title;
       this.tab.title = title;
     }
 
@@ -884,8 +888,10 @@
   });
 
   /** Tab element shared by terminals and editors. */
-  function makeTab(view, { title, cls = "", closeTitle, tooltip, onDblClick, onContextMenu }) {
+  function makeTab(view, { title, subtitle = "", cls = "", closeTitle, tooltip, onDblClick, onContextMenu }) {
     const titleEl = element("span", { class: "t-title" }, title);
+    // The command that started the session, under its name.
+    const subEl = element("span", { class: "t-sub", hidden: !subtitle }, subtitle);
     const tab = element(
       "div",
       {
@@ -924,7 +930,7 @@
         },
       },
       element("span", { class: "t-state" }),
-      titleEl,
+      element("span", { class: "t-text" }, titleEl, subEl),
       element("button", {
         class: "t-close",
         title: closeTitle,
@@ -936,6 +942,7 @@
       }),
     );
     view.titleEl = titleEl;
+    view.subEl = subEl;
     return tab;
   }
 
@@ -1175,6 +1182,8 @@
     const terminal = state.terms.find((x) => x.id === id);
     const input = element("input", { value: terminal?.title || "" });
     const original = anchor.textContent;
+    // Lists and tabs refresh every few seconds: not under the field.
+    state.renamingTerm = id;
     anchor.replaceChildren(input);
     input.focus();
     input.select();
@@ -1184,6 +1193,7 @@
       done = true;
       const title = input.value.trim();
       anchor.textContent = save && title ? title : original;
+      state.renamingTerm = null;
       if (save && title && title !== terminal?.title) {
         try {
           await api("PATCH", `/api/terminals/${id}`, { title });
@@ -1213,14 +1223,30 @@
     for (const [id, view] of state.views) {
       if ((view.kind === "term" || view.kind === "conversation") && !visible.has(id)) removeTab(id);
     }
-    for (const terminal of state.terms) state.views.get(terminal.id)?.setTitle(terminal.title);
+    for (const terminal of state.terms) {
+      const view = state.views.get(terminal.id);
+      view?.setTitle(terminal.title);
+      if (view?.subEl) {
+        view.subEl.textContent = commandName(terminal);
+        view.subEl.hidden = !view.subEl.textContent;
+      }
+    }
     renderTermList();
+  }
+
+  /** The command that started a session. Sessions from before it was kept
+   *  show the program in front of their terminal, if there is one. */
+  function commandName(terminal) {
+    if (!terminal) return "";
+    return terminal.button || (terminal.acp ? "" : terminal.command || "");
   }
 
   const SHELLS = new Set(["bash", "zsh", "fish", "sh", "dash", "ksh", "login", "-bash", "-zsh"]);
 
   function renderTermList() {
     renderHome();
+    // A name is being edited in the list: leave it be until it is done.
+    if (state.renamingTerm && $("#term-list input")) return;
     const ul = $("#term-list");
     $("#terms-count").textContent = state.terms.length || "";
     if (!state.terms.length) {

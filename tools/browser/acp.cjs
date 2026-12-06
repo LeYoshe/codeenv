@@ -138,6 +138,18 @@ async function waitFor(check, child, what) {
   await folder.waitFor();
   assert.match(await folder.textContent(), /^…\/workspace(\/sub)?$|\/workspace(\/sub)?$/, 'the end of the folder of the session');
   assert.match(await folder.getAttribute('title'), /started in .*\/workspace/);
+  // The tab says which command started the session, under its name.
+  assert.equal(await page.locator('.tab.active .t-sub').textContent(), 'Fake agent');
+  // Renaming a tab stays open past the periodic refresh of the lists.
+  await page.locator('.tab.active .t-title').dblclick();
+  const field = page.locator('.tab.active .t-title input');
+  await field.waitFor();
+  await page.waitForTimeout(5000);
+  assert.equal(await field.count(), 1, 'the field is still there after the lists refreshed');
+  await field.fill('Renamed');
+  await field.press('Enter');
+  await page.locator('.tab.active .t-title', { hasText: 'Renamed' }).waitFor();
+  await page.locator('#term-list li .title', { hasText: 'Renamed' }).waitFor();
   // The menu of a session has no "new session in this folder".
   await page.locator('.tab.active').click({ button: 'right' });
   await page.locator('#ctxmenu button', { hasText: 'Rename' }).waitFor();

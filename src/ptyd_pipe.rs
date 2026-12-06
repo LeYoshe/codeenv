@@ -58,6 +58,8 @@ pub struct Pipe {
     owner: String,
     /// The mode the configuration keeps the agent in. Empty: free.
     acp_mode: String,
+    /// The name of the command that started it.
+    button: String,
     title: Mutex<String>,
     shared: AtomicBool,
     cwd: String,
@@ -220,6 +222,7 @@ pub fn create(request: CreateRequest) -> Result<String> {
         id: id.clone(),
         owner: request.owner,
         acp_mode: request.acp_mode,
+        button: request.button,
         title: Mutex::new(request.title),
         shared: AtomicBool::new(request.shared),
         cwd: request.cwd.to_string_lossy().into_owned(),
@@ -271,6 +274,7 @@ impl Pipe {
             agent: false,
             acp: true,
             acp_mode: self.acp_mode.clone(),
+            button: self.button.clone(),
         }
     }
 
@@ -512,6 +516,8 @@ pub struct SavedPipe {
     /// Absent in the state of a daemon that predates it.
     #[serde(default)]
     acp_mode: String,
+    #[serde(default)]
+    button: String,
     title: String,
     shared: bool,
     cwd: String,
@@ -562,6 +568,7 @@ pub fn freeze() -> Result<Vec<SavedPipe>> {
                 id: pipe.id.clone(),
                 owner: pipe.owner.clone(),
                 acp_mode: pipe.acp_mode.clone(),
+                button: pipe.button.clone(),
                 title: pipe.title.lock().unwrap().clone(),
                 shared: pipe.shared.load(Ordering::Relaxed),
                 cwd: pipe.cwd.clone(),
@@ -642,6 +649,7 @@ fn adopt(saved: SavedPipe) -> Result<()> {
         id: saved.id.clone(),
         owner: saved.owner,
         acp_mode: saved.acp_mode,
+        button: saved.button,
         title: Mutex::new(saved.title),
         shared: AtomicBool::new(saved.shared),
         cwd: saved.cwd,
@@ -682,6 +690,7 @@ mod tests {
             id: "freeze-test".into(),
             owner: "test".into(),
             acp_mode: String::new(),
+            button: String::new(),
             title: Mutex::new("test".into()),
             shared: AtomicBool::new(false),
             cwd: "/".into(),

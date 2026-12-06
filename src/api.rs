@@ -280,6 +280,7 @@ async fn create_terminal(
             agent: agent && app.chat.is_some(),
             acp,
             acp_mode: &acp_mode,
+            button: button.as_ref().map_or("", |button| button.name.as_str()),
             env: chat_env,
         })
         .await?;

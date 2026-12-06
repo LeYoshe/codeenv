@@ -110,6 +110,9 @@ pub struct CreateRequest {
     /// configuration. Empty: the person chooses.
     #[serde(default)]
     pub acp_mode: String,
+    /// The name of the command that started it, for the lists.
+    #[serde(default)]
+    pub button: String,
     pub cols: u16,
     pub rows: u16,
 }
@@ -144,6 +147,10 @@ pub struct TerminalInfo {
     /// The mode fixed by the configuration, for a pipe session.
     #[serde(default)]
     pub acp_mode: String,
+    /// The name of the command that started it. Empty for a shell, and for a
+    /// session started before this was kept.
+    #[serde(default)]
+    pub button: String,
 }
 
 #[derive(Debug, Default, Serialize, Deserialize)]
@@ -250,6 +257,7 @@ struct Screen {
 struct Session {
     id: String,
     owner: String,
+    button: String,
     title: Mutex<String>,
     shared: AtomicBool,
     agent: bool,
@@ -629,6 +637,7 @@ fn create(sessions: &Sessions, request: CreateRequest, scrollback: usize) -> Res
     let session = Arc::new(Session {
         id: id.clone(),
         owner: request.owner,
+        button: request.button,
         title: Mutex::new(request.title),
         shared: AtomicBool::new(request.shared),
         agent: request.agent,
@@ -805,6 +814,7 @@ fn terminal_info(session: &Session) -> TerminalInfo {
         agent: session.agent,
         acp: false,
         acp_mode: String::new(),
+        button: session.button.clone(),
     }
 }
 
@@ -980,6 +990,8 @@ struct Handover {
 struct SavedSession {
     id: String,
     owner: String,
+    #[serde(default)]
+    button: String,
     title: String,
     shared: bool,
     #[serde(default)]
@@ -1110,6 +1122,7 @@ fn restore(path: &Path, sessions: &Sessions, scrollback: usize) -> Result<usize>
         let session = Arc::new(Session {
             id: saved.id,
             owner: saved.owner,
+            button: saved.button,
             title: Mutex::new(saved.title),
             shared: AtomicBool::new(saved.shared),
             agent: saved.agent,
@@ -1154,6 +1167,7 @@ fn prepare_upgrade(sessions: &Sessions, state_path: &Path) -> Result<Vec<Arc<Ses
                 SavedSession {
                     id: session.id.clone(),
                     owner: session.owner.clone(),
+                    button: session.button.clone(),
                     title: session.title.lock().unwrap().clone(),
                     shared: session.shared.load(Ordering::Relaxed),
                     agent: session.agent,

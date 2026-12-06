@@ -74,14 +74,13 @@ Closing the tab of a session asks what you want: **Minimize** hides the tab
 and the session keeps running (as it does when you close the browser tab);
 reopen it from the Sessions panel. **End session** stops it, for everyone who
 has access to it. With nothing open, the main area shows the commands as
-cards and a drawing of the page that says where to find the files, the
-sessions and the ports. The first visit of a browser starts a short tour of
-the page, which can be skipped; the **?** button in the top bar starts it
-again.
+cards. The first visit of a browser starts a guided tour of the page, with
+bubbles that point at the commands, files, sessions, ports and tabs; it can be
+skipped, and the **?** button in the top bar starts it again.
 
 | Shortcut | Action |
 |---|---|
-| `Alt+Shift+T` | New session: pick a command (admins can also pick a shell) |
+| `Alt+Shift+T` | New session: pick a command |
 | `Alt+Shift+P` or `⌘K` on Mac | Command palette and file search |
 | `Alt+Shift+W` | Close the tab (asks whether to minimize or end a session) |
 | `Alt+Shift+←/→` or `Alt+Shift+1…9` | Switch tabs |

@@ -1850,14 +1850,11 @@
     );
   }
 
-  /** What an admin gets besides the commands: a plain shell. */
-  const SHELL_CARD = { name: "Shell", description: "A plain terminal", color: "#8b949e", command: "shell", cwd: "" };
-
   /** "New": asks which command to start. `dir` is a folder the person chose;
    *  without it, each command starts in its own folder. */
   async function startSession(dir) {
     const buttons = allButtons();
-    if (!buttons.length && !state.me.admin) return toast("No commands are set up", "error");
+    if (!buttons.length) return toast("No commands are set up", "error");
     const dialog = $("#choose-dialog");
     $("#choose-where").textContent = dir
       ? `In ${prettyPath(dir)}. A command that does not run anywhere starts in its own folder.`
@@ -1867,17 +1864,13 @@
       choice = value;
       dialog.close();
     };
-    $("#choose-list").replaceChildren(
-      ...buttons.map((button) => commandCard(button, () => pick({ button }))),
-      ...(state.me.admin ? [commandCard(SHELL_CARD, () => pick({ shell: true }))] : []),
-    );
+    $("#choose-list").replaceChildren(...buttons.map((button) => commandCard(button, () => pick({ button }))));
     $("#choose-cancel").onclick = () => dialog.close();
     await new Promise((resolve) => {
       dialog.addEventListener("close", resolve, { once: true });
       dialog.showModal();
     });
     if (!choice) return;
-    if (choice.shell) return newTerminal(dir ?? currentDir());
     runButton(choice.button, dir);
   }
 
@@ -1886,7 +1879,6 @@
     const commands = $("#home-command-list");
     if (!commands || !state.me) return;
     const cards = allButtons().map((button) => commandCard(button, () => runButton(button)));
-    if (state.me.admin) cards.push(commandCard(SHELL_CARD, () => newTerminal(currentDir())));
     commands.replaceChildren(...(cards.length ? cards : [element("p", { class: "muted" }, "No commands are set up.")]));
   }
 
@@ -1964,16 +1956,32 @@
       count.textContent = `${at + 1} / ${steps.length}`;
       back.hidden = at === 0;
       next.textContent = at === steps.length - 1 ? "Done" : "Next";
-      // Below the part when there is room, else beside it.
+      // A bubble below the part when there is room, else beside it, with an
+      // arrow towards the part.
       const width = Math.min(320, innerWidth - 24);
       card.style.width = `${width}px`;
       const height = card.offsetHeight;
-      let left = Math.min(Math.max(12, box.left), innerWidth - width - 12);
+      const clamp = (value, low, high) => Math.max(low, Math.min(value, high));
+      let side = "below";
+      let left = clamp(box.left, 12, innerWidth - width - 12);
       let top = box.bottom + pad + 12;
       if (top + height > innerHeight - 12) {
-        top = Math.max(12, Math.min(box.top, innerHeight - height - 12));
-        left = box.right + pad + 12 + width <= innerWidth ? box.right + pad + 12 : Math.max(12, box.left - width - pad - 12);
+        if (box.right + pad + 12 + width <= innerWidth) {
+          side = "right";
+          left = box.right + pad + 12;
+        } else if (box.left - width - pad - 12 >= 0) {
+          side = "left";
+          left = box.left - width - pad - 12;
+        } else {
+          side = "above";
+          top = Math.max(12, box.top - pad - 12 - height);
+        }
+        if (side !== "above") top = clamp(box.top, 12, innerHeight - height - 12);
       }
+      card.dataset.side = side;
+      const vertical = side === "below" || side === "above";
+      const arrow = vertical ? box.left + box.width / 2 - left : box.top + Math.min(box.height / 2, 40) - top;
+      card.style.setProperty("--arrow", `${clamp(arrow, 18, (vertical ? width : height) - 18)}px`);
       Object.assign(card.style, { left: `${left}px`, top: `${top}px` });
     };
     const finish = () => {
@@ -2007,9 +2015,9 @@
     next.focus();
   }
 
-  /** The first time this browser opens the page, with nothing open. */
+  /** The first time this browser opens the page. */
   function maybeTour() {
-    if (!tourSeen() && !state.order.length) startTour();
+    if (!tourSeen()) startTour();
   }
 
   /** Whether this browser has had the tour: a fact about the browser, not

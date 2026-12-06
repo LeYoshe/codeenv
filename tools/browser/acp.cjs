@@ -67,9 +67,11 @@ async function waitFor(check, child, what) {
   await first.goto(url);
   await first.locator('#tour .tour-card').waitFor();
   assert.equal(await first.locator('.tour-title').textContent(), 'Commands');
+  assert.ok(await first.locator('.tour-card').getAttribute('data-side'), 'the bubble points at the part');
   await first.screenshot({ path: path.join(temporary, 'tour.png') });
   await first.keyboard.press('ArrowRight');
   assert.equal(await first.locator('.tour-title').textContent(), 'Files');
+  await first.screenshot({ path: path.join(temporary, 'tour-files.png') });
   await first.keyboard.press('Escape');
   await first.locator('#tour').waitFor({ state: 'detached' });
   await first.reload();
@@ -84,17 +86,17 @@ async function waitFor(check, child, what) {
   // With nothing open, the screen says what can be started and where things are.
   await page.locator('#empty:not([hidden]) .cmd-card', { hasText: 'Fake agent' }).waitFor();
   assert.match(await page.locator('#home-command-list').textContent(), /Answers and asks for permission/, 'a command shows its description');
-  assert.equal(await page.locator('#home-command-list .cmd-card', { hasText: 'Shell' }).count(), 1, 'an admin can open a shell');
+  assert.equal(await page.locator('#home-command-list .cmd-card').count(), 3, 'the commands of the configuration, nothing else');
   assert.doesNotMatch(await page.locator('#home-command-list').textContent(), /python3/, 'the command line is not shown');
   assert.match(await page.locator('#home-command-list .cmd-card', { hasText: 'Fixed agent' }).textContent(), /conversation with a coding agent/i, 'a card without a description says what it opens');
   assert.equal(await page.locator('#home-command-list .cmd-card.add').count(), 0, 'no card to add a command');
-  for (const section of ['Commands', 'Where to find things']) await page.locator('.home-card h2', { hasText: section }).waitFor();
-  assert.equal(await page.locator('#home-map .map-legend li').count(), 6, 'each part of the drawing is explained');
+  await page.locator('.home-card h2', { hasText: 'Commands' }).waitFor();
+  assert.equal(await page.locator('#home-map').count(), 0, 'no drawing: the tour explains the page');
   await page.screenshot({ path: path.join(temporary, 'home.png') });
   // "New" asks which command to start.
   await page.locator('#tab-new').click();
   await page.locator('#choose-dialog[open] .cmd-card', { hasText: 'Pinned agent' }).waitFor();
-  assert.equal(await page.locator('#choose-list .cmd-card').count(), 4, 'three commands and a shell');
+  assert.equal(await page.locator('#choose-list .cmd-card').count(), 3, 'the same commands');
   await page.screenshot({ path: path.join(temporary, 'choose.png') });
   await page.keyboard.press('Escape');
   await page.locator('#choose-dialog[open]').waitFor({ state: 'detached' });

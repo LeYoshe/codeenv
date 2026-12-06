@@ -35,7 +35,9 @@ impl Server {
                 "listen = \"127.0.0.1:{port}\"\nroot = {root:?}\ndata_dir = {data:?}\nshell = \"/bin/sh\"\n\
                  [auth]\nmode = \"insecure\"\nuser = \"dev@example.com\"\n\
                  [[buttons]]\nname = \"Fake agent\"\nmode = \"acp\"\ncommand = \"python3 {agent}\"\n\
-                 [[buttons]]\nname = \"Fixed agent\"\nmode = \"acp\"\nacp_mode = \"bypassPermissions\"\ncommand = \"python3 {agent}\"\n",
+                 [[buttons]]\nname = \"Fixed agent\"\nmode = \"acp\"\nacp_mode = \"bypassPermissions\"\ncommand = \"python3 {agent}\"\n\
+                 [[buttons]]\nname = \"Login agent\"\nmode = \"acp\"\ncommand = \"ACP_NEED_LOGIN=1 FAKE_KEY=1 python3 {agent}\"\n\
+                 [[buttons]]\nname = \"No key agent\"\nmode = \"acp\"\ncommand = \"ACP_NEED_LOGIN=1 python3 {agent}\"\n",
                 root = dir.join("root"),
                 data = dir.join("data"),
                 agent = agent.display(),
@@ -581,6 +583,73 @@ async fn a_mode_set_by_the_configuration_is_applied_and_cannot_be_changed() {
         .await;
     assert_eq!(other.modes["current"], "default");
 
+    drop(chat);
+    drop(other);
+    drop(server);
+    stop_daemon(&dir);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[tokio::test]
+async fn an_agent_that_wants_a_login_gets_it_from_its_environment() {
+    let dir = temporary("acp4");
+    let port = free_port();
+    let server = Server::start(&dir, port).await;
+    let create = |button: &'static str| {
+        let server = &server;
+        async move {
+            server
+                .call(
+                    reqwest::Method::POST,
+                    "/api/terminals",
+                    json!({"button": button, "title": "Login"}),
+                )
+                .await["id"]
+                .as_str()
+                .unwrap()
+                .to_string()
+        }
+    };
+    // The agent has its key: the login is made, and the session opens.
+    let id = create("global-2").await;
+    let mut chat = server.chat(&id).await;
+    chat.until("a session after the login", |chat| chat.ready)
+        .await;
+    chat.say(json!({"t": "send", "text": "run helper", "files": []}))
+        .await;
+    chat.until("an answer", |chat| {
+        chat.texts().contains("The helper said it is fine.")
+    })
+    .await;
+    // After a restart of the server the log is read again, without a second login.
+    drop(chat);
+    drop(server);
+    let server = Server::start(&dir, port).await;
+    let mut chat = server.chat(&id).await;
+    chat.until("the conversation again", |chat| {
+        chat.ready && chat.texts().contains("The helper said it is fine.")
+    })
+    .await;
+    // The agent has no key: the session says what to set.
+    let id = server
+        .call(
+            reqwest::Method::POST,
+            "/api/terminals",
+            json!({"button": "global-3", "title": "No key"}),
+        )
+        .await["id"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    let mut other = server.chat(&id).await;
+    other
+        .until("the notice", |chat| {
+            chat.notice
+                .as_str()
+                .is_some_and(|notice| notice.contains("FAKE_KEY"))
+        })
+        .await;
+    assert!(!other.ready);
     drop(chat);
     drop(other);
     drop(server);

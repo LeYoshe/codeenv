@@ -40,6 +40,9 @@ particular version belongs here.
   - the session's mode, the context used, the cost and the plan's limits.
   A session whose agent stopped stays, with its conversation, until it is
   closed.
+- An ACP agent that asks for a login before opening a session (Codex) gets it
+  from the environment of its command (`CODEX_API_KEY`, `OPENAI_API_KEY`): see
+  [docs/acp.md](docs/acp.md#logging-in-to-the-agent).
 - `acp_mode` on a command keeps its ACP sessions in a mode (for Claude,
   `bypassPermissions`): it is asked when the session starts and the selector
   is locked. The names of modes belong to each agent.

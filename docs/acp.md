@@ -43,6 +43,23 @@ browser ◄── WebSocket ──► codeenv ◄── unix socket ──► pt
 - The session appears in the Sessions list, can be shared, renamed and ended
   like a terminal, and follows the same visibility rules.
 
+## Logging in to the agent
+
+An agent can ask for a login before it opens a session (Codex does). It lists
+the ways it accepts in its answer to `initialize`. codeenv tries, in order, the
+ones that read the environment of the agent's own process (for Codex,
+`CODEX_API_KEY`, then `OPENAI_API_KEY`), then asks for the session again. Set
+the variable in the command, for example
+`command = "OPENAI_API_KEY=… ~/acp/codex-acp/0.16.0/codex-acp"`. The agent may
+keep what it was given: Codex writes the key to `~/.codex/auth.json` of the
+service's account. A login that needs a browser (ChatGPT) is not something
+codeenv can do: log in on the machine with the agent's own tools first. When
+no way works, the session stops and says what to set.
+
+The key in the command is readable by anyone who can read the configuration,
+and in the environment of the agent. Prefer logging in on the machine when the
+agent allows it.
+
 ## What it shows
 
 - Messages, reasoning, tool calls with their results, images in both

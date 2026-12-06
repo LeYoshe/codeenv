@@ -23,6 +23,10 @@ pub enum Phase {
     Initializing,
     NeedSession,
     Opening,
+    /// The agent wants a login before it opens a session: the next
+    /// `authenticate` is owed.
+    NeedAuth,
+    Authenticating,
     Ready,
     /// The agent refused to start. The notice says why.
     Failed,
@@ -34,6 +38,7 @@ pub enum Phase {
 enum Sent {
     Initialize,
     NewSession,
+    Authenticate,
     Prompt,
     /// A request whose answer only matters if it is an error.
     Other,
@@ -112,6 +117,34 @@ pub struct Elicitation {
     /// The boxes ticked in the current field, when it takes several answers.
     ticked: Vec<bool>,
     answered: bool,
+}
+
+/// A way to log in to the agent. Only the ones that read the environment of
+/// the agent's own process can be tried by this client: the others need a
+/// person with a browser or the agent's own tools.
+#[derive(Debug, Clone, PartialEq)]
+struct AuthMethod {
+    id: String,
+    name: String,
+    /// The variables the agent reads, for a method of the environment.
+    vars: Vec<String>,
+    env: bool,
+}
+
+impl AuthMethod {
+    fn parse(method: &Value) -> Self {
+        Self {
+            id: str_of(method, "id").to_string(),
+            name: str_of(method, "name").to_string(),
+            vars: method["vars"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .filter_map(|var| var["name"].as_str().map(String::from))
+                .collect(),
+            env: method["type"] == "env_var",
+        }
+    }
 }
 
 /// The label of the option that lets the person write an answer.
@@ -385,6 +418,12 @@ pub struct State {
     /// A mode of the session has been requested, by the configuration or by
     /// the person.
     mode_asked: bool,
+    /// How the agent says it can be logged in, from `initialize`.
+    auth_methods: Vec<AuthMethod>,
+    /// `authenticate` requests made so far, one per method tried in order.
+    auth_attempts: usize,
+    /// An `authenticate` was accepted.
+    authenticated: bool,
 }
 
 impl Default for State {
@@ -413,6 +452,9 @@ impl Default for State {
             refuse: Vec::new(),
             cancel: Vec::new(),
             mode_asked: false,
+            auth_methods: Vec::new(),
+            auth_attempts: 0,
+            authenticated: false,
         }
     }
 }
@@ -488,11 +530,27 @@ impl State {
             }
             .to_string()
         });
+        let auth_required = message["error"]["code"] == -32000;
         let result = &message["result"];
         match kind {
             Sent::Initialize => match failure {
-                None => self.phase = Phase::NeedSession,
+                None => {
+                    self.auth_methods = result["authMethods"]
+                        .as_array()
+                        .into_iter()
+                        .flatten()
+                        .map(AuthMethod::parse)
+                        .collect();
+                    self.phase = Phase::NeedSession;
+                }
                 Some(text) => self.fail(text),
+            },
+            Sent::Authenticate => match failure {
+                None => {
+                    self.authenticated = true;
+                    self.phase = Phase::NeedSession;
+                }
+                Some(_) => self.next_login_or_fail(),
             },
             Sent::NewSession => match failure {
                 None => {
@@ -517,6 +575,9 @@ impl State {
                         .or_else(|| config_value(&result["configOptions"], "mode"));
                     self.phase = Phase::Ready;
                 }
+                // The agent asks for a login (code -32000): try the ways it
+                // offers that read the environment, in order.
+                Some(_) if auth_required && !self.authenticated => self.next_login_or_fail(),
                 Some(text) => self.fail(text),
             },
             Sent::Other => {
@@ -545,6 +606,40 @@ impl State {
                 }
             }
         }
+    }
+
+    /// The next way to log in, or the end of the session with what to do.
+    fn next_login_or_fail(&mut self) {
+        let tried = self.auth_attempts;
+        if self.auth_methods.iter().filter(|method| method.env).count() > tried {
+            self.phase = Phase::NeedAuth;
+            return;
+        }
+        let vars: Vec<&str> = self
+            .auth_methods
+            .iter()
+            .flat_map(|method| method.vars.iter().map(String::as_str))
+            .collect();
+        let others: Vec<&str> = self
+            .auth_methods
+            .iter()
+            .filter(|method| !method.env)
+            .map(|method| method.name.as_str())
+            .collect();
+        let mut text = String::from("The agent needs a login before it can start.");
+        if !vars.is_empty() {
+            text.push_str(&format!(
+                " Set {} in the environment of its command.",
+                vars.join(" or ")
+            ));
+        }
+        if !others.is_empty() {
+            text.push_str(&format!(
+                " Or log in on the machine with the agent's own tools ({}).",
+                others.join(", ")
+            ));
+        }
+        self.fail(text);
     }
 
     fn fail(&mut self, text: String) {
@@ -632,6 +727,11 @@ impl State {
                     "session/new" => {
                         self.sent.insert(number, Sent::NewSession);
                         self.phase = Phase::Opening;
+                    }
+                    "authenticate" => {
+                        self.sent.insert(number, Sent::Authenticate);
+                        self.auth_attempts += 1;
+                        self.phase = Phase::Authenticating;
                     }
                     "session/set_mode" => {
                         self.mode_asked = true;
@@ -1051,6 +1151,26 @@ impl State {
                         "clientInfo": {"name": "codeenv", "version": version},
                     }
                 }));
+            }
+            Phase::NeedAuth => {
+                // The methods that read the environment, one per request.
+                let method = self
+                    .auth_methods
+                    .iter()
+                    .filter(|method| method.env)
+                    .nth(self.auth_attempts)
+                    .map(|method| method.id.clone());
+                match method {
+                    Some(method) => {
+                        let id = self.allocate(Sent::Authenticate);
+                        self.phase = Phase::Authenticating;
+                        due.push(json!({
+                            "jsonrpc": "2.0", "id": id, "method": "authenticate",
+                            "params": {"methodId": method}
+                        }));
+                    }
+                    None => self.next_login_or_fail(),
+                }
             }
             Phase::NeedSession => {
                 let id = self.allocate(Sent::NewSession);
@@ -2382,5 +2502,144 @@ mod tests {
         let (mut state, media) = (State::default(), Media::new(None));
         open_with_modes(&mut state, &media);
         assert!(state.take_due("/work", "1", "").is_empty());
+    }
+
+    /// An agent that wants a login before it opens a session, as Codex does.
+    fn open_needing_login(state: &mut State, media: &Media) -> Vec<Value> {
+        let due = state.take_due("/work", "1", "");
+        feed(state, media, &[out(due[0].clone())]);
+        feed(
+            state,
+            media,
+            &[incoming(
+                json!({"id":1,"result":{"protocolVersion":1,"authMethods":[
+                {"id":"chatgpt","name":"Login with ChatGPT"},
+                {"type":"env_var","id":"codex-api-key","name":"Use CODEX_API_KEY",
+                    "vars":[{"name":"CODEX_API_KEY"}]},
+                {"type":"env_var","id":"openai-api-key","name":"Use OPENAI_API_KEY",
+                    "vars":[{"name":"OPENAI_API_KEY"}]}]}}),
+            )],
+        );
+        let due = state.take_due("/work", "1", "");
+        assert_eq!(due[0]["method"], "session/new");
+        feed(state, media, &[out(due[0].clone())]);
+        feed(
+            state,
+            media,
+            &[incoming(
+                json!({"id":2,"error":{"code":-32000,"message":"Authentication required"}}),
+            )],
+        );
+        due
+    }
+
+    #[test]
+    fn an_agent_that_wants_a_login_is_tried_with_its_environment_methods_in_order() {
+        let (mut state, media) = (State::default(), Media::new(None));
+        open_needing_login(&mut state, &media);
+        assert_eq!(state.phase, Phase::NeedAuth);
+        // The method that needs a person is skipped; the first of the
+        // environment comes first.
+        let due = state.take_due("/work", "1", "");
+        assert_eq!(due[0]["method"], "authenticate");
+        assert_eq!(due[0]["params"]["methodId"], "codex-api-key");
+        assert!(state.take_due("/work", "1", "").is_empty(), "asked once");
+        feed(&mut state, &media, &[out(due[0].clone())]);
+        // The agent does not have that variable: the next one is tried.
+        feed(
+            &mut state,
+            &media,
+            &[incoming(
+                json!({"id":3,"error":{"code":-32602,"message":"missing"}}),
+            )],
+        );
+        let due = state.take_due("/work", "1", "");
+        assert_eq!(due[0]["params"]["methodId"], "openai-api-key");
+        feed(&mut state, &media, &[out(due[0].clone())]);
+        feed(&mut state, &media, &[incoming(json!({"id":4,"result":{}}))]);
+        // Accepted: the session is asked for again, and opens.
+        let due = state.take_due("/work", "1", "");
+        assert_eq!(due[0]["method"], "session/new");
+        feed(&mut state, &media, &[out(due[0].clone())]);
+        feed(
+            &mut state,
+            &media,
+            &[incoming(json!({"id":5,"result":{"sessionId":"s1"}}))],
+        );
+        assert_eq!(state.phase, Phase::Ready);
+    }
+
+    #[test]
+    fn a_login_nobody_can_give_ends_the_session_with_what_to_do() {
+        let (mut state, media) = (State::default(), Media::new(None));
+        open_needing_login(&mut state, &media);
+        for (id, method) in [(3, "codex-api-key"), (4, "openai-api-key")] {
+            let due = state.take_due("/work", "1", "");
+            assert_eq!(due[0]["params"]["methodId"], method);
+            feed(&mut state, &media, &[out(due[0].clone())]);
+            feed(
+                &mut state,
+                &media,
+                &[incoming(
+                    json!({"id":id,"error":{"code":-32602,"message":"missing"}}),
+                )],
+            );
+        }
+        assert_eq!(state.phase, Phase::Failed);
+        let notice = state.notice.clone().unwrap();
+        assert!(
+            notice.contains("CODEX_API_KEY or OPENAI_API_KEY"),
+            "{notice}"
+        );
+        assert!(notice.contains("Login with ChatGPT"), "{notice}");
+    }
+
+    #[test]
+    fn a_login_that_does_not_help_is_not_tried_again_and_replays_the_same() {
+        let (mut state, media) = (State::default(), Media::new(None));
+        let records = |state: &mut State| {
+            open_needing_login(state, &media);
+            let due = state.take_due("/work", "1", "");
+            feed(state, &media, &[out(due[0].clone())]);
+            feed(state, &media, &[incoming(json!({"id":3,"result":{}}))]);
+            let due = state.take_due("/work", "1", "");
+            feed(state, &media, &[out(due[0].clone())]);
+            // Logged in, and the agent still refuses: the end.
+            feed(
+                state,
+                &media,
+                &[incoming(
+                    json!({"id":4,"error":{"code":-32000,"message":"Authentication required"}}),
+                )],
+            );
+        };
+        records(&mut state);
+        assert_eq!(state.phase, Phase::Failed);
+        assert_eq!(state.notice.as_deref(), Some("Authentication required"));
+        assert!(state.take_due("/work", "1", "").is_empty());
+    }
+
+    #[test]
+    fn another_error_of_session_new_is_not_a_login() {
+        let (mut state, media) = (State::default(), Media::new(None));
+        let due = state.take_due("/work", "1", "");
+        feed(&mut state, &media, &[out(due[0].clone())]);
+        feed(
+            &mut state,
+            &media,
+            &[incoming(json!({"id":1,"result":{"authMethods":[
+            {"type":"env_var","id":"k","name":"Key","vars":[{"name":"K"}]}]}}))],
+        );
+        let due = state.take_due("/work", "1", "");
+        feed(&mut state, &media, &[out(due[0].clone())]);
+        feed(
+            &mut state,
+            &media,
+            &[incoming(
+                json!({"id":2,"error":{"code":-32603,"message":"boom"}}),
+            )],
+        );
+        assert_eq!(state.phase, Phase::Failed);
+        assert_eq!(state.notice.as_deref(), Some("boom"));
     }
 }

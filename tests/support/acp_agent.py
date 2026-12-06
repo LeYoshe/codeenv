@@ -3,6 +3,7 @@ and stdout and asks for permission before it "runs" a tool. A message says
 what else it does: "run helper" starts a helper agent, "background helper" one that goes on, "ask me" asks a form of
 questions, "crash now" ends the program."""
 import json
+import os
 import sys
 import time
 
@@ -23,6 +24,7 @@ def prompt_text(params):
 
 mode = "default"
 pending = None
+logged_in = False
 
 
 def end_turn(ident, text):
@@ -87,8 +89,20 @@ for line in sys.stdin:
     message = json.loads(line)
     method, ident = message.get("method"), message.get("id")
     if method == "initialize":
-        send({"jsonrpc": "2.0", "id": ident,
-              "result": {"protocolVersion": 1, "agentCapabilities": {"loadSession": True}}})
+        result = {"protocolVersion": 1, "agentCapabilities": {"loadSession": True}}
+        if os.environ.get("ACP_NEED_LOGIN"):
+            result["authMethods"] = [
+                {"id": "browser", "name": "Login in a browser"},
+                {"type": "env_var", "id": "key", "name": "Use FAKE_KEY", "vars": [{"name": "FAKE_KEY"}]}]
+        send({"jsonrpc": "2.0", "id": ident, "result": result})
+    elif method == "authenticate":
+        if os.environ.get("FAKE_KEY"):
+            logged_in = True
+            send({"jsonrpc": "2.0", "id": ident, "result": {}})
+        else:
+            send({"jsonrpc": "2.0", "id": ident, "error": {"code": -32602, "message": "FAKE_KEY is not set"}})
+    elif method == "session/new" and os.environ.get("ACP_NEED_LOGIN") and not logged_in:
+        send({"jsonrpc": "2.0", "id": ident, "error": {"code": -32000, "message": "Authentication required"}})
     elif method == "session/new":
         send({"jsonrpc": "2.0", "id": ident, "result": {"sessionId": "s1", "modes": {
             "currentModeId": mode,

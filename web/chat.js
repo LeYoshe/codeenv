@@ -226,6 +226,8 @@
           break;
         case "ready":
           conversation.ready = message.value;
+          // The empty conversation says whether the agent is starting.
+          if (!conversation.turns.length && !conversation.draft.length) renderFeed();
           renderStatus();
           break;
         case "modes":
@@ -242,6 +244,7 @@
           break;
         case "notice":
           conversation.notice = message.text;
+          if (!conversation.turns.length && !conversation.draft.length) renderFeed();
           renderStatus();
           break;
         case "menu":
@@ -681,7 +684,12 @@
       following = nearBottom;
       const nodes = conversation.turns.flatMap((turn) => turnViews(turn));
       if (conversation.draft.length) nodes.push(...turnViews({ role: "assistant", parts: conversation.draft }, { live: true }));
-      if (!nodes.length) {
+      if (!nodes.length && acp) {
+        // An agent that does not start says why here, where it is seen.
+        if (conversation.notice) nodes.push(element("div", { class: "chat-empty error" }, svg("warn"), element("p", { class: "chat-empty-notice" }, conversation.notice)));
+        else if (!conversation.ready) nodes.push(element("div", { class: "chat-empty" }, element("span", { class: "spin" }), element("p", {}, "Starting the agent…")));
+        else nodes.push(element("div", { class: "chat-empty" }, svg("chat"), element("p", {}, "Write a message to start.")));
+      } else if (!nodes.length) {
         nodes.push(element("div", { class: "chat-empty" }, svg("chat"),
           element("p", {}, "No conversation yet."),
           element("p", { class: "muted" }, "Start an agent in this terminal (for example claude) and write to it here. Agents started before the view was enabled are not connected to it.")));

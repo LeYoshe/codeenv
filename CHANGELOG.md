@@ -72,6 +72,10 @@ particular version belongs here.
 
 - The tab strip no longer shows a vertical scrollbar on systems that always
   display scrollbars.
+- Renaming a session no longer ends by itself a few seconds later, and the
+  lists of sessions and ports are drawn again only when they changed, so a
+  click that began just before a refresh is not lost and a button armed to
+  confirm stays armed.
 
 ## 0.3.0 - 2026-11-27
 

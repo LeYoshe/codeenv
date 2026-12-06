@@ -150,6 +150,11 @@ async function waitFor(check, child, what) {
   await field.press('Enter');
   await page.locator('.tab.active .t-title', { hasText: 'Renamed' }).waitFor();
   await page.locator('#term-list li .title', { hasText: 'Renamed' }).waitFor();
+  // The lists are refreshed every few seconds, but drawn again only when they
+  // changed: a button of the list must not be replaced under the pointer.
+  await page.evaluate(() => document.querySelector('#term-list li').setAttribute('data-kept', '1'));
+  await page.waitForTimeout(9000);
+  assert.equal(await page.locator('#term-list li[data-kept]').count(), 1, 'an unchanged list is not drawn again');
   // The menu of a session has no "new session in this folder".
   await page.locator('.tab.active').click({ button: 'right' });
   await page.locator('#ctxmenu button', { hasText: 'Rename' }).waitFor();

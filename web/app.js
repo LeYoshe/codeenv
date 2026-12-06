@@ -1243,10 +1243,19 @@
 
   const SHELLS = new Set(["bash", "zsh", "fish", "sh", "dash", "ksh", "login", "-bash", "-zsh"]);
 
+  /** What the list showed last. The list is refreshed every few seconds: it
+   *  is drawn again only when what it shows changed. Drawing it anew replaces
+   *  its buttons, which loses a click that began before and a button armed
+   *  to confirm. */
+  let termListShown = "";
+
   function renderTermList() {
-    renderHome();
     // A name is being edited in the list: leave it be until it is done.
     if (state.renamingTerm && $("#term-list input")) return;
+    // `activity` and `pid` change without the list showing them.
+    const shown = JSON.stringify([state.active, state.terms.map(({ activity, pid, ...rest }) => rest)]);
+    if (shown === termListShown) return;
+    termListShown = shown;
     const ul = $("#term-list");
     $("#terms-count").textContent = state.terms.length || "";
     if (!state.terms.length) {
@@ -2562,8 +2571,13 @@
     renderPorts();
   }
 
+  let portsShown = "";
+
   function renderPorts() {
-    renderHome();
+    // Drawn again only when the ports changed, as the list of sessions is.
+    const shown = JSON.stringify(state.ports);
+    if (shown === portsShown) return;
+    portsShown = shown;
     const list = $("#port-list");
     $("#ports-count").textContent = state.ports.length || "";
     const canForward = forwardingEnabled();

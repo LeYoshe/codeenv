@@ -154,9 +154,16 @@ pub fn get(id: &str) -> Option<Arc<Pipe>> {
     PIPES.lock().unwrap().get(id).cloned()
 }
 
+/// The sessions that are open. One that is being closed is gone for the
+/// clients at once, even if its program takes a moment to end: nothing would
+/// tell them later.
 pub fn list() -> Vec<TerminalInfo> {
     let pipes: Vec<Arc<Pipe>> = PIPES.lock().unwrap().values().cloned().collect();
-    pipes.iter().map(|pipe| pipe.info()).collect()
+    pipes
+        .iter()
+        .filter(|pipe| !pipe.closing.load(Ordering::SeqCst))
+        .map(|pipe| pipe.info())
+        .collect()
 }
 
 pub fn create(request: CreateRequest) -> Result<String> {

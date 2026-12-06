@@ -262,9 +262,11 @@ async fn a_conversation_with_a_permission_survives_a_restart_of_the_server() {
     assert!(chat.working);
     assert_eq!(chat.turns.len(), 1, "the person's message is a turn");
     chat.say(json!({"t": "choose", "index": 0})).await;
-    chat.until("the answer", |chat| chat.turns.len() == 2 && !chat.working)
-        .await;
-    assert!(chat.menu.is_null());
+    // One batch of changes tells the end of the work before the end of the menu.
+    chat.until("the answer", |chat| {
+        chat.turns.len() == 2 && !chat.working && chat.menu.is_null()
+    })
+    .await;
     assert!(
         chat.texts().contains("You said: hello. |Permission: allow"),
         "{}",

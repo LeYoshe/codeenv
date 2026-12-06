@@ -70,15 +70,17 @@ Click a file to open it; double-click to focus the editor. Double-click a
 folder to open a terminal. Drag a file from the explorer into a terminal to
 insert its path.
 
-Closing a **terminal tab inside codeenv** keeps its process running, as does
-closing the browser tab. Reopen it from the terminal panel, or use **End
-terminal** there to stop it.
+Closing the tab of a session asks what you want: **Minimize** hides the tab
+and the session keeps running (as it does when you close the browser tab);
+reopen it from the Terminals panel. **End session** stops it, for everyone who
+has access to it. With nothing open, the main area lists the commands, the
+running sessions, the listening ports, and where the files are.
 
 | Shortcut | Action |
 |---|---|
-| `Alt+Shift+T` | New terminal in the selected folder (users who are not admins pick a command) |
+| `Alt+Shift+T` | New session: pick a command (admins can also pick a shell) |
 | `Alt+Shift+P` or `⌘K` on Mac | Command palette and file search |
-| `Alt+Shift+W` | Close the tab |
+| `Alt+Shift+W` | Close the tab (asks whether to minimize or end a session) |
 | `Alt+Shift+←/→` or `Alt+Shift+1…9` | Switch tabs |
 | `Alt+Shift+F` | Search file contents |
 | `Alt+Shift+E` | Focus the explorer |

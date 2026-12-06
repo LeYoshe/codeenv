@@ -36,6 +36,18 @@ particular version belongs here.
   - the session's mode, the context used, the cost and the plan's limits.
   A session whose agent stopped stays, with its conversation, until it is
   closed.
+- `acp_mode` on a command keeps its ACP sessions in a mode (for Claude,
+  `bypassPermissions`): it is asked when the session starts and the selector
+  is locked. The names of modes belong to each agent.
+- Closing the tab of a session asks whether to minimize it (it keeps running
+  and stays in the Terminals list) or to end it, for everyone.
+- `anywhere = false` on a command keeps it in its own `cwd`: the server ignores
+  any other folder, and it no longer appears in the menu of a folder. Commands
+  can have a `description`.
+- With nothing open, the main area is a home screen: the commands as cards,
+  the running sessions, the ports and where the files are. "New" (the `+` and
+  `Alt+Shift+T`) asks which command to start, for admins too, who also get a
+  shell card.
 - The text of conversations (the conversation view too) is larger by default,
   and **A−** / **A+** change its size. The browser keeps the choice.
 - `tools/browser/acp.cjs` checks the ACP page with a stand-in agent, in Chrome

@@ -706,6 +706,9 @@
       if (modeSelect.hidden) return;
       modeSelect.replaceChildren(...modes.available.map((mode) => element("option", { value: mode.id, title: mode.description }, mode.name)));
       modeSelect.value = modes.current;
+      // The configuration keeps the session in its mode.
+      modeSelect.disabled = !!modes.fixed;
+      modeSelect.title = modes.fixed ? "The mode of this session is set by the configuration" : "How often the agent asks before it acts";
     }
 
     const compact = (count) => (count >= 1e6 ? `${(count / 1e6).toFixed(1)}M` : count >= 1e3 ? `${Math.round(count / 1e3)}k` : String(count));

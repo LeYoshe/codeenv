@@ -69,7 +69,14 @@ browser ◄── WebSocket ──► codeenv ◄── unix socket ──► pt
   that runs in the foreground cannot be written to: the agent waits for it.
 - The **mode** of the session, from the list the agent offers (for Claude:
   Manual, Accept edits, Plan, Auto, Bypass permissions). It decides how often
-  the agent asks before it acts.
+  the agent asks before it acts. The names are the agent's own: the protocol
+  does not define them.
+  Set `acp_mode` on the command to start the session in a mode and keep it
+  there: codeenv asks for it once the session is open, the selector is locked,
+  and the server refuses any change. If the agent does not offer that mode,
+  its own default applies, and the selector stays locked. For Claude,
+  `acp_mode = "bypassPermissions"` is what `--dangerously-skip-permissions`
+  did: a command line flag of Claude Code does not reach the adapter.
 - The size of the text: larger than the rest of the page by default, with
   **A−** and **A+** at the top of the conversation (the percentage resets it).
   The choice is kept by the browser, for every conversation.

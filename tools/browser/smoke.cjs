@@ -124,7 +124,7 @@ const json = obj => frame(1, JSON.stringify(obj));
   await ui.goto(url);
   assert.equal(await ui.locator('html').getAttribute('lang'), 'en');
   assert.equal(await ui.locator('#buttons').getAttribute('aria-label'), 'Commands');
-  assert.equal(await ui.locator('#empty-new').textContent(), 'New terminal');
+  assert.equal(await ui.locator('#home-commands h2').textContent(), 'Commands');
   const missingTerminal = await ui.evaluate(async () => {
     const response = await fetch('/api/terminals/missing', { method: 'DELETE' });
     return { status: response.status, body: await response.json() };

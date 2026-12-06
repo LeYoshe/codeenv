@@ -168,8 +168,12 @@ positions to highlight.
 
 A terminal has `id`, `title`, `owner`, `created`, `cwd`, `command`, `clients`,
 `activity`, `pid`, `shared`, `agent` (the terminal runs a coding agent, so it
-has the [conversation view](chat.md)), and `acp` (an [ACP session](acp.md):
-there is no terminal, so `/ws` does not apply and the page uses `/chat`).
+has the [conversation view](chat.md)), `acp` (an [ACP session](acp.md):
+there is no terminal, so `/ws` does not apply and the page uses `/chat`), and
+`acp_mode` (the mode the command keeps the session in, empty if none).
+
+The `cwd` of `POST /api/terminals` is ignored for a command with
+`anywhere = false`: it runs in its own `cwd`.
 
 A terminal is private to its owner unless `shared` is true. Any user can
 attach to a shared terminal, type in it, rename it, or end it. Only the owner

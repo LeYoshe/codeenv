@@ -81,3 +81,16 @@ color = "#3fb950"
 # mode = "chat"
 # Without cwd, the command uses the folder selected in the explorer.
 # cwd = "~"
+# One line shown with the command on the home screen and in the new session
+# list.
+# description = "Claude Code in my projects"
+# By default a command can also run in any folder (right-click a folder in the
+# explorer). With anywhere = false it only runs in its cwd, which is then
+# required.
+# anywhere = false
+# For mode = "acp": the mode the agent is put in when the session starts and
+# stays in; nobody can change it. The name is the agent's own (for Claude,
+# "bypassPermissions", "plan", "acceptEdits", "auto" or "default"). If the agent
+# does not offer it, the agent's default applies. Without it, the person
+# chooses in the session.
+# acp_mode = "bypassPermissions"

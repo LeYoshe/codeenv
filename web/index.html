@@ -115,22 +115,47 @@
         <div class="empty-inner">
           <div class="empty-mark">&gt;_</div>
           <h1 id="empty-title">codeenv</h1>
-          <p class="muted">Open a terminal in an explorer folder, or run a command from the top bar.</p>
-          <div class="empty-actions">
-            <button class="primary-btn" id="empty-new">New terminal</button>
-            <button class="ghost-btn" id="empty-palette">Command palette</button>
+          <p class="muted">Nothing is open. Start a session from a command, go back to one that is running, or open a file.</p>
+          <div class="home-grid">
+            <section class="home-card wide" id="home-commands">
+              <h2>Commands</h2>
+              <p class="muted">Each command starts a session in its own folder. Commands that can run anywhere also appear when you right-click a folder in the explorer.</p>
+              <div class="cmd-cards" id="home-command-list"></div>
+            </section>
+            <section class="home-card" id="home-sessions">
+              <h2>Open sessions</h2>
+              <p class="muted">Sessions keep running when you close their tab or leave the page.</p>
+              <ul class="list" id="home-session-list"></ul>
+            </section>
+            <section class="home-card" id="home-ports">
+              <h2>Ports</h2>
+              <p class="muted">Servers started in a session appear here. Click one to open it.</p>
+              <ul class="list" id="home-port-list"></ul>
+            </section>
+            <section class="home-card wide" id="home-files">
+              <h2>Files</h2>
+              <p class="muted">The explorer is on the left. Click a file to open it, double-click to edit it, and right-click for more. Drop files or folders on the window to upload them to the selected folder.</p>
+              <div class="empty-actions left">
+                <button class="ghost-btn" id="home-upload">Upload files…</button>
+                <button class="ghost-btn" id="home-newfile">New file…</button>
+                <button class="ghost-btn" id="empty-palette">Command palette</button>
+              </div>
+            </section>
           </div>
-          <p class="muted small">Shortcuts work outside terminal and editor views. The keyboard button enables fullscreen to pass through keys reserved by the browser.</p>
-          <dl class="shortcuts">
-            <dt><kbd>Alt+Shift+T</kbd></dt><dd>New terminal (selected folder)</dd>
-            <dt><kbd>Alt+Shift+P</kbd></dt><dd>Palette: terminals, commands, ports</dd>
-            <dt><kbd>Alt+Shift+W</kbd></dt><dd>Close tab</dd>
-            <dt><kbd>Alt+Shift+←/→</kbd></dt><dd>Previous / next tab</dd>
-            <dt><kbd>Alt+Shift+1…9</kbd></dt><dd>Go to tab n</dd>
-            <dt><kbd>Alt+Shift+E</kbd></dt><dd>Focus explorer</dd>
-            <dt><kbd>Alt+Shift+F</kbd></dt><dd>Search files</dd>
-            <dt><kbd>Alt+Shift+B</kbd></dt><dd>Toggle sidebar</dd>
-          </dl>
+          <details class="shortcuts-box">
+            <summary>Keyboard shortcuts</summary>
+            <p class="muted small">Shortcuts work outside terminal and editor views. The keyboard button enables fullscreen to pass through keys reserved by the browser.</p>
+            <dl class="shortcuts">
+              <dt><kbd>Alt+Shift+T</kbd></dt><dd>New session (choose a command)</dd>
+              <dt><kbd>Alt+Shift+P</kbd></dt><dd>Palette: terminals, commands, ports</dd>
+              <dt><kbd>Alt+Shift+W</kbd></dt><dd>Close tab</dd>
+              <dt><kbd>Alt+Shift+←/→</kbd></dt><dd>Previous / next tab</dd>
+              <dt><kbd>Alt+Shift+1…9</kbd></dt><dd>Go to tab n</dd>
+              <dt><kbd>Alt+Shift+E</kbd></dt><dd>Focus explorer</dd>
+              <dt><kbd>Alt+Shift+F</kbd></dt><dd>Search files</dd>
+              <dt><kbd>Alt+Shift+B</kbd></dt><dd>Toggle sidebar</dd>
+            </dl>
+          </details>
         </div>
       </div>
       <div id="mobile-keys" hidden>
@@ -158,9 +183,15 @@
     <label>Command<textarea name="command" required rows="3" spellcheck="false" placeholder="e.g. npm run dev"></textarea>
       <small class="muted"><code>{name}</code> becomes the name you give when it starts, e.g. <code>claude --name {name}</code>.</small>
     </label>
+    <label>Description
+      <input name="description" maxlength="120" placeholder="optional, shown with the command">
+    </label>
     <label>Folder
       <input name="cwd" spellcheck="false" placeholder="empty = selected explorer folder">
       <small class="muted">Absolute, <code>~/…</code>, or relative to the root.</small>
+    </label>
+    <label class="check"><input type="checkbox" name="anywhere"> Can run in any folder
+      <small class="muted">Right-click a folder in the explorer to run it there. Without this, it only runs in its own folder, which is then required.</small>
     </label>
     <label>Opens as
       <select name="mode">
@@ -169,6 +200,10 @@
         <option value="acp">Conversation only (agent speaking ACP)</option>
       </select>
       <small class="muted">The conversation view is experimental. An ACP agent has no terminal.</small>
+    </label>
+    <label id="acp-mode-row">Agent mode
+      <input name="acp_mode" spellcheck="false" placeholder="empty = chosen in the session">
+      <small class="muted">The agent's own name for it (for Claude, <code>bypassPermissions</code>). Set, it is applied when the session starts and nobody can change it. If the agent does not offer it, the agent's default applies.</small>
     </label>
     <fieldset class="colors"><legend>Color</legend></fieldset>
     <div class="dialog-actions">
@@ -194,6 +229,31 @@
       <span class="spacer"></span>
       <button type="button" class="ghost-btn" id="session-cancel">Cancel</button>
       <button type="submit" class="primary-btn">Create</button>
+    </div>
+  </form>
+</dialog>
+
+<dialog id="choose-dialog">
+  <form method="dialog" id="choose-form">
+    <h2>New session</h2>
+    <p class="muted" id="choose-where"></p>
+    <div id="choose-list" class="cmd-cards"></div>
+    <div class="dialog-actions">
+      <span class="spacer"></span>
+      <button type="button" class="ghost-btn" id="choose-cancel">Cancel</button>
+    </div>
+  </form>
+</dialog>
+
+<dialog id="close-dialog">
+  <form method="dialog" id="close-form">
+    <h2 id="close-title">Close this session?</h2>
+    <p id="close-text"></p>
+    <div class="dialog-actions">
+      <button type="button" class="ghost-btn" id="close-cancel">Cancel</button>
+      <span class="spacer"></span>
+      <button type="button" class="danger-btn" id="close-end">End session</button>
+      <button type="button" class="primary-btn" id="close-hide">Minimize</button>
     </div>
   </form>
 </dialog>

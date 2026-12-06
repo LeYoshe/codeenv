@@ -236,7 +236,23 @@ async fn create_terminal(
     Extension(user): Extension<User>,
     Json(request): Json<CreateTerminal>,
 ) -> ApiResult<ptyd::TerminalInfo> {
-    let cwd = files::terminal_cwd(&app.root, &app.home, &request.cwd)
+    let button = match &request.button {
+        Some(id) => Some(find_button(&app, &user, id).await?),
+        None if app.is_admin(&user.email) => None,
+        None => {
+            return Err(ApiError(
+                StatusCode::FORBIDDEN,
+                "pick one of the commands".into(),
+            ));
+        }
+    };
+    // A command that does not run anywhere has its own folder: the one asked
+    // for is ignored, as the interface would not offer another.
+    let folder = match &button {
+        Some(button) if !button.anywhere => &button.cwd,
+        _ => &request.cwd,
+    };
+    let cwd = files::terminal_cwd(&app.root, &app.home, folder)
         .map_err(|e| bad_request(format!("{e:#}")))?;
     let title = if request.title.trim().is_empty() {
         cwd.file_name()
@@ -245,22 +261,14 @@ async fn create_terminal(
     } else {
         request.title
     };
-    let (command, mode) = match &request.button {
-        Some(id) => {
-            let button = find_button(&app, &user, id).await?;
-            // {name} stands for the session's name.
-            (
-                Some(button.command.replace("{name}", &shell_quote(&title))),
-                button.mode,
-            )
-        }
-        None if app.is_admin(&user.email) => (None, Mode::Terminal),
-        None => {
-            return Err(ApiError(
-                StatusCode::FORBIDDEN,
-                "pick one of the commands".into(),
-            ));
-        }
+    // {name} stands for the session's name.
+    let (command, mode, acp_mode) = match &button {
+        Some(button) => (
+            Some(button.command.replace("{name}", &shell_quote(&title))),
+            button.mode,
+            button.acp_mode.clone(),
+        ),
+        None => (None, Mode::Terminal, String::new()),
     };
     let agent = mode == Mode::Chat;
     let acp = mode == Mode::Acp;
@@ -294,13 +302,14 @@ async fn create_terminal(
             shared,
             agent: agent && app.chat.is_some(),
             acp,
+            acp_mode: &acp_mode,
             env: chat_env,
         })
         .await?;
     if acp {
         // Follow the session from its first record: the opening exchange
         // with the agent starts now.
-        app.acp.open(&id, &cwd.to_string_lossy());
+        app.acp.open(&id, &cwd.to_string_lossy(), &acp_mode);
     }
     let info = app
         .pty
@@ -689,7 +698,7 @@ async fn chat_ws(
     let terminal = visible_terminal(&app, &user, &id).await?;
     if terminal.acp {
         return Ok(ws.on_upgrade(move |socket| {
-            acp::view::serve(app, user.email, id, terminal.cwd, socket)
+            acp::view::serve(app, user.email, id, terminal.cwd, terminal.acp_mode, socket)
         }));
     }
     if app.chat.is_none() || !terminal.agent {
@@ -709,7 +718,10 @@ async fn chat_media(
     let terminal = visible_terminal(&app, &user, &id).await?;
     let found = if terminal.acp {
         Some(&app.acp)
-            .filter(|acp| acp.open(&id, &terminal.cwd).contains_media(&media))
+            .filter(|acp| {
+                acp.open(&id, &terminal.cwd, &terminal.acp_mode)
+                    .contains_media(&media)
+            })
             .and_then(|acp| acp.media().get(&media))
     } else {
         app.chat

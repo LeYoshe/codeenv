@@ -21,6 +21,8 @@ pub struct NewTerminal<'a> {
     pub agent: bool,
     /// An agent speaking ACP: it runs over pipes, without a terminal.
     pub acp: bool,
+    /// The mode the agent is kept in, from the configuration. Empty: free.
+    pub acp_mode: &'a str,
     /// Variables added to the terminal's environment.
     pub env: Vec<(String, String)>,
 }
@@ -232,6 +234,7 @@ impl PtyClient {
                 shared: terminal.shared,
                 agent: terminal.agent,
                 acp: terminal.acp,
+                acp_mode: terminal.acp_mode.into(),
                 cols: 120,
                 rows: 32,
             }))

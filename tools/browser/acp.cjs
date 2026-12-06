@@ -38,6 +38,7 @@ async function waitFor(check, child, what) {
   const workspace = path.join(temporary, 'workspace');
   const data = path.join(temporary, 'data');
   await fs.mkdir(workspace); await fs.mkdir(data);
+  await fs.mkdir(path.join(workspace, 'sub')); await fs.mkdir(path.join(workspace, 'pinned'));
   const probe = net.createServer();
   await new Promise(resolve => probe.listen(0, '127.0.0.1', resolve));
   const port = probe.address().port;
@@ -45,7 +46,7 @@ async function waitFor(check, child, what) {
   const url = `http://127.0.0.1:${port}`;
   const agent = path.join(repository, 'tests/support/acp_agent.py');
   const config = path.join(temporary, 'config.toml');
-  await fs.writeFile(config, `listen = "127.0.0.1:${port}"\nroot = ${JSON.stringify(workspace)}\ndata_dir = ${JSON.stringify(data)}\nshell = "/bin/sh"\n[auth]\nmode = "insecure"\nuser = "test@example.com"\n[[buttons]]\nname = "Fake agent"\nmode = "acp"\ncommand = ${JSON.stringify('python3 ' + agent)}\n`);
+  await fs.writeFile(config, `listen = "127.0.0.1:${port}"\nroot = ${JSON.stringify(workspace)}\ndata_dir = ${JSON.stringify(data)}\nshell = "/bin/sh"\n[auth]\nmode = "insecure"\nuser = "test@example.com"\n[[buttons]]\nname = "Fake agent"\nmode = "acp"\ndescription = "Answers and asks for permission"\ncommand = ${JSON.stringify('python3 ' + agent)}\n[[buttons]]\nname = "Pinned agent"\nmode = "acp"\nanywhere = false\ncwd = ${JSON.stringify(path.join(workspace, 'pinned'))}\ncommand = ${JSON.stringify('python3 ' + agent)}\n[[buttons]]\nname = "Fixed agent"\nmode = "acp"\nacp_mode = "bypassPermissions"\ncommand = ${JSON.stringify('python3 ' + agent)}\n`);
   const daemon = start(['ptyd', '--socket', path.join(data, 'ptyd.sock'), '--scrollback', '100']);
   await waitFor(() => daemon.log.includes('listening on'), daemon, 'The daemon');
   const server = start(['-c', config]);
@@ -56,8 +57,46 @@ async function waitFor(check, child, what) {
   const page = await browser.newPage({ viewport: { width: 1280, height: 800 } });
   const errors = [];
   page.on('pageerror', error => errors.push(error.message));
-  page.on('console', message => { if (message.type() === 'error') errors.push(message.text()); });
+  // Ending a session closes its WebSocket, which Safari reports in the console.
+  page.on('console', message => { if (message.type() === 'error' && !message.text().startsWith('WebSocket connection to')) errors.push(message.text()); });
   await page.goto(url);
+
+  // With nothing open, the screen says what can be started and where things are.
+  await page.locator('#empty:not([hidden]) .cmd-card', { hasText: 'Fake agent' }).waitFor();
+  assert.match(await page.locator('#home-command-list').textContent(), /Answers and asks for permission/, 'a command shows its description');
+  assert.equal(await page.locator('#home-command-list .cmd-card', { hasText: 'Shell' }).count(), 1, 'an admin can open a shell');
+  for (const section of ['Commands', 'Open sessions', 'Ports', 'Files']) await page.locator('.home-card h2', { hasText: section }).waitFor();
+  await page.screenshot({ path: path.join(temporary, 'home.png') });
+  // "New" asks which command to start.
+  await page.locator('#tab-new').click();
+  await page.locator('#choose-dialog[open] .cmd-card', { hasText: 'Pinned agent' }).waitFor();
+  assert.equal(await page.locator('#choose-list .cmd-card').count(), 4, 'three commands and a shell');
+  await page.screenshot({ path: path.join(temporary, 'choose.png') });
+  await page.keyboard.press('Escape');
+  await page.locator('#choose-dialog[open]').waitFor({ state: 'detached' });
+  // The command dialog has the new settings; the agent's mode only for ACP.
+  await page.locator('.cmd-btn.add').click();
+  assert.equal(await page.locator('#acp-mode-row').isVisible(), false);
+  await page.locator('#button-form select[name=mode]').selectOption('acp');
+  assert.equal(await page.locator('#acp-mode-row').isVisible(), true);
+  assert.equal(await page.locator('#button-form input[name=anywhere]').isChecked(), true, 'runs anywhere by default');
+  await page.screenshot({ path: path.join(temporary, 'command-dialog.png') });
+  await page.locator('#button-cancel').click();
+  // A command that does not run anywhere stays out of the folders' menu, and
+  // the server holds it to its folder.
+  await page.locator('.node.dir .name', { hasText: /^sub$/ }).click({ button: 'right' });
+  await page.locator('#ctxmenu button', { hasText: 'Fake agent' }).waitFor();
+  assert.equal(await page.locator('#ctxmenu button', { hasText: 'Pinned agent' }).count(), 0, 'not offered in a folder');
+  await page.keyboard.press('Escape');
+  const asked = await page.evaluate(async () => {
+    const me = await (await fetch('/api/me')).json();
+    const button = me.global_buttons.find(b => b.name === 'Pinned agent');
+    const response = await fetch('/api/terminals', { method: 'POST', headers: { 'content-type': 'application/json', origin: location.origin }, body: JSON.stringify({ button: button.id, cwd: 'sub', title: 'pinned' }) });
+    const terminal = await response.json();
+    await fetch('/api/terminals/' + terminal.id, { method: 'DELETE' });
+    return terminal.cwd;
+  });
+  assert.match(asked, /\/pinned$/, 'the folder asked for is ignored');
 
   // The command opens as a conversation. There is no terminal and no switch.
   await page.locator('.cmd-btn', { hasText: 'Fake agent' }).click();
@@ -146,6 +185,33 @@ async function waitFor(check, child, what) {
   await page.locator('.chat-feed', { hasText: 'Answers:' }).waitFor();
   await card.locator('.ask-answer').waitFor();
   assert.equal(await page.locator('.chat-menu:not([hidden])').count(), 0);
+  // A mode set by the configuration is applied, and the person cannot change it.
+  await page.locator('.cmd-btn', { hasText: 'Fixed agent' }).click();
+  await page.locator('#session-form input[name=label]').fill('Fixed');
+  await page.locator('#session-form .primary-btn').click();
+  const fixed = page.locator('.view.active .chat-session-mode');
+  await page.locator('.tab.active', { hasText: 'Fixed' }).waitFor();
+  await page.locator('.view.active .chat-session-mode:not([hidden])').waitFor();
+  assert.equal(await fixed.inputValue(), 'bypassPermissions');
+  assert.equal(await fixed.isDisabled(), true, 'the selector is locked');
+  // Closing its tab asks: minimizing keeps the session in the list.
+  await page.locator('.tab.active .t-close').click();
+  await page.locator('#close-dialog[open]').waitFor();
+  await page.locator('#close-hide').click();
+  await page.locator('.tab', { hasText: 'Fixed' }).waitFor({ state: 'detached' });
+  await page.locator('#term-list li', { hasText: 'Fixed' }).waitFor();
+  // It is still running: open it again, then end it.
+  await page.locator('#term-list li', { hasText: 'Fixed' }).click();
+  await page.locator('.tab', { hasText: 'Fixed' }).waitFor();
+  await page.locator('.tab.active .t-close').click();
+  await page.locator('#close-end').click();
+  await page.locator('.tab', { hasText: 'Fixed' }).waitFor({ state: 'detached' });
+  await page.locator('#term-list li', { hasText: 'Fixed' }).waitFor({ state: 'detached' });
+  // Cancelling closes nothing.
+  await page.locator('.tab.active .t-close').click();
+  await page.locator('#close-dialog[open]').waitFor();
+  await page.locator('#close-cancel').click();
+  await page.locator('.tab', { hasText: 'Agent' }).waitFor();
   // The text is larger by default, and its size can be changed and is kept.
   const sizeOf = () => page.locator('.chat-feed .md').first().evaluate(node => node.getBoundingClientRect().height / node.scrollHeight);
   assert.equal(await page.locator('.zoom-value').textContent(), '115%');

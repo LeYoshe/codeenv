@@ -106,6 +106,10 @@ pub struct CreateRequest {
     /// are ignored.
     #[serde(default)]
     pub acp: bool,
+    /// The mode the agent is put in at the start and stays in, set by the
+    /// configuration. Empty: the person chooses.
+    #[serde(default)]
+    pub acp_mode: String,
     pub cols: u16,
     pub rows: u16,
 }
@@ -137,6 +141,9 @@ pub struct TerminalInfo {
     /// A pipe session: an agent speaking ACP, without a terminal.
     #[serde(default)]
     pub acp: bool,
+    /// The mode fixed by the configuration, for a pipe session.
+    #[serde(default)]
+    pub acp_mode: String,
 }
 
 #[derive(Debug, Default, Serialize, Deserialize)]
@@ -797,6 +804,7 @@ fn terminal_info(session: &Session) -> TerminalInfo {
         shared: session.shared.load(Ordering::Relaxed),
         agent: session.agent,
         acp: false,
+        acp_mode: String::new(),
     }
 }
 

@@ -281,7 +281,7 @@
       this.tab = makeTab(this, {
         title: this.info()?.title || "terminal",
         cls: "connecting",
-        closeTitle: "Close tab (the terminal keeps running; end it from the Terminals list)",
+        closeTitle: "Close tab (minimize it or end the session)",
         onDblClick: (title) => startRename(this.id, title),
         onContextMenu: (e) => showTermMenu(e.clientX, e.clientY, this.id),
       });
@@ -473,7 +473,7 @@
       $("#views").append(this.el);
       this.tab = makeTab(this, {
         title: this.info()?.title || "agent",
-        closeTitle: "Close tab (the agent keeps running; end it from the Terminals list)",
+        closeTitle: "Close tab (minimize it or end the session)",
         onDblClick: (title) => startRename(this.id, title),
         onContextMenu: (e) => showTermMenu(e.clientX, e.clientY, this.id),
       });
@@ -992,13 +992,42 @@
     if (window.matchMedia("(max-width: 760px)").matches) document.body.classList.remove("sidebar-open");
   }
 
-  /** Closing a tab only hides it. A terminal keeps running until someone
-   *  ends it from the Terminals list, so it can be resumed later. */
-  function closeTab(id) {
+  /** Closing the tab of a session asks whether to minimize it (the tab goes,
+   *  the session keeps running and stays in the list) or to end it, which
+   *  ends it for everyone who has it open. Other tabs just close. */
+  async function closeTab(id) {
     const view = state.views.get(id);
     if (!view) return;
     if (view.dirty && !confirm(`“${basename(view.path)}” has unsaved changes. Close anyway?`)) return;
+    const terminal = view.kind === "term" || view.kind === "conversation" ? state.terms.find((x) => x.id === id) : null;
+    if (terminal) {
+      const choice = await askClose(terminal);
+      if (choice === "end") return killTerminal(id);
+      if (choice !== "hide") return;
+    }
     removeTab(id);
+  }
+
+  /** Resolves to "hide", "end", or null when cancelled. */
+  function askClose(terminal) {
+    const dialog = $("#close-dialog");
+    $("#close-title").textContent = `Close “${terminal.title}”?`;
+    $("#close-text").textContent = terminal.shared
+      ? "Minimize hides the tab; the session keeps running and stays in the list. End session stops it for everyone who has access to it."
+      : "Minimize hides the tab; the session keeps running and stays in the list. End session stops it.";
+    let result = null;
+    const finish = (value) => {
+      result = value;
+      dialog.close();
+    };
+    $("#close-hide").onclick = () => finish("hide");
+    $("#close-end").onclick = () => finish("end");
+    $("#close-cancel").onclick = () => dialog.close();
+    return new Promise((resolve) => {
+      dialog.addEventListener("close", () => resolve(result), { once: true });
+      dialog.showModal();
+      $("#close-hide").focus();
+    });
   }
 
   function removeTab(id) {
@@ -1047,7 +1076,7 @@
    *  shell and anyone else picks a command. The session ends with its
    *  command. */
   async function newTerminal(cwd = currentDir(), button = null, title = "") {
-    if (!button && !state.me.admin) return pickCommand(cwd);
+    if (!button && !state.me.admin) return startSession(cwd);
     const choice = await askSession({ cwd, title });
     if (!choice) return;
     if (choice.resume) {
@@ -1188,6 +1217,7 @@
   const SHELLS = new Set(["bash", "zsh", "fish", "sh", "dash", "ksh", "login", "-bash", "-zsh"]);
 
   function renderTermList() {
+    renderHome();
     const ul = $("#term-list");
     $("#terms-count").textContent = state.terms.length || "";
     if (!state.terms.length) {
@@ -1287,9 +1317,9 @@
         },
       },
       canShare && { label: terminal.shared ? "Make private" : "Share with everyone", icon: "share", run: () => setShared(id, !terminal.shared) },
-      terminal && { label: "New terminal in this folder", icon: "plus", run: () => newTerminal(terminal.cwd) },
+      terminal && { label: "New terminal in this folder", icon: "plus", run: () => startSession(terminal.cwd) },
       terminal && { label: "Copy folder path", icon: "copy", run: () => copyText(terminal.cwd) },
-      open && { label: "Close tab (terminal keeps running)", icon: "close", run: () => closeTab(id) },
+      open && { label: "Minimize tab (it keeps running)", icon: "close", run: () => removeTab(id) },
       "-",
       { label: "End terminal", icon: "trash", danger: true, run: () => killTerminal(id) },
     ]);
@@ -1693,7 +1723,8 @@
 
   function showFsMenu(x, y, path, isDir) {
     const dir = isDir ? path : parentOf(path);
-    const buttons = allButtons();
+    // Only the commands that can run in any folder are offered here.
+    const buttons = allButtons().filter(runsAnywhere);
     const active = state.views.get(state.active);
     const activeTerm = active?.kind === "term" ? active : null;
     showMenu(x, y, [
@@ -1786,23 +1817,105 @@
     return [...(state.me.global_buttons || []).map((button) => ({ ...button, global: true })), ...(state.me.buttons || [])];
   }
 
+  /** A command that does not run anywhere only has its own folder. */
+  const runsAnywhere = (button) => button.anywhere !== false;
+
   function runButton(button, dir) {
-    const cwd = button.cwd && dir === undefined ? button.cwd : dir ?? currentDir();
+    const cwd = !runsAnywhere(button) || (button.cwd && dir === undefined) ? button.cwd : dir ?? currentDir();
     newTerminal(cwd, button, button.name);
   }
 
-  /** What "new terminal" means without a shell: a menu of the commands. */
-  function pickCommand(cwd) {
+  /** A command as a card: its name, what it does and where it starts. */
+  function commandCard(button, onclick) {
+    const where = !button.cwd ? "Starts in the selected folder" : runsAnywhere(button) ? `Starts in ${prettyPath(button.cwd)}` : `Only in ${prettyPath(button.cwd)}`;
+    return element(
+      "button",
+      { type: "button", class: "cmd-card", style: { "--c": button.color || COLORS[0] }, title: button.command, onclick },
+      element("span", { class: "dot" }),
+      element(
+        "span",
+        { class: "cmd-main" },
+        element("b", {}, button.name, button.global ? icon("lock") : null),
+        element("span", { class: button.description ? "cmd-desc" : "cmd-desc cmd-code" }, button.description || button.command),
+        element("span", { class: "cmd-where" }, where),
+      ),
+    );
+  }
+
+  /** What an admin gets besides the commands: a plain shell. */
+  const SHELL_CARD = { name: "Shell", description: "A plain terminal", color: "#8b949e", command: "shell", cwd: "" };
+
+  /** "New": asks which command to start. `dir` is a folder the person chose;
+   *  without it, each command starts in its own folder. */
+  async function startSession(dir) {
     const buttons = allButtons();
-    if (!buttons.length) return toast("No commands are set up", "error");
-    if (buttons.length === 1) return runButton(buttons[0], cwd);
-    showMenu(Math.max(8, innerWidth / 2 - 110), innerHeight / 3, [
-      { section: `Run in ${basename(cwd)}/` },
-      ...buttons.map((b) => ({ label: b.name, color: b.color || COLORS[0], run: () => runButton(b, cwd) })),
-    ]);
+    if (!buttons.length && !state.me.admin) return toast("No commands are set up", "error");
+    const dialog = $("#choose-dialog");
+    $("#choose-where").textContent = dir
+      ? `In ${prettyPath(dir)}. A command that does not run anywhere starts in its own folder.`
+      : "Each command starts in its own folder.";
+    let choice = null;
+    const pick = (value) => {
+      choice = value;
+      dialog.close();
+    };
+    $("#choose-list").replaceChildren(
+      ...buttons.map((button) => commandCard(button, () => pick({ button }))),
+      ...(state.me.admin ? [commandCard(SHELL_CARD, () => pick({ shell: true }))] : []),
+    );
+    $("#choose-cancel").onclick = () => dialog.close();
+    await new Promise((resolve) => {
+      dialog.addEventListener("close", resolve, { once: true });
+      dialog.showModal();
+    });
+    if (!choice) return;
+    if (choice.shell) return newTerminal(dir ?? currentDir());
+    runButton(choice.button, dir);
+  }
+
+  /** The screen shown when nothing is open: what can be started, what runs,
+   *  and where the files and ports are. */
+  function renderHome() {
+    const commands = $("#home-command-list");
+    if (!commands || !state.me) return;
+    const cards = allButtons().map((button) => commandCard(button, () => runButton(button)));
+    if (state.me.admin) {
+      cards.push(commandCard(SHELL_CARD, () => newTerminal(currentDir())));
+      cards.push(element("button", { type: "button", class: "cmd-card add", onclick: () => editButton(null) }, element("b", {}, "+ New command")));
+    }
+    commands.replaceChildren(...(cards.length ? cards : [element("p", { class: "muted" }, "No commands are set up.")]));
+
+    $("#home-session-list").replaceChildren(
+      ...(state.terms.length
+        ? state.terms.map((terminal) =>
+            element(
+              "li",
+              { title: terminal.cwd, onclick: () => openTab(terminal.id) },
+              element("span", { class: `status-dot ${terminal.clients > 0 ? "attached" : ""}` }),
+              element("span", { class: "main" }, element("span", { class: "title" }, terminal.title), element("span", { class: "sub" }, terminalSubtitle(terminal))),
+              terminal.shared ? element("span", { class: "badge shared" }, "shared") : null,
+            ),
+          )
+        : [element("li", { class: "empty" }, "No session is running.")]),
+    );
+
+    const canForward = forwardingEnabled();
+    $("#home-port-list").replaceChildren(
+      ...(state.ports.length
+        ? state.ports.slice(0, 8).map((port) =>
+            element(
+              "li",
+              { title: canForward ? `Open ${portUrl(port.port)}` : "Port forwarding is not configured", onclick: () => canForward && openPort(port.port) },
+              element("span", { class: "port-num" }, `:${port.port}`),
+              element("span", { class: "main" }, element("span", { class: "title" }, port.process || "?")),
+            ),
+          )
+        : [element("li", { class: "empty" }, "No server is listening.")]),
+    );
   }
 
   function renderButtons() {
+    renderHome();
     const wrap = $("#buttons");
     const buttons = allButtons();
     wrap.replaceChildren(
@@ -1812,13 +1925,13 @@
           {
             class: "cmd-btn",
             style: { "--c": button.color || COLORS[0] },
-            title: `${button.command}\n\nFolder: ${button.cwd || "selected folder"}\nShift+click: run in selected folder\nRight-click: options`,
-            onclick: (e) => runButton(button, e.shiftKey ? currentDir() : undefined),
+            title: `${button.description ? `${button.description}\n\n` : ""}${button.command}\n\nFolder: ${button.cwd || "selected folder"}${runsAnywhere(button) ? "\nShift+click: run in selected folder" : ""}\nRight-click: options`,
+            onclick: (e) => runButton(button, e.shiftKey && runsAnywhere(button) ? currentDir() : undefined),
             oncontextmenu: (e) => {
               e.preventDefault();
               showMenu(e.clientX, e.clientY, [
                 { label: "Run", icon: "play", run: () => runButton(button) },
-                { label: `Run in ${basename(currentDir())}/`, icon: "play", run: () => runButton(button, currentDir()) },
+                runsAnywhere(button) && { label: `Run in ${basename(currentDir())}/`, icon: "play", run: () => runButton(button, currentDir()) },
                 "-",
                 !button.global && { label: "Edit", icon: "edit", run: () => editButton(button) },
                 state.me.admin && { label: "Duplicate", icon: "copy", run: () => editButton({ ...button, id: "", global: false, name: `${button.name} (copy)` }) },
@@ -1845,6 +1958,10 @@
     form.command.value = button?.command || "";
     form.cwd.value = button?.cwd || "";
     form.mode.value = button?.mode || "terminal";
+    form.description.value = button?.description || "";
+    form.anywhere.checked = button?.anywhere !== false;
+    form.acp_mode.value = button?.acp_mode || "";
+    syncAcpMode();
     const color = button?.color || COLORS[0];
     const colors = $(".colors", form);
     colors.replaceChildren(
@@ -1873,9 +1990,15 @@
     if (await saveButtons(state.me.buttons.filter((x) => x.id !== button.id))) toast(`“${button.name}” deleted`, "ok");
   }
 
+  /** The mode of an agent only means something for an ACP command. */
+  function syncAcpMode() {
+    $("#acp-mode-row").hidden = $("#button-form").mode.value !== "acp";
+  }
+
   function setupButtonDialog() {
     const dialog = $("#button-dialog");
     const form = $("#button-form");
+    form.mode.addEventListener("change", syncAcpMode);
     $("#button-cancel").onclick = () => dialog.close();
     $("#button-delete").onclick = async () => {
       if (editedButton) await deleteButton(editedButton);
@@ -1890,6 +2013,9 @@
         cwd: form.cwd.value.trim(),
         color: form.color.value,
         mode: form.mode.value,
+        description: form.description.value.trim(),
+        anywhere: form.anywhere.checked,
+        acp_mode: form.mode.value === "acp" ? form.acp_mode.value.trim() : "",
       };
       const list = editedButton ? state.me.buttons.map((x) => (x.id === editedButton.id ? button : x)) : [...state.me.buttons, button];
       if (await saveButtons(list)) dialog.close();
@@ -2405,6 +2531,7 @@
   }
 
   function renderPorts() {
+    renderHome();
     const list = $("#port-list");
     $("#ports-count").textContent = state.ports.length || "";
     const canForward = forwardingEnabled();
@@ -2531,7 +2658,7 @@
 
   function paletteSource(query) {
     const items = [
-      { kind: "Action", label: "New terminal", hint: prettyPath(currentDir()), run: () => newTerminal() },
+      { kind: "Action", label: "New terminal", hint: prettyPath(currentDir()), run: () => startSession() },
       { kind: "Action", label: "Search files", hint: "Alt+Shift+F", run: openSearch },
       state.me.admin && { kind: "Action", label: "New command…", run: () => editButton(null) },
       { kind: "Action", label: "New file…", hint: prettyPath(currentDir()), run: () => startCreate(currentDir(), false) },
@@ -2829,7 +2956,7 @@
     e.preventDefault();
     e.stopPropagation();
     if (e.code === "KeyK" || e.code === "KeyP") return openPalette();
-    if (e.code === "KeyT") return newTerminal();
+    if (e.code === "KeyT") return startSession();
     if (e.code === "KeyW") return state.active && closeTab(state.active);
     if (e.code === "KeyB") return toggleSidebar();
     if (e.code === "KeyF") return openSearch();
@@ -2906,9 +3033,10 @@
     $("#toggle-sidebar").onclick = toggleSidebar;
     $("#open-palette").onclick = openPalette;
     $("#empty-palette").onclick = openPalette;
-    $("#empty-new").onclick = () => newTerminal();
-    $("#tab-new").onclick = () => newTerminal();
-    $("#terms-new").onclick = () => newTerminal();
+    $("#tab-new").onclick = () => startSession();
+    $("#terms-new").onclick = () => startSession();
+    $("#home-upload").onclick = () => pickUpload(currentDir(), false);
+    $("#home-newfile").onclick = () => startCreate(currentDir(), false);
     $("#fs-refresh").onclick = refreshTree;
     $("#fs-hidden").onclick = toggleHidden;
     $("#fs-collapse").onclick = () => {

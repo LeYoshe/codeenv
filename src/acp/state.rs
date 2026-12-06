@@ -382,6 +382,9 @@ pub struct State {
     refuse: Vec<Value>,
     /// Forms we cannot show; each gets a cancelled reply.
     cancel: Vec<Value>,
+    /// A mode of the session has been requested, by the configuration or by
+    /// the person.
+    mode_asked: bool,
 }
 
 impl Default for State {
@@ -409,6 +412,7 @@ impl Default for State {
             sent: HashMap::new(),
             refuse: Vec::new(),
             cancel: Vec::new(),
+            mode_asked: false,
         }
     }
 }
@@ -630,6 +634,7 @@ impl State {
                         self.phase = Phase::Opening;
                     }
                     "session/set_mode" => {
+                        self.mode_asked = true;
                         self.sent.insert(number, Sent::Other);
                     }
                     "session/prompt" => {
@@ -1026,10 +1031,11 @@ impl State {
 
     // ------------------------------------------------------ what we owe
 
-    /// The messages to send now: the opening exchange, and a refusal for each
+    /// The messages to send now: the opening exchange, the mode the
+    /// configuration asks for, and a refusal for each
     /// request of the agent that we do not serve. Calling it again returns
     /// nothing new until the log changes.
-    pub fn take_due(&mut self, cwd: &str, version: &str) -> Vec<Value> {
+    pub fn take_due(&mut self, cwd: &str, version: &str, fixed_mode: &str) -> Vec<Value> {
         let mut due = Vec::new();
         match self.phase {
             Phase::NeedInitialize => {
@@ -1055,6 +1061,14 @@ impl State {
                 }));
             }
             _ => {}
+        }
+        // The mode the configuration keeps the session in, asked once the
+        // session is open. One the agent does not offer leaves its default.
+        if self.phase == Phase::Ready && !self.mode_asked && !fixed_mode.is_empty() {
+            self.mode_asked = true;
+            if self.mode.as_deref() != Some(fixed_mode) {
+                due.extend(self.set_mode(fixed_mode));
+            }
         }
         for id in std::mem::take(&mut self.cancel) {
             due.push(json!({"jsonrpc": "2.0", "id": id, "result": {"action": "cancel"}}));
@@ -1415,7 +1429,7 @@ mod tests {
     }
 
     fn open(state: &mut State, media: &Media) {
-        let due = state.take_due("/work", "1");
+        let due = state.take_due("/work", "1", "");
         assert_eq!(due[0]["method"], "initialize");
         feed(state, media, &[out(due[0].clone())]);
         feed(
@@ -1425,7 +1439,7 @@ mod tests {
                 json!({"jsonrpc":"2.0","id":1,"result":{"protocolVersion":1}}),
             )],
         );
-        let due = state.take_due("/work", "1");
+        let due = state.take_due("/work", "1", "");
         assert_eq!(due[0]["method"], "session/new");
         assert_eq!(due[0]["params"]["cwd"], "/work");
         feed(state, media, &[out(due[0].clone())]);
@@ -1488,12 +1502,12 @@ mod tests {
     fn the_opening_exchange_is_owed_once_and_ends_with_a_ready_session() {
         let (mut state, media) = (State::default(), Media::new(None));
         assert_eq!(state.phase, Phase::NeedInitialize);
-        let first = state.take_due("/work", "1");
+        let first = state.take_due("/work", "1", "");
         assert_eq!(first.len(), 1);
         // Nothing more is owed until the answer comes.
-        assert!(state.take_due("/work", "1").is_empty());
+        assert!(state.take_due("/work", "1", "").is_empty());
         feed(&mut state, &media, &[out(first[0].clone())]);
-        assert!(state.take_due("/work", "1").is_empty());
+        assert!(state.take_due("/work", "1", "").is_empty());
         open_from_initialize(&mut state, &media);
         assert_eq!(state.phase, Phase::Ready);
         assert_eq!(state.session_id.as_deref(), Some("s1"));
@@ -1505,7 +1519,7 @@ mod tests {
             media,
             &[incoming(json!({"jsonrpc":"2.0","id":1,"result":{}}))],
         );
-        let due = state.take_due("/work", "1");
+        let due = state.take_due("/work", "1", "");
         feed(state, media, &[out(due[0].clone())]);
         feed(
             state,
@@ -1580,7 +1594,7 @@ mod tests {
         assert_eq!(live.phase, Phase::Ready);
         // Nothing is owed after a replay: the log shows it all happened, and
         // the next message does not reuse an id.
-        assert!(replayed.take_due("/work", "1").is_empty());
+        assert!(replayed.take_due("/work", "1", "").is_empty());
         let message = replayed
             .prompt(vec![json!({"type":"text","text":"more"})])
             .unwrap();
@@ -1670,11 +1684,11 @@ mod tests {
                 json!({"jsonrpc":"2.0","id":4,"method":"fs/read_text_file","params":{}}),
             )],
         );
-        let due = state.take_due("/work", "1");
+        let due = state.take_due("/work", "1", "");
         assert_eq!(due.len(), 1);
         assert_eq!(due[0]["id"], 4);
         assert_eq!(due[0]["error"]["code"], -32601);
-        assert!(state.take_due("/work", "1").is_empty());
+        assert!(state.take_due("/work", "1", "").is_empty());
     }
 
     #[test]
@@ -1689,13 +1703,13 @@ mod tests {
                 out(json!({"jsonrpc":"2.0","id":4,"error":{"code":-32601,"message":"no"}})),
             ],
         );
-        assert!(state.take_due("/work", "1").is_empty());
+        assert!(state.take_due("/work", "1", "").is_empty());
     }
 
     #[test]
     fn a_failed_start_and_an_exit_leave_a_notice() {
         let (mut state, media) = (State::default(), Media::new(None));
-        let due = state.take_due("/work", "1");
+        let due = state.take_due("/work", "1", "");
         feed(&mut state, &media, &[out(due[0].clone())]);
         feed(
             &mut state,
@@ -1749,14 +1763,14 @@ mod tests {
     #[test]
     fn the_modes_of_a_session_can_be_changed_to_a_known_one() {
         let (mut state, media) = (State::default(), Media::new(None));
-        let due = state.take_due("/work", "1");
+        let due = state.take_due("/work", "1", "");
         feed(&mut state, &media, &[out(due[0].clone())]);
         feed(
             &mut state,
             &media,
             &[incoming(json!({"jsonrpc":"2.0","id":1,"result":{}}))],
         );
-        let due = state.take_due("/work", "1");
+        let due = state.take_due("/work", "1", "");
         feed(&mut state, &media, &[out(due[0].clone())]);
         feed(
             &mut state,
@@ -1856,7 +1870,7 @@ mod tests {
     #[test]
     fn the_client_offers_forms_and_nothing_else() {
         let mut state = State::default();
-        let due = state.take_due("/work", "1");
+        let due = state.take_due("/work", "1", "");
         assert_eq!(
             due[0]["params"]["clientCapabilities"],
             json!({"elicitation": {"form": {}}})
@@ -1952,10 +1966,10 @@ mod tests {
         let url = incoming(json!({"jsonrpc":"2.0","id":6,"method":"elicitation/create",
             "params":{"mode":"url","url":"https://example.com","message":"Sign in"}}));
         feed(&mut state, &media, &[url]);
-        let due = state.take_due("/work", "1");
+        let due = state.take_due("/work", "1", "");
         assert_eq!(due.len(), 2);
         assert_eq!(due[0]["result"], json!({"action":"cancel"}));
-        assert!(state.take_due("/work", "1").is_empty());
+        assert!(state.take_due("/work", "1", "").is_empty());
         // Replaying a log that holds our reply does not send it again.
         let (mut again, media) = ready_state();
         feed(
@@ -1966,7 +1980,7 @@ mod tests {
                 out(due[0].clone()),
             ],
         );
-        assert!(again.take_due("/work", "1").is_empty());
+        assert!(again.take_due("/work", "1", "").is_empty());
     }
 
     #[test]
@@ -2312,5 +2326,61 @@ mod tests {
         );
         assert_eq!(agent_id_in("nothing here"), None);
         assert_eq!(agent_id_in("agentId: "), None);
+    }
+
+    /// A session that offers two modes, opened and waiting for the log to be
+    /// caught up.
+    fn open_with_modes(state: &mut State, media: &Media) {
+        let due = state.take_due("/work", "1", "");
+        feed(state, media, &[out(due[0].clone())]);
+        feed(state, media, &[incoming(json!({"id":1,"result":{}}))]);
+        let due = state.take_due("/work", "1", "");
+        feed(state, media, &[out(due[0].clone())]);
+        feed(
+            state,
+            media,
+            &[incoming(json!({"id":2,"result":{"sessionId":"s1","modes":{
+                "currentModeId":"auto",
+                "availableModes":[
+                    {"id":"auto","name":"Auto","description":""},
+                    {"id":"bypassPermissions","name":"Bypass","description":""}]}}}))],
+        );
+    }
+
+    #[test]
+    fn the_mode_of_the_configuration_is_asked_once_the_session_is_open() {
+        let (mut state, media) = (State::default(), Media::new(None));
+        open_with_modes(&mut state, &media);
+        let due = state.take_due("/work", "1", "bypassPermissions");
+        assert_eq!(due.len(), 1);
+        assert_eq!(due[0]["method"], "session/set_mode");
+        assert_eq!(due[0]["params"]["modeId"], "bypassPermissions");
+        // Once, however often the session asks what it owes.
+        assert!(state.take_due("/work", "1", "bypassPermissions").is_empty());
+
+        // After a restart the log shows the request: it is not made again.
+        let mut again = State::default();
+        open_with_modes(&mut again, &media);
+        feed(&mut again, &media, &[out(due[0].clone())]);
+        assert!(again.take_due("/work", "1", "bypassPermissions").is_empty());
+    }
+
+    #[test]
+    fn a_mode_the_agent_does_not_offer_leaves_its_default() {
+        let (mut state, media) = (State::default(), Media::new(None));
+        open_with_modes(&mut state, &media);
+        assert!(state.take_due("/work", "1", "nonsense").is_empty());
+        assert_eq!(state.mode.as_deref(), Some("auto"));
+        // Nor is it asked later, if the agent started in the mode already.
+        let mut same = State::default();
+        open_with_modes(&mut same, &media);
+        assert!(same.take_due("/work", "1", "auto").is_empty());
+    }
+
+    #[test]
+    fn without_a_mode_of_the_configuration_nothing_is_asked() {
+        let (mut state, media) = (State::default(), Media::new(None));
+        open_with_modes(&mut state, &media);
+        assert!(state.take_due("/work", "1", "").is_empty());
     }
 }

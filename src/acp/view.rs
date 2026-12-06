@@ -105,8 +105,15 @@ struct Sent {
     helpers: HashMap<String, u64>,
 }
 
-pub async fn serve(app: Arc<App>, user: String, id: String, cwd: String, mut ws: WebSocket) {
-    let session = app.acp.open(&id, &cwd);
+pub async fn serve(
+    app: Arc<App>,
+    user: String,
+    id: String,
+    cwd: String,
+    acp_mode: String,
+    mut ws: WebSocket,
+) {
+    let session = app.acp.open(&id, &cwd, &acp_mode);
     // Subscribe first, so nothing between the snapshot and the first wake-up
     // is lost.
     let mut changed = session.subscribe();
@@ -156,8 +163,9 @@ pub async fn serve(app: Arc<App>, user: String, id: String, cwd: String, mut ws:
     }
 }
 
-fn modes_json(state: &State) -> Value {
-    json!({"available": state.modes, "current": state.mode})
+/// `fixed`: the configuration keeps the session in its mode.
+fn modes_json(state: &State, fixed: bool) -> Value {
+    json!({"available": state.modes, "current": state.mode, "fixed": fixed})
 }
 
 fn usage_json(state: &State) -> Value {
@@ -185,7 +193,7 @@ fn snapshot(session: &Session, sent: &mut Sent) -> String {
             usage: usage_json(state).to_string(),
             title: state.title.clone(),
             model: state.model.clone(),
-            modes: modes_json(state).to_string(),
+            modes: modes_json(state, session.mode_is_fixed()).to_string(),
             helpers: state
                 .helpers
                 .iter()
@@ -205,7 +213,7 @@ fn snapshot(session: &Session, sent: &mut Sent) -> String {
             "usage": usage_json(state),
             "title": state.title,
             "ready": sent.ready,
-            "modes": modes_json(state),
+            "modes": modes_json(state, session.mode_is_fixed()),
             "agents": state
                 .helpers
                 .iter()
@@ -259,9 +267,12 @@ fn changes(session: &Session, sent: &mut Sent) -> Vec<String> {
             messages.push(json!({"t": "usage", "usage": usage_json(state)}).to_string());
             sent.usage = usage;
         }
-        let modes = modes_json(state).to_string();
+        let modes = modes_json(state, session.mode_is_fixed()).to_string();
         if modes != sent.modes {
-            messages.push(json!({"t": "modes", "modes": modes_json(state)}).to_string());
+            messages.push(
+                json!({"t": "modes", "modes": modes_json(state, session.mode_is_fixed())})
+                    .to_string(),
+            );
             sent.modes = modes;
         }
         for (id, helper) in &state.helpers {
@@ -397,6 +408,7 @@ mod tests {
         let session = Session {
             id: "test".into(),
             cwd: "/".into(),
+            fixed_mode: String::new(),
             pty: crate::pty::PtyClient::for_test("/unused".into()),
             state: std::sync::Mutex::new(State::default()),
             generation: std::sync::atomic::AtomicU64::new(0),

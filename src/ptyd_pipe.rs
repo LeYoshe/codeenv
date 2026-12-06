@@ -56,6 +56,8 @@ static DIR: OnceLock<PathBuf> = OnceLock::new();
 pub struct Pipe {
     id: String,
     owner: String,
+    /// The mode the configuration keeps the agent in. Empty: free.
+    acp_mode: String,
     title: Mutex<String>,
     shared: AtomicBool,
     cwd: String,
@@ -217,6 +219,7 @@ pub fn create(request: CreateRequest) -> Result<String> {
     let pipe = Arc::new(Pipe {
         id: id.clone(),
         owner: request.owner,
+        acp_mode: request.acp_mode,
         title: Mutex::new(request.title),
         shared: AtomicBool::new(request.shared),
         cwd: request.cwd.to_string_lossy().into_owned(),
@@ -267,6 +270,7 @@ impl Pipe {
             shared: self.shared.load(Ordering::Relaxed),
             agent: false,
             acp: true,
+            acp_mode: self.acp_mode.clone(),
         }
     }
 
@@ -505,6 +509,9 @@ pub async fn attach(stream: UnixStream, pipe: Arc<Pipe>, from: u64) -> Result<()
 pub struct SavedPipe {
     id: String,
     owner: String,
+    /// Absent in the state of a daemon that predates it.
+    #[serde(default)]
+    acp_mode: String,
     title: String,
     shared: bool,
     cwd: String,
@@ -554,6 +561,7 @@ pub fn freeze() -> Result<Vec<SavedPipe>> {
             saved.push(SavedPipe {
                 id: pipe.id.clone(),
                 owner: pipe.owner.clone(),
+                acp_mode: pipe.acp_mode.clone(),
                 title: pipe.title.lock().unwrap().clone(),
                 shared: pipe.shared.load(Ordering::Relaxed),
                 cwd: pipe.cwd.clone(),
@@ -633,6 +641,7 @@ fn adopt(saved: SavedPipe) -> Result<()> {
     let pipe = Arc::new(Pipe {
         id: saved.id.clone(),
         owner: saved.owner,
+        acp_mode: saved.acp_mode,
         title: Mutex::new(saved.title),
         shared: AtomicBool::new(saved.shared),
         cwd: saved.cwd,
@@ -672,6 +681,7 @@ mod tests {
         let pipe = Arc::new(Pipe {
             id: "freeze-test".into(),
             owner: "test".into(),
+            acp_mode: String::new(),
             title: Mutex::new("test".into()),
             shared: AtomicBool::new(false),
             cwd: "/".into(),

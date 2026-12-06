@@ -34,7 +34,8 @@ impl Server {
             format!(
                 "listen = \"127.0.0.1:{port}\"\nroot = {root:?}\ndata_dir = {data:?}\nshell = \"/bin/sh\"\n\
                  [auth]\nmode = \"insecure\"\nuser = \"dev@example.com\"\n\
-                 [[buttons]]\nname = \"Fake agent\"\nmode = \"acp\"\ncommand = \"python3 {agent}\"\n",
+                 [[buttons]]\nname = \"Fake agent\"\nmode = \"acp\"\ncommand = \"python3 {agent}\"\n\
+                 [[buttons]]\nname = \"Fixed agent\"\nmode = \"acp\"\nacp_mode = \"bypassPermissions\"\ncommand = \"python3 {agent}\"\n",
                 root = dir.join("root"),
                 data = dir.join("data"),
                 agent = agent.display(),
@@ -507,6 +508,81 @@ async fn questions_helpers_and_a_session_that_ended() {
             .is_empty()
     );
 
+    drop(server);
+    stop_daemon(&dir);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[tokio::test]
+async fn a_mode_set_by_the_configuration_is_applied_and_cannot_be_changed() {
+    let dir = temporary("acp3");
+    let port = free_port();
+    let server = Server::start(&dir, port).await;
+    let id = server
+        .call(
+            reqwest::Method::POST,
+            "/api/terminals",
+            json!({"button": "global-1", "title": "Fixed"}),
+        )
+        .await["id"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    let mut chat = server.chat(&id).await;
+    chat.until("the mode of the configuration", |chat| {
+        chat.modes["current"] == "bypassPermissions"
+    })
+    .await;
+    assert_eq!(chat.modes["fixed"], true);
+    // The agent runs in that mode: it does not ask.
+    chat.say(json!({"t": "send", "text": "no menu", "files": []}))
+        .await;
+    chat.until("an answer without a menu", |chat| {
+        chat.texts().contains("Permission: bypass")
+    })
+    .await;
+    assert!(chat.menu.is_null());
+    // Changing it is refused.
+    chat.say(json!({"t": "mode", "id": "default"})).await;
+    chat.until("a refusal", |chat| {
+        chat.notice
+            .as_str()
+            .is_some_and(|notice| notice.contains("set by the configuration"))
+    })
+    .await;
+    assert_eq!(chat.modes["current"], "bypassPermissions");
+
+    // The server restarts: the session is still held to its mode.
+    drop(chat);
+    drop(server);
+    let server = Server::start(&dir, port).await;
+    let mut chat = server.chat(&id).await;
+    chat.until("the conversation again", |chat| chat.ready)
+        .await;
+    assert_eq!(chat.modes["fixed"], true);
+    assert_eq!(chat.modes["current"], "bypassPermissions");
+
+    // Another command of the same agent, without the setting, stays free.
+    let free = server
+        .call(
+            reqwest::Method::POST,
+            "/api/terminals",
+            json!({"button": "global-0", "title": "Free"}),
+        )
+        .await["id"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    let mut other = server.chat(&free).await;
+    other
+        .until("a free session", |chat| {
+            chat.modes["fixed"] == false && chat.modes["current"].is_string()
+        })
+        .await;
+    assert_eq!(other.modes["current"], "default");
+
+    drop(chat);
+    drop(other);
     drop(server);
     stop_daemon(&dir);
     let _ = std::fs::remove_dir_all(&dir);

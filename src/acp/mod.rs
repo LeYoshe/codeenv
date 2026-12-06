@@ -36,6 +36,8 @@ pub struct Acp {
 pub struct Session {
     id: String,
     cwd: String,
+    /// The mode the configuration keeps the agent in. Empty: the person chooses.
+    fixed_mode: String,
     pty: PtyClient,
     state: Mutex<State>,
     /// Counts the times the state was rebuilt from the whole log, so a view
@@ -61,7 +63,7 @@ impl Acp {
     }
 
     /// The session of terminal `id`, following its log from now on.
-    pub fn open(self: &Arc<Self>, id: &str, cwd: &str) -> Arc<Session> {
+    pub fn open(self: &Arc<Self>, id: &str, cwd: &str, fixed_mode: &str) -> Arc<Session> {
         let mut sessions = self.sessions.lock().unwrap();
         if let Some(session) = sessions.get(id) {
             return session.clone();
@@ -69,6 +71,7 @@ impl Acp {
         let session = Arc::new(Session {
             id: id.into(),
             cwd: cwd.into(),
+            fixed_mode: fixed_mode.into(),
             pty: self.pty.clone(),
             state: Mutex::new(State::default()),
             generation: AtomicU64::new(0),
@@ -84,7 +87,7 @@ impl Acp {
     pub async fn resume(self: &Arc<Self>) -> Result<()> {
         for terminal in self.pty.list_all().await? {
             if terminal.acp {
-                self.open(&terminal.id, &terminal.cwd);
+                self.open(&terminal.id, &terminal.cwd, &terminal.acp_mode);
             }
         }
         Ok(())
@@ -188,7 +191,15 @@ impl Session {
         .await
     }
 
+    /// Whether the person may not change the mode of the session.
+    pub fn mode_is_fixed(&self) -> bool {
+        !self.fixed_mode.is_empty()
+    }
+
     pub async fn set_mode(&self, mode: &str) -> Result<()> {
+        if self.mode_is_fixed() {
+            anyhow::bail!("The mode of this session is set by the configuration");
+        }
         let message = self.state.lock().unwrap().set_mode(mode);
         match message {
             Some(message) => self.send(vec![message]).await,
@@ -289,11 +300,11 @@ async fn read_log(acp: &Acp, session: &Session, offset: &mut u64) -> Result<Flow
 
 /// Sends what the conversation owes the agent.
 async fn drive(session: &Session) -> Result<()> {
-    let due = session
-        .state
-        .lock()
-        .unwrap()
-        .take_due(&session.cwd, env!("CARGO_PKG_VERSION"));
+    let due = session.state.lock().unwrap().take_due(
+        &session.cwd,
+        env!("CARGO_PKG_VERSION"),
+        &session.fixed_mode,
+    );
     session.send(due).await
 }
 
@@ -358,6 +369,7 @@ mod tests {
         let session = Arc::new(Session {
             id: "test".into(),
             cwd: "/".into(),
+            fixed_mode: String::new(),
             pty,
             state: Mutex::new(State::default()),
             generation: AtomicU64::new(0),
@@ -399,6 +411,7 @@ mod tests {
         let session = Session {
             id: "test".into(),
             cwd: "/".into(),
+            fixed_mode: String::new(),
             pty,
             state: Mutex::new(State::default()),
             generation: AtomicU64::new(0),

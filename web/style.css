@@ -678,6 +678,9 @@ details[open] > summary > .ci:last-child { transform: rotate(90deg); }
 .chip img { width: 24px; height: 24px; object-fit: cover; border-radius: 5px; }
 .chip button { height: 20px !important; min-width: 20px !important; padding: 0 !important; }
 .chat-acp .chat-badge { display: flex; align-items: center; gap: 12px; padding-right: 16px; }
+.chat-cwd { flex: none; display: inline-flex; align-items: center; gap: 5px; max-width: 40%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-family: var(--font-mono); color: var(--muted); }
+.chat-cwd .ci svg { width: 12px; height: 12px; }
+.chat-note { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .chat-zoom { margin-left: auto; display: flex; align-items: center; gap: 2px; }
 .chat-zoom button { height: 22px; min-width: 26px; padding: 0 6px; background: var(--bg); color: var(--text); border: 1px solid var(--border-strong); border-radius: var(--radius); font-size: 12px; }
 .chat-zoom button:disabled { opacity: .4; cursor: default; }

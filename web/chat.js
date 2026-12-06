@@ -17,6 +17,7 @@
     read: '<path d="M14 3H7a2 2 0 00-2 2v14a2 2 0 002 2h10a2 2 0 002-2V8z"/><path d="M14 3v5h5"/>',
     edit: '<path d="M12 20h9"/><path d="M16.5 3.5a2.1 2.1 0 013 3L7 19l-4 1 1-4z"/>',
     shell: '<path d="M4 17l6-5-6-5M12 19h8"/>',
+    folder: '<path d="M3 7a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z"/>',
     search: '<circle cx="11" cy="11" r="7"/><path d="M21 21l-4.3-4.3"/>',
     fetch: '<circle cx="12" cy="12" r="9"/><path d="M3 12h18M12 3a14 14 0 010 18M12 3a14 14 0 000 18"/>',
     agent: '<rect x="4" y="8" width="16" height="12" rx="3"/><path d="M12 4v4M9 14h.01M15 14h.01"/>',
@@ -43,9 +44,15 @@
 
   const MAX_OUTPUT = 20000;
 
+  /** The end of a long path is the part that tells folders apart. */
+  const shortPath = (path) => {
+    const parts = path.split("/");
+    return path.length > 36 && parts.length > 3 ? `…/${parts.slice(-2).join("/")}` : path;
+  };
+
   /** `acp`: the session of an agent that speaks ACP. It has no terminal, so
    *  the conversation is the only view. */
-  function mount({ container, id, element, toast, onMode, acp = false }) {
+  function mount({ container, id, element, toast, onMode, acp = false, cwd = "", cwdTitle = "" }) {
     const svg = (name) => element("span", { class: "ci", html: `<svg viewBox="0 0 24 24">${SVG[name] || SVG.tool}</svg>` });
     const modeKey = `chat-mode:${id}`;
     const storage = {
@@ -100,9 +107,12 @@
     const root = element(
       "div",
       { class: `chat${acp ? " chat-acp" : ""}`, hidden: true },
-      element("div", { class: "chat-badge" }, acp
-        ? "Experimental: this agent talks to codeenv through the Agent Client Protocol. There is no terminal."
-        : "Experimental view: rebuilt from the agent's traffic. The terminal is the reference.", zoomBox, modeSelect),
+      element("div", { class: "chat-badge" },
+        cwd ? element("span", { class: "chat-cwd", title: cwdTitle }, svg("folder"), shortPath(cwd)) : null,
+        element("span", { class: "chat-note" }, acp
+          ? "Experimental: this agent talks to codeenv through the Agent Client Protocol. There is no terminal."
+          : "Experimental view: rebuilt from the agent's traffic. The terminal is the reference."),
+        zoomBox, modeSelect),
       feed,
       agentsBox,
       status,

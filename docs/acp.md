@@ -80,6 +80,9 @@ browser ◄── WebSocket ──► codeenv ◄── unix socket ──► pt
 - The size of the text: larger than the rest of the page by default, with
   **A−** and **A+** at the top of the conversation (the percentage resets it).
   The choice is kept by the browser, for every conversation.
+- The folder the agent was started in, at the top of the conversation (the
+  end of a long path; the whole path is in its tooltip). It cannot change
+  during the session.
 - The context used, the cost, and the limits of the plan, as the agent
   reports them. They come from the protocol: the [gateway](chat.md) is not
   involved.

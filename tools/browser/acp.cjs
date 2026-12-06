@@ -133,6 +133,16 @@ async function waitFor(check, child, what) {
   console.log('fresh composer', JSON.stringify(fresh));
   await page.screenshot({ path: path.join(temporary, 'fresh.png') });
   assert.ok(fresh.sh <= fresh.h + 1 && fresh.sw <= fresh.w + 1, 'the empty box shows no scrollbar');
+  // The folder the agent was started in is shown, discreetly.
+  const folder = page.locator('.view.active .chat-cwd');
+  await folder.waitFor();
+  assert.match(await folder.textContent(), /^…\/workspace(\/sub)?$|\/workspace(\/sub)?$/, 'the end of the folder of the session');
+  assert.match(await folder.getAttribute('title'), /started in .*\/workspace/);
+  // The menu of a session has no "new session in this folder".
+  await page.locator('.tab.active').click({ button: 'right' });
+  await page.locator('#ctxmenu button', { hasText: 'Rename' }).waitFor();
+  assert.equal(await page.locator('#ctxmenu button', { hasText: 'New session' }).count(), 0);
+  await page.keyboard.press('Escape');
   await page.locator('.chat-input').fill('hello from the browser');
   await page.keyboard.press('Enter');
   await page.locator('.chat-menu .menu-title', { hasText: 'Allow Bash?' }).waitFor();

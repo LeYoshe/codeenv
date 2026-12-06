@@ -477,7 +477,10 @@
         onDblClick: (title) => startRename(this.id, title),
         onContextMenu: (e) => showTermMenu(e.clientX, e.clientY, this.id),
       });
-      this.chat = CodeenvChat.mount({ container: this.el, id, element, toast, acp: true });
+      // Where the agent was started: it cannot change that, and it is what its
+      // relative paths mean.
+      const cwd = this.info()?.cwd;
+      this.chat = CodeenvChat.mount({ container: this.el, id, element, toast, acp: true, cwd: cwd ? prettyPath(cwd) : "", cwdTitle: cwd ? `The agent was started in ${cwd}` : "" });
     }
 
     info() {
@@ -1317,7 +1320,6 @@
         },
       },
       canShare && { label: terminal.shared ? "Make private" : "Share with everyone", icon: "share", run: () => setShared(id, !terminal.shared) },
-      terminal && { label: "New session in this folder", icon: "plus", run: () => startSession(terminal.cwd) },
       terminal && { label: "Copy folder path", icon: "copy", run: () => copyText(terminal.cwd) },
       open && { label: "Minimize tab (it keeps running)", icon: "close", run: () => removeTab(id) },
       "-",

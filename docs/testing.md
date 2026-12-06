@@ -28,6 +28,10 @@ error states. See [browser checks](../tools/browser/README.md).
 The browser suite also checks that the chat keeps unsent text while disconnected,
 retains expanded tools during streaming, handles file drops without forwarding
 them to the terminal, and keeps other attachments when a removed upload fails.
+
+It also opens an ACP session with a stand-in agent and checks the permission
+menu, questions, helper agents, the box for writing to a background helper, and
+the size of the text.
 The gateway integration tests check image membership and sharing revocation.
 WebSocket tests cover revocation during the opening handshake, closure of an
 already connected terminal, and the absence of periodic access checks while idle.

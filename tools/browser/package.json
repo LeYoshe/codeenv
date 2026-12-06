@@ -3,7 +3,7 @@
   "private": true,
   "license": "MIT",
   "scripts": {
-    "test": "node smoke.cjs",
+    "test": "node smoke.cjs && node acp.cjs",
     "capture": "node capture.cjs"
   },
   "devDependencies": {

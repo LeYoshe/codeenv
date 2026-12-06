@@ -4,32 +4,47 @@ What changed in each version, and what to do when upgrading. The documents in
 `docs/` describe the current version only; anything that depends on a
 particular version belongs here.
 
-## Unreleased
+## 0.4.0 - 2026-12-06
 
 ### Upgrading
 
-- The daemon protocol is now 6. A running daemon of protocol 2 to 5 replaces
-  itself and keeps its terminals; the state file it passes on is version 2.
+- The daemon protocol is now 6. A running daemon of protocol 2 to 5 (so the one
+  of 0.3.0) replaces itself and keeps its terminals; the state file it passes on
+  is version 2.
+- A command now has a `mode`: `terminal` (the default), `chat` or `acp`.
+  `agent = true` still works and means `mode = "chat"`. 0.3.0 rejects `mode`:
+  to go back to it, remove `mode` from the commands of `config.toml`, and know
+  that it cannot read the personal commands saved by this version.
+- ACP sessions need an adapter on the machine; codeenv does not ship one. For
+  Claude Code, install
+  [`@agentclientprotocol/claude-agent-acp`](https://github.com/agentclientprotocol/claude-agent-acp)
+  and pin its version. See [docs/acp.md](docs/acp.md).
 
 ### Added
 
 - A command opens as a terminal, a terminal with the conversation view, or an
-  ACP session, with `mode = "terminal" | "chat" | "acp"` in `[[buttons]]`.
-  The command dialog has a selector for it. `agent = true` still works and
-  means `mode = "chat"`.
-- ACP sessions (experimental): an agent that speaks the Agent Client Protocol,
-  such as the Claude adapter `@agentclientprotocol/claude-agent-acp`, runs as
-  a conversation without a terminal. The agent is kept by the daemon with a
-  log of its messages, so it and its conversation survive restarts of codeenv.
-  The page shows permission requests (with the plan or the diff), the agent's
-  questions, helper agents under the call that started them (and a way to
-  write to those in the background), the session's
-  mode, the context used, the cost and the plan's limits. A session whose
-  agent stopped stays, with its conversation, until it is closed. Helpers that
-  work in the background are listed under the conversation, with a box to write
-  to them. The text of conversations is larger by default and its size can be
-  changed. See
-  [docs/acp.md](docs/acp.md).
+  ACP session, chosen by `mode` in `[[buttons]]` or in the command dialog.
+- ACP sessions (experimental): an agent that speaks the Agent Client Protocol
+  runs as a conversation without a terminal. The daemon keeps the agent and a
+  log of its messages, so the agent and its conversation survive restarts of
+  codeenv and of the daemon. The page shows:
+  - permission requests, with the plan or the diff the agent attaches;
+  - the agent's questions, as cards to answer with a click or in words;
+  - helper agents (sub-agents) under the call that started them, with their
+    report as its result; those that work in the background are also listed
+    under the conversation, with a box to write to them;
+  - the session's mode, the context used, the cost and the plan's limits.
+  A session whose agent stopped stays, with its conversation, until it is
+  closed.
+- The text of conversations (the conversation view too) is larger by default,
+  and **A−** / **A+** change its size. The browser keeps the choice.
+- `tools/browser/acp.cjs` checks the ACP page with a stand-in agent, in Chrome
+  or, with `BROWSER=webkit`, in Safari's engine.
+
+### Fixed
+
+- The tab strip no longer shows a vertical scrollbar on systems that always
+  display scrollbars.
 
 ## 0.3.0 - 2026-11-27
 

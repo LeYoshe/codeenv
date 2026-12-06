@@ -500,8 +500,7 @@
       if (helper) box.append(agentBody(tool, helper));
       if (tool.output) {
         for (const image of tool.output.images || []) box.append(picture(image));
-        // The text a helper agent's start returns is internal metadata.
-        if (tool.output.text && tool.kind !== "plan" && !inBackground(tool) && !(helper && /agentId:/.test(tool.output.text))) box.append(element("pre", { class: `code out${tool.output.error ? " error" : ""}` }, element("code", {}, clip(tool.output.text))));
+        if (tool.output.text && tool.kind !== "plan" && !inBackground(tool)) box.append(element("pre", { class: `code out${tool.output.error ? " error" : ""}` }, element("code", {}, clip(tool.output.text))));
       }
       return box;
     }

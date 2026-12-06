@@ -47,7 +47,7 @@ async function waitFor(check, child, what) {
   const url = `http://127.0.0.1:${port}`;
   const agent = path.join(repository, 'tests/support/acp_agent.py');
   const config = path.join(temporary, 'config.toml');
-  await fs.writeFile(config, `listen = "127.0.0.1:${port}"\nroot = ${JSON.stringify(workspace)}\ndata_dir = ${JSON.stringify(data)}\nshell = "/bin/sh"\n[auth]\nmode = "insecure"\nuser = "test@example.com"\n[[buttons]]\nname = "Fake agent"\nmode = "acp"\ndescription = "Answers and asks for permission"\ncommand = ${JSON.stringify('python3 ' + agent)}\n[[buttons]]\nname = "Pinned agent"\nmode = "acp"\nanywhere = false\ncwd = ${JSON.stringify(path.join(workspace, 'pinned'))}\ncommand = ${JSON.stringify('python3 ' + agent)}\n[[buttons]]\nname = "No key agent"\nmode = "acp"\ncommand = ${JSON.stringify('ACP_NEED_LOGIN=1 python3 ' + agent)}\n[[buttons]]\nname = "Fixed agent"\nmode = "acp"\nacp_mode = "bypassPermissions"\ncommand = ${JSON.stringify('python3 ' + agent)}\n[[buttons]]\nname = "Agent 2"\nmode = "acp"\ncommand = ${JSON.stringify('python3 ' + agent.replace('acp_agent.py', 'acp_agent_v2.py'))}\n`);
+  await fs.writeFile(config, `listen = "127.0.0.1:${port}"\nroot = ${JSON.stringify(workspace)}\ndata_dir = ${JSON.stringify(data)}\nshell = "/bin/sh"\n[auth]\nmode = "insecure"\nuser = "test@example.com"\n[[buttons]]\nname = "Fake agent"\nmode = "acp"\ndescription = "Answers and asks for permission"\ncommand = ${JSON.stringify('python3 ' + agent)}\n[[buttons]]\nname = "Pinned agent"\nmode = "acp"\nanywhere = false\ncwd = ${JSON.stringify(path.join(workspace, 'pinned'))}\ncommand = ${JSON.stringify('python3 ' + agent)}\n[[buttons]]\nname = "No key agent"\nmode = "acp"\ncommand = ${JSON.stringify('ACP_NEED_LOGIN=1 python3 ' + agent)}\n[[buttons]]\nname = "Fixed agent"\nmode = "acp"\nacp_mode = "bypassPermissions"\ncommand = ${JSON.stringify('python3 ' + agent)}\n`);
   const daemon = start(['ptyd', '--socket', path.join(data, 'ptyd.sock'), '--scrollback', '100']);
   await waitFor(() => daemon.log.includes('listening on'), daemon, 'The daemon');
   const server = start(['-c', config]);
@@ -86,7 +86,7 @@ async function waitFor(check, child, what) {
   // With nothing open, the screen says what can be started and where things are.
   await page.locator('#empty:not([hidden]) .cmd-card', { hasText: 'Fake agent' }).waitFor();
   assert.match(await page.locator('#home-command-list').textContent(), /Answers and asks for permission/, 'a command shows its description');
-  assert.equal(await page.locator('#home-command-list .cmd-card').count(), 5, 'the commands of the configuration, nothing else');
+  assert.equal(await page.locator('#home-command-list .cmd-card').count(), 4, 'the commands of the configuration, nothing else');
   assert.doesNotMatch(await page.locator('#home-command-list').textContent(), /python3/, 'the command line is not shown');
   assert.match(await page.locator('#home-command-list .cmd-card', { hasText: 'Fixed agent' }).textContent(), /conversation with a coding agent/i, 'a card without a description says what it opens');
   assert.equal(await page.locator('#home-command-list .cmd-card.add').count(), 0, 'no card to add a command');
@@ -96,7 +96,7 @@ async function waitFor(check, child, what) {
   // "New" asks which command to start.
   await page.locator('#tab-new').click();
   await page.locator('#choose-dialog[open] .cmd-card', { hasText: 'Pinned agent' }).waitFor();
-  assert.equal(await page.locator('#choose-list .cmd-card').count(), 5, 'the same commands');
+  assert.equal(await page.locator('#choose-list .cmd-card').count(), 4, 'the same commands');
   await page.screenshot({ path: path.join(temporary, 'choose.png') });
   await page.keyboard.press('Escape');
   await page.locator('#choose-dialog[open]').waitFor({ state: 'detached' });
@@ -235,9 +235,17 @@ async function waitFor(check, child, what) {
   const done = page.locator('.chat-feed .step', { hasText: 'Watch' });
   await done.waitFor();
   assert.equal(await done.evaluate(node => node.open), false, 'a closed line');
-  // A command started in the background says so, without the note meant for the agent.
+  // A command that goes on in the background is listed with its output and a
+  // Stop button, not in the text; once stopped, its call is in the text.
   await page.locator('.chat-input').fill('background command');
   await page.keyboard.press('Enter');
+  const row = panel.locator('.agent-row', { hasText: 'sleep 60' });
+  await row.waitFor();
+  await page.locator('.chat-status', { hasText: /^Ready/ }).waitFor();
+  await page.screenshot({ path: path.join(temporary, 'background-command.png') });
+  assert.equal(await page.locator('.chat-feed .step', { hasText: 'Wait a minute' }).count(), 0, 'the running command stays out of the text');
+  await row.locator('.agent-stop').click();
+  await row.waitFor({ state: 'detached' });
   const command = page.locator('.chat-feed .step', { hasText: 'Wait a minute' });
   await command.waitFor();
   assert.match(await command.locator('summary').textContent(), /Started in the background/);
@@ -326,22 +334,6 @@ async function waitFor(check, child, what) {
   await page.locator('.chat-input').fill('keep this message');
   await page.locator('.chat-input').press('Enter');
   assert.equal(await page.locator('.chat-input').inputValue(), 'keep this message');
-  // An agent of protocol 2 keeps a command in the background: the list under
-  // the conversation shows it, with a button to stop it.
-  await page.locator('.cmd-btn', { hasText: 'Agent 2' }).click();
-  await page.locator('#session-form input[name=label]').fill('Two');
-  await page.locator('#session-form .primary-btn').click();
-  await page.locator('.view.active .chat-status', { hasText: /^Ready/ }).waitFor();
-  await page.locator('.view.active .chat-input').fill('background command');
-  await page.locator('.view.active .chat-input').press('Enter');
-  const row = page.locator('.view.active .agent-row', { hasText: 'sleep 60' });
-  await row.waitFor();
-  // The turn is over: the conversation rests while the command goes on.
-  await page.locator('.view.active .chat-status', { hasText: /^Ready/ }).waitFor();
-  await page.screenshot({ path: path.join(temporary, 'background-command.png') });
-  assert.equal(await page.locator('.view.active .chat-feed .tool', { hasText: 'Terminal' }).count(), 0, 'the running command stays out of the text');
-  await row.locator('.agent-stop').click();
-  await row.waitFor({ state: 'detached' });
   assert.deepEqual(errors, []);
   console.log('PASS ACP session: conversation only, permission, answer, usage, helper, questions');
   console.log('Screenshots in', temporary);

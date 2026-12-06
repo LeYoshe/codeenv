@@ -47,15 +47,13 @@ browser ◄── WebSocket ──► codeenv ◄── unix socket ──► pt
   [Pipe sessions](protocol.md#pipe-sessions).
 - codeenv opens the session itself (`initialize`, then `session/new` in the
   command's folder) and sends each message of the person as `session/prompt`.
-- codeenv asks for protocol version 2 and follows the version the agent
-  answers with, which the log records, so a conversation is rebuilt the same
-  way after a restart. With version 2 the agent says itself whether it works
-  (`state_update`) and which commands and helpers go on in the background;
-  with version 1 codeenv has to guess from what it receives. Claude's adapter
-  (0.115 and later) and the current Codex adapter (`@agentclientprotocol/codex-acp`)
-  speak version 2. The parts only an adapter provides are named in
-  [What it shows](#what-it-shows): the markers `_claude/origin`,
-  `SubagentHandback` and `SendMessage` of Claude's adapter in version 1.
+- codeenv speaks ACP protocol version 2 and no other. An agent that answers
+  `initialize` with another version ends the session with a notice to update
+  its adapter. The agent says itself whether it works (`state_update`) and
+  which commands and helpers go on in the background. Claude's adapter (0.115
+  and later) and the current Codex adapter (`@agentclientprotocol/codex-acp`)
+  speak it. Version 1 was followed until 0.4.0 was prepared; it is in the
+  history of the repository.
 - The session appears in the Sessions list, can be shared, renamed and ended
   like a terminal, and follows the same visibility rules.
 
@@ -90,33 +88,27 @@ agent allows it.
   question at a time and returns whole. Other forms (text fields, links to
   open) are cancelled. If codeenv restarts while a question waits, the answers
   given so far are asked again.
-- Helper agents (sub-agents). The Claude adapter marks the tool calls of a
-  helper with the call that started it (`_meta.claudeCode.parentToolUseId`),
-  and its report arrives as a `SubagentHandback` call. The page keeps them
-  under the call that started the helper, as the [conversation view](chat.md)
-  does, and the report is the result of that call. The adapter does not stream
-  a helper's own text. A helper that works in the background is
-  not in the text while it works: it is listed under the conversation, with
-  what it does now, and can be written to from there. Its call comes back in
-  the text, with its report, once it is done. The protocol has no way to write
-  to a helper, so codeenv
-  asks the agent that started it to pass the message on with its own
-  `SendMessage` tool, which uses the name the agent gave the helper. A helper
-  that runs in the foreground cannot be written to: the agent waits for it.
-  A command the agent starts in the background is marked as such in the text.
-  When it ends, or a helper reports, the Claude adapter goes on by itself with
-  no message of yours to answer. The page shows it as working (with the Stop
-  button) until the adapter's own marker of the end of a turn
-  (`_claude/origin`), and what it wrote then becomes a turn of the
-  conversation. An agent that has no such marker is not shown as working in
-  that case, because nothing says when it stops.
-  With protocol version 1 the protocol does not say when it ends, so there is
-  no list of the commands that still run. With version 2 the agent lists the
-  commands and helpers that go on in the background (`state_update`): they
-  are shown under the conversation, a command with what it printed, and each
-  has a **Stop** button when the agent can cancel it (`terminal/cancel`,
-  `session/cancel` for a helper). The conversation rests (no Working, no Stop
-  at the bottom) while they run.
+- Helper agents (sub-agents). A helper is a session of its own, announced by
+  the agent (`subagent_update`), with its instructions and its report as
+  messages between the sessions. The page keeps it under a call in the
+  conversation, as the [conversation view](chat.md) does, with the helper's
+  steps inside, and the report is the result of that call. A helper that
+  works in the background is not in the text while it works: it is listed
+  under the conversation, with what it does now, and its call comes back in
+  the text, with its report, once it is done.
+- The work that goes on in the background. The agent lists the commands and
+  helpers that go on after its turn (`state_update`): they are shown under the
+  conversation, a command with what it printed, and each has a **Stop** button
+  when the agent can cancel it (`terminal/cancel`, `session/cancel` for a
+  helper). The conversation rests (no Working, no Stop at the bottom) while
+  they run, and works again when the agent goes on by itself. A command the
+  agent starts in the background is marked as such in the text once it is
+  listed no more (Claude marks it in the input of the call).
+- Writing to a helper that works in the background is specific to Claude's
+  adapter: the protocol has no way to do it, so codeenv asks the agent that
+  started it to pass the message on with its own `SendMessage` tool, naming
+  the helper by the id of its session. A helper of another agent has no box
+  to write to.
 - The **mode** of the session, from the list the agent offers (for Claude:
   Manual, Accept edits, Plan, Auto, Bypass permissions). It decides how often
   the agent asks before it acts. The names are the agent's own: the protocol

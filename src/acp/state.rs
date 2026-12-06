@@ -20,7 +20,7 @@ mod v2;
 
 use v2::Terminal;
 
-/// What the agent is doing for the person, in protocol 2: it says so itself.
+/// What the agent is doing for the person: it says so itself.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum Run {
     #[default]
@@ -164,10 +164,7 @@ impl ConfigOption {
             .into_iter()
             .flatten()
             .filter_map(|option| {
-                // `configId` in protocol 2, `id` in protocol 1.
-                let id = option["configId"]
-                    .as_str()
-                    .or_else(|| option["id"].as_str())?;
+                let id = option["configId"].as_str()?;
                 let choices: Vec<ConfigChoice> = option["options"]
                     .as_array()?
                     .iter()
@@ -442,8 +439,8 @@ impl Elicitation {
     }
 }
 
-/// Where the work of a helper agent (a sub-agent) stands. The agent reports
-/// its tool calls with the id of the call that started it.
+/// Where the work of a helper agent (a sub-agent) stands. The helper is a
+/// session of its own, which reports its work.
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct Helper {
     /// What the call that started it says it is for.
@@ -458,7 +455,7 @@ pub struct Helper {
     /// The name the agent that started it uses to write to it, known once the
     /// call returns.
     pub agent_id: Option<String>,
-    /// The agent lets the person stop it (protocol 2).
+    /// The agent lets the person stop it.
     pub cancelable: bool,
     /// The version of the state at its last change.
     pub rev: u64,
@@ -539,37 +536,28 @@ pub struct State {
     /// The settings the person may choose (model, effort…), as the agent
     /// last reported them.
     pub config: Vec<ConfigOption>,
-    /// The protocol the agent chose in `initialize`: 1 or 2.
-    pub protocol: u32,
     /// What the agent calls itself, to tell Claude's adapter from Codex's
     /// where they differ from the standard.
     agent_name: String,
-    /// Protocol 2: whether the agent works, as its last `state_update` said.
+    /// Whether the agent works, as its last `state_update` said.
     run: Run,
-    /// Protocol 2: the work that goes on in the background, as listed by the
+    /// The work that goes on in the background, as listed by the
     /// agent (terminals, helpers).
     background: Vec<Value>,
-    /// Protocol 2: the terminals the agent reports.
+    /// The terminals the agent reports.
     terminals: HashMap<String, Terminal>,
-    /// Protocol 2: the terminal of a tool call, by the id of the call.
+    /// The terminal of a tool call, by the id of the call.
     tool_terminals: HashMap<String, String>,
-    /// Protocol 2: messages of ours the agent has not echoed yet.
+    /// Messages of ours the agent has not echoed yet.
     echoes: usize,
-    /// Protocol 2: the messages of the person already shown, and the last
+    /// The messages of the person already shown, and the last
     /// message of someone else being written.
     echoed: HashSet<String>,
     foreign_message: Option<String>,
-    /// Protocol 2: the id of the message the draft is being written from.
+    /// The id of the message the draft is being written from.
     draft_message: Option<String>,
     /// The model and the effort of the configuration have been asked for.
     defaults_asked: bool,
-    /// The agent works on its own, outside any message of the person: a
-    /// background command ended, or a helper reported, and it went on. It is
-    /// told by the agent's own marker of where a turn ends.
-    autonomous: bool,
-    /// The agent marks the end of its turns (`_claude/origin`). Without that,
-    /// the end of work it starts by itself cannot be known.
-    marks_turns: bool,
     /// How the agent says it can be logged in, from `initialize`.
     auth_methods: Vec<AuthMethod>,
     /// `authenticate` requests made so far, one per method tried in order.
@@ -605,7 +593,6 @@ impl Default for State {
             cancel: Vec::new(),
             mode_asked: false,
             config: Vec::new(),
-            protocol: 1,
             agent_name: String::new(),
             run: Run::Idle,
             background: Vec::new(),
@@ -616,8 +603,6 @@ impl Default for State {
             foreign_message: None,
             draft_message: None,
             defaults_asked: false,
-            autonomous: false,
-            marks_turns: false,
             auth_methods: Vec::new(),
             auth_attempts: 0,
             authenticated: false,
@@ -647,10 +632,7 @@ impl State {
     }
 
     pub fn working(&self) -> bool {
-        if self.protocol >= 2 {
-            return self.run != Run::Idle;
-        }
-        self.autonomous || self.sent.values().any(|sent| *sent == Sent::Prompt)
+        self.run != Run::Idle
     }
 
     pub fn menu(&self) -> Option<Menu> {
@@ -680,12 +662,11 @@ impl State {
         match (method, message.get("id")) {
             (None, Some(id)) => self.answered(id, message),
             (Some(method), Some(id)) => self.requested(id, method, message),
-            (Some("session/update"), None) if self.protocol >= 2 => self.updated_v2(
+            (Some("session/update"), None) => self.updated_v2(
                 str_of(&message["params"], "sessionId"),
                 &message["params"]["update"],
                 media,
             ),
-            (Some("session/update"), None) => self.updated(&message["params"]["update"], media),
             _ => {}
         }
     }
@@ -700,8 +681,10 @@ impl State {
         let result = &message["result"];
         match kind {
             Sent::Initialize => match failure {
+                // Only protocol 2 is followed.
+                None if result["protocolVersion"] != 2 => self
+                    .fail("This agent does not speak ACP protocol 2: update its adapter.".into()),
                 None => {
-                    self.protocol = result["protocolVersion"].as_u64().unwrap_or(1) as u32;
                     self.agent_name = result["info"]["name"]
                         .as_str()
                         .or_else(|| result["agentInfo"]["name"].as_str())
@@ -729,23 +712,6 @@ impl State {
                     self.session_id = Some(str_of(result, "sessionId").to_string());
                     self.config = ConfigOption::parse_all(&result["configOptions"]);
                     self.model = current_model(result);
-                    self.modes = result["modes"]["availableModes"]
-                        .as_array()
-                        .map(|modes| {
-                            modes
-                                .iter()
-                                .map(|mode| Mode {
-                                    id: str_of(mode, "id").into(),
-                                    name: str_of(mode, "name").into(),
-                                    description: str_of(mode, "description").into(),
-                                })
-                                .collect()
-                        })
-                        .unwrap_or_default();
-                    self.mode = result["modes"]["currentModeId"]
-                        .as_str()
-                        .map(String::from)
-                        .or_else(|| config_value(&result["configOptions"], "mode"));
                     self.modes_from_config();
                     self.phase = Phase::Ready;
                 }
@@ -764,40 +730,14 @@ impl State {
                     self.modes_from_config();
                 }
             }
-            // Protocol 2: the answer only says the message was taken. The
-            // work, and its end, come as `state_update`s.
-            Sent::Prompt if self.protocol >= 2 => match failure {
-                Some(text) => self.notice = Some(text),
-                None => self.notice = None,
-            },
-            Sent::Prompt => {
-                self.flush_draft();
-                if let Some(text) = failure {
-                    self.notice = Some(text);
-                } else {
-                    self.notice = None;
-                    if result["stopReason"] == "cancelled" {
-                        self.stop_helpers();
-                        self.push_turn(Turn {
-                            role: Role::Assistant,
-                            parts: vec![Part::Event(Event {
-                                kind: EventKind::Interrupted,
-                                title: "Interrupted".into(),
-                                detail: String::new(),
-                            })],
-                        });
-                    }
-                    self.usage.last = result.get("usage").cloned();
-                }
-            }
+            // The answer only says the message was taken. The work, and its
+            // end, come as `state_update`s.
+            Sent::Prompt => self.notice = failure,
         }
     }
 
-    /// Protocol 2 has no list of modes: the mode is a setting like the others.
+    /// The mode is a setting like the others.
     fn modes_from_config(&mut self) {
-        if self.protocol < 2 {
-            return;
-        }
         if let Some(option) = self.config.iter().find(|option| option.category == "mode") {
             self.modes = option
                 .choices
@@ -866,18 +806,9 @@ impl State {
         let request = self.allocate(Sent::Other);
         Some(json!({
             "jsonrpc": "2.0", "id": request, "method": "session/set_config_option",
-            "params": self.config_params(&session, id, value)
+            // These settings are all lists of ids.
+            "params": {"sessionId": session, "configId": id, "type": "id", "value": value}
         }))
-    }
-
-    /// The parameters of a change of setting: protocol 2 names the kind of
-    /// value, and these settings are all lists of ids.
-    fn config_params(&self, session: &str, id: &str, value: &str) -> Value {
-        let mut params = json!({"sessionId": session, "configId": id, "value": value});
-        if self.protocol >= 2 {
-            params["type"] = json!("id");
-        }
-        params
     }
 
     /// The next way to log in, or the end of the session with what to do.
@@ -934,8 +865,7 @@ impl State {
             return;
         }
         let params = &message["params"];
-        // Protocol 2 says what the request is about in `subject`; protocol 1
-        // always had a tool call.
+        // `subject` says what the request is about.
         let command_call;
         let call = match params["subject"]["type"].as_str() {
             Some("tool_call") => &params["subject"]["toolCall"],
@@ -946,7 +876,7 @@ impl State {
                 });
                 &command_call
             }
-            _ => &params["toolCall"],
+            _ => &Value::Null,
         };
         // The call may be named by its id alone: what it does is in the call.
         let known;
@@ -975,10 +905,7 @@ impl State {
             body.push_str("\n\n");
             body.push_str(&detail);
         }
-        // The Claude adapter names the tool in `name`; others may use `_meta`.
-        let tool = call["name"]
-            .as_str()
-            .or_else(|| call["_meta"]["claudeCode"]["toolName"].as_str());
+        let tool = call["name"].as_str();
         let title = match tool {
             Some("ExitPlanMode") => "Ready to code?".to_string(),
             Some(tool) => format!("Allow {tool}?"),
@@ -1028,26 +955,29 @@ impl State {
                         self.sent.insert(number, Sent::NewSession);
                         self.phase = Phase::Opening;
                     }
-                    "authenticate" | "auth/login" => {
+                    "auth/login" => {
                         self.sent.insert(number, Sent::Authenticate);
                         self.auth_attempts += 1;
                         self.phase = Phase::Authenticating;
                     }
                     "session/set_config_option" => {
                         self.defaults_asked = true;
+                        let id = str_of(&message["params"], "configId");
+                        if self
+                            .config
+                            .iter()
+                            .any(|option| option.id == id && option.category == "mode")
+                        {
+                            self.mode_asked = true;
+                        }
                         self.sent.insert(number, Sent::Other);
                     }
-                    "terminal/cancel" | "tool_call/cancel" => {
-                        self.sent.insert(number, Sent::Other);
-                    }
-                    "session/set_mode" => {
-                        self.mode_asked = true;
+                    "terminal/cancel" => {
                         self.sent.insert(number, Sent::Other);
                     }
                     "session/prompt" => {
                         self.sent.insert(number, Sent::Prompt);
-                        self.autonomous = false;
-                        // The agent echoes it (protocol 2): shown once.
+                        // The agent echoes it: shown once.
                         self.echoes += 1;
                         self.draft_message = None;
                         self.flush_draft();
@@ -1099,7 +1029,6 @@ impl State {
         self.permissions.clear();
         self.elicitations.clear();
         self.stop_helpers();
-        self.autonomous = false;
         self.run = Run::Idle;
         self.background.clear();
         self.phase = Phase::Ended;
@@ -1130,55 +1059,23 @@ impl State {
         }
     }
 
-    /// A `session/update` notification.
-    fn updated(&mut self, update: &Value, media: &Media) {
-        let kind = str_of(update, "sessionUpdate");
-        // Output with no message of the person to answer: the agent went on
-        // by itself. Only an agent that marks the end of its turns can say
-        // when it stops, so only then is it shown as working.
-        if self.protocol < 2
-            && self.marks_turns
-            && !self.working()
-            && matches!(
-                kind,
-                "agent_message_chunk" | "agent_thought_chunk" | "tool_call"
-            )
-        {
-            self.autonomous = true;
-        }
-        match kind {
-            "agent_message_chunk" => self.append_text(update, media, false),
-            "agent_thought_chunk" => self.append_text(update, media, true),
-            "tool_call" => self.tool_called(update, media, parent_of(update)),
-            "tool_call_update" => self.update_tool(update, media),
-            "plan" => self.set_plan(update),
+    /// The `session/update` notifications that are the same in every session.
+    fn updated(&mut self, update: &Value) {
+        match str_of(update, "sessionUpdate") {
             "usage_update" => {
                 self.usage.used = update["used"].as_u64().or(self.usage.used);
                 self.usage.size = update["size"].as_u64().or(self.usage.size);
                 if let Some(cost) = update.get("cost") {
                     self.usage.cost = Some(cost.clone());
                 }
+                // Claude's adapter says the plan's limits and the model here.
                 if let Some(windows) = update["_meta"]["_claude/rateLimit"].get("unifiedWindows") {
                     self.usage.limits = Some(windows.clone());
                 }
                 if let Some(model) = update["_meta"]["_claude/model"].as_str() {
                     self.model = Some(model.to_string());
                 }
-                // The last update of a turn says who started it.
-                if update["_meta"]["_claude/origin"].is_object() {
-                    self.marks_turns = true;
-                    if std::mem::take(&mut self.autonomous) {
-                        self.flush_draft();
-                    }
-                }
             }
-            "current_mode_update" => {
-                if let Some(mode) = update["currentModeId"].as_str() {
-                    self.mode = Some(mode.to_string());
-                }
-            }
-            // The Claude adapter reports a change of mode (and of model) this
-            // way, with all the options of the session.
             "config_option_update" => {
                 let options = &update["configOptions"];
                 self.config = ConfigOption::parse_all(options);
@@ -1223,9 +1120,6 @@ impl State {
     }
 
     fn tool_called(&mut self, update: &Value, media: &Media, owner: Option<&str>) {
-        if self.handed_back(update) {
-            return;
-        }
         let id = str_of(update, "toolCallId");
         let mut part = tool_part(id, &tool_name(update), update["rawInput"].clone());
         if let Part::Tool(tool) = &mut part
@@ -1243,53 +1137,16 @@ impl State {
         {
             tool.kind = kind;
         }
-        let starts_helper = matches!(&part, Part::Tool(tool) if tool.kind == ToolKind::Agent);
         match owner {
             // A call of a helper agent belongs to it, not to the conversation.
             Some(parent) => {
                 let version = self.version;
-                let helper = self.helper(parent);
+                let helper = self.ensure_child(parent);
                 helper.parts.push(part);
                 helper.rev = version;
             }
             None => self.draft.push(part),
         }
-        if starts_helper {
-            self.helper(id);
-            self.sync_helper(id);
-        }
-    }
-
-    /// The helper started by call `id`, created when first seen.
-    fn helper(&mut self, id: &str) -> &mut Helper {
-        let version = self.version;
-        self.helpers
-            .entry(id.to_string())
-            .or_insert_with(|| Helper {
-                working: true,
-                rev: version,
-                ..Helper::default()
-            })
-    }
-
-    /// A helper agent hands its report to the agent that started it, with a
-    /// call of its own. It is not shown as a step: the report becomes the
-    /// result of the call that started the helper.
-    fn handed_back(&mut self, update: &Value) -> bool {
-        if tool_name(update) != "SubagentHandback" {
-            return false;
-        }
-        if let (Some(parent), Some(report)) =
-            (parent_of(update), update["rawInput"]["message"].as_str())
-        {
-            let version = self.version;
-            let helper = self.helper(parent);
-            helper.report = Some(report.to_string());
-            helper.working = false;
-            helper.rev = version;
-            self.apply_report(parent);
-        }
-        true
     }
 
     /// Puts what the helper reported as the result of the call that started it.
@@ -1311,42 +1168,6 @@ impl State {
             output.text = report;
             self.changed_at(&place);
         }
-    }
-
-    /// Follows the call that started a helper: its instructions, and its end.
-    fn sync_helper(&mut self, id: &str) {
-        let Some(place) = self.place_of(id, None) else {
-            return;
-        };
-        let version = self.version;
-        let Some(Part::Tool(tool)) = self.part_at(&place, id) else {
-            return;
-        };
-        let prompt = str_of(&tool.input, "prompt").to_string();
-        let title = tool.summary.clone();
-        let finished = tool.output.is_some();
-        let result = tool
-            .output
-            .as_ref()
-            .map_or("", |output| output.text.as_str());
-        let agent_id = agent_id_in(result);
-        // A helper that runs in the background goes on after its call returns:
-        // its report says it is done.
-        let background =
-            tool.input["run_in_background"] == true || result.starts_with("Async agent launched");
-        if let Some(helper) = self.helpers.get_mut(id) {
-            helper.prompt = prompt;
-            helper.title = title;
-            helper.background = background;
-            if agent_id.is_some() {
-                helper.agent_id = agent_id;
-            }
-            if finished && !background {
-                helper.working = false;
-            }
-            helper.rev = version;
-        }
-        self.apply_report(id);
     }
 
     /// No helper works any more: the turn was cancelled, or the agent ended.
@@ -1443,24 +1264,15 @@ impl State {
         }
     }
 
-    fn update_tool(&mut self, update: &Value, media: &Media) {
-        if self.handed_back(update) {
-            return;
-        }
+    fn update_tool(&mut self, owner: Option<&str>, update: &Value, media: &Media) {
         let id = str_of(update, "toolCallId");
-        let Some(place) = self.place_of(id, parent_of(update)) else {
+        let Some(place) = self.place_of(id, owner) else {
             return;
         };
         if let Some(part) = self.part_at(&place, id) {
             change_tool(part, update, media);
         }
         self.changed_at(&place);
-        self.sync_helper(id);
-    }
-
-    /// The agent's plan is a task list, shown as the one of Claude Code.
-    fn set_plan(&mut self, update: &Value) {
-        self.set_plan_entries(&update["entries"]);
     }
 
     fn set_plan_entries(&mut self, entries: &Value) {
@@ -1498,17 +1310,12 @@ impl State {
                 self.phase = Phase::Initializing;
                 due.push(json!({
                     "jsonrpc": "2.0", "id": id, "method": "initialize",
-                    // Protocol 2 is asked for; an agent that only speaks 1 answers
-                    // with 1 and reads the fields of that version. Each version
-                    // has its own names for the same two things, so both are
-                    // sent. Nothing is offered but forms, for the questions the
-                    // agent asks: it uses its own tools.
+                    // Nothing is offered but forms, for the questions the agent
+                    // asks: it uses its own tools.
                     "params": {
                         "protocolVersion": 2,
                         "info": {"name": "codeenv", "version": version},
                         "capabilities": {"elicitation": {"form": {}}},
-                        "clientCapabilities": {"elicitation": {"form": {}}},
-                        "clientInfo": {"name": "codeenv", "version": version},
                     }
                 }));
             }
@@ -1524,13 +1331,8 @@ impl State {
                     Some(method) => {
                         let id = self.allocate(Sent::Authenticate);
                         self.phase = Phase::Authenticating;
-                        let login = if self.protocol >= 2 {
-                            "auth/login"
-                        } else {
-                            "authenticate"
-                        };
                         due.push(json!({
-                            "jsonrpc": "2.0", "id": id, "method": login,
+                            "jsonrpc": "2.0", "id": id, "method": "auth/login",
                             "params": {"methodId": method}
                         }));
                     }
@@ -1589,25 +1391,17 @@ impl State {
 
     /// The person picked another mode for the session.
     pub fn set_mode(&mut self, mode: &str) -> Option<Value> {
-        let session = self.session_id.clone()?;
         if self.phase != Phase::Ready || !self.modes.iter().any(|known| known.id == mode) {
             return None;
         }
-        // Protocol 2 has no `session/set_mode`: the mode is a setting.
-        if self.protocol >= 2 {
-            let id = self
-                .config
-                .iter()
-                .find(|option| option.category == "mode")?
-                .id
-                .clone();
-            return self.set_config(&id, mode);
-        }
-        let id = self.allocate(Sent::Other);
-        Some(json!({
-            "jsonrpc": "2.0", "id": id, "method": "session/set_mode",
-            "params": {"sessionId": session, "modeId": mode}
-        }))
+        // The mode is a setting.
+        let id = self
+            .config
+            .iter()
+            .find(|option| option.category == "mode")?
+            .id
+            .clone();
+        self.set_config(&id, mode)
     }
 
     /// The person picked option `index` of the permission menu.
@@ -1687,26 +1481,6 @@ enum Place {
     Helper(String),
 }
 
-/// The name of a helper agent in the result of the call that started it:
-/// `agentId: …` when it runs in the background, `a message from "…"` when it
-/// has reported.
-fn agent_id_in(text: &str) -> Option<String> {
-    let after = text
-        .split_once("agentId:")
-        .map(|(_, rest)| rest.trim_start())
-        .or_else(|| text.split_once("message from \"").map(|(_, rest)| rest))?;
-    let id: String = after
-        .chars()
-        .take_while(char::is_ascii_alphanumeric)
-        .collect();
-    (!id.is_empty()).then_some(id)
-}
-
-/// The call that started the helper agent making this call, if there is one.
-fn parent_of(update: &Value) -> Option<&str> {
-    update["_meta"]["claudeCode"]["parentToolUseId"].as_str()
-}
-
 /// Applies an update to a tool call: its better-known input, its title and,
 /// once it ends, its output.
 fn change_tool(part: &mut Part, update: &Value, media: &Media) {
@@ -1775,16 +1549,12 @@ fn error_text(error: &Value) -> String {
     }
 }
 
-/// The setting of a kind (`mode`, `model`): by its category, else by the name
-/// protocol 1 agents gave it.
+/// The setting of a kind (`mode`, `model`), by its category.
 fn config_option<'a>(options: &'a Value, kind: &str) -> Option<&'a Value> {
-    let all = options.as_array()?;
-    all.iter()
+    options
+        .as_array()?
+        .iter()
         .find(|option| option["category"] == kind)
-        .or_else(|| {
-            all.iter()
-                .find(|option| option["id"] == kind || option["configId"] == kind)
-        })
 }
 
 fn config_value(options: &Value, kind: &str) -> Option<String> {
@@ -1818,23 +1588,8 @@ fn permission_detail(call: &Value) -> String {
     for item in call["content"].as_array().into_iter().flatten() {
         let text = match str_of(item, "type") {
             "content" => str_of(&item["content"], "text").to_string(),
-            // Protocol 2 gives the change as a patch.
-            "diff" if item["patch"]["text"].is_string() => {
-                str_of(&item["patch"], "text").to_string()
-            }
-            "diff" => {
-                let lines = |prefix: &str, text: &str| {
-                    text.lines()
-                        .map(|line| format!("{prefix} {line}\n"))
-                        .collect::<String>()
-                };
-                format!(
-                    "{}\n{}{}",
-                    str_of(item, "path"),
-                    lines("-", item["oldText"].as_str().unwrap_or("")),
-                    lines("+", str_of(item, "newText"))
-                )
-            }
+            // The change is a patch.
+            "diff" => str_of(&item["patch"], "text").to_string(),
             _ => String::new(),
         };
         if !text.is_empty() {
@@ -1851,9 +1606,8 @@ fn permission_detail(call: &Value) -> String {
 }
 
 fn tool_name(update: &Value) -> String {
-    update["_meta"]["claudeCode"]["toolName"]
+    update["name"]
         .as_str()
-        .or_else(|| update["name"].as_str())
         .or_else(|| update["title"].as_str())
         .unwrap_or("tool")
         .to_string()
@@ -1877,18 +1631,9 @@ fn prompt_part(block: &Value, media: &Media) -> Option<Part> {
 /// What a finished tool call returned: the clean output of the tool when the
 /// agent passes it on, else its text.
 fn output_of(update: &Value, media: &Media) -> Output {
-    let meta = &update["_meta"]["claudeCode"]["toolResponse"];
     let mut text = String::new();
     let mut images = Vec::new();
-    if let Some(stdout) = meta["stdout"].as_str() {
-        text = stdout.to_string();
-        if let Some(stderr) = meta["stderr"].as_str().filter(|stderr| !stderr.is_empty()) {
-            if !text.is_empty() {
-                text.push('\n');
-            }
-            text.push_str(stderr);
-        }
-    } else if let Some(raw) = update["rawOutput"].as_str() {
+    if let Some(raw) = update["rawOutput"].as_str() {
         text = raw.to_string();
     } else {
         for item in update["content"].as_array().into_iter().flatten() {
@@ -1973,7 +1718,7 @@ mod tests {
             state,
             media,
             &[incoming(
-                json!({"jsonrpc":"2.0","id":1,"result":{"protocolVersion":1}}),
+                json!({"jsonrpc":"2.0","id":1,"result":{"protocolVersion":2}}),
             )],
         );
         let due = state.take_due("/work", "1", "");
@@ -1985,52 +1730,64 @@ mod tests {
             media,
             &[incoming(json!({"jsonrpc":"2.0","id":2,"result":{
                 "sessionId":"s1",
-                "configOptions":[{"id":"model","currentValue":"sonnet",
+                "configOptions":[{"configId":"model","category":"model","currentValue":"sonnet",
                     "options":[{"value":"opus","name":"Opus"},{"value":"sonnet","name":"Sonnet 5.5"}]}]}}))],
         );
     }
 
-    /// The exchange of a real session with the Claude adapter: a prompt, a
-    /// shell tool call with its updates, and the answer.
+    fn ack(id: u64) -> Value {
+        incoming(json!({"jsonrpc":"2.0","id":id,"result":{"messageId":"m1"}}))
+    }
+
+    fn state_update(state: &str, more: Value) -> Value {
+        let mut body = json!({"sessionUpdate":"state_update","state":state,"background":[]});
+        for (key, value) in more.as_object().into_iter().flatten() {
+            body[key] = value.clone();
+        }
+        update(body)
+    }
+
+    /// A turn as an agent of protocol 2 reports it: a prompt, a shell tool
+    /// call created and patched by its updates, and the answer.
     fn conversation() -> Vec<Value> {
         vec![
             out(
                 json!({"jsonrpc":"2.0","id":3,"method":"session/prompt","params":{"sessionId":"s1",
                 "prompt":[{"type":"text","text":"Run echo hello"}]}}),
             ),
+            ack(3),
+            state_update("running", json!({})),
             update(json!({"sessionUpdate":"session_info_update","title":"Shell echo"})),
             update(
                 json!({"sessionUpdate":"usage_update","used":23859,"size":1000000,
                 "_meta":{"_claude/model":"claude-sonnet-5-5"}}),
             ),
             update(
-                json!({"_meta":{"claudeCode":{"toolName":"Bash"}},"toolCallId":"t1",
-                "sessionUpdate":"tool_call","title":"Terminal","kind":"execute","status":"pending","rawInput":{}}),
+                json!({"toolCallId":"t1","sessionUpdate":"tool_call_update","name":"Bash",
+                "title":"Terminal","kind":"execute","status":"pending","rawInput":{}}),
             ),
             update(
-                json!({"_meta":{"claudeCode":{"toolName":"Bash"}},"toolCallId":"t1",
-                "sessionUpdate":"tool_call_update","title":"echo hello",
+                json!({"toolCallId":"t1","sessionUpdate":"tool_call_update","title":"echo hello",
                 "rawInput":{"command":"echo hello","description":"Print hello"}}),
             ),
             update(
                 json!({"toolCallId":"t1","sessionUpdate":"tool_call_update","status":"completed",
-                "_meta":{"claudeCode":{"toolName":"Bash","toolResponse":{"stdout":"hello","stderr":""}}},
-                "rawOutput":"hello","content":[{"type":"content","content":{"type":"text","text":"```console\nhello\n```"}}]}),
+                "rawOutput":"hello"}),
             ),
             update(
-                json!({"sessionUpdate":"agent_message_chunk","content":{"type":"text","text":"It printed `hel"}}),
+                json!({"sessionUpdate":"agent_message_chunk","messageId":"a1","content":{"type":"text","text":"It printed `hel"}}),
             ),
             update(
-                json!({"sessionUpdate":"agent_message_chunk","content":{"type":"text","text":"lo`."}}),
+                json!({"sessionUpdate":"agent_message_chunk","messageId":"a1","content":{"type":"text","text":"lo`."}}),
             ),
             update(
                 json!({"sessionUpdate":"usage_update","used":27624,"size":1000000,
                 "cost":{"amount":0.06,"currency":"USD"},
                 "_meta":{"_claude/rateLimit":{"unifiedWindows":{"five_hour":{"utilization":0.05}}}}}),
             ),
-            incoming(
-                json!({"jsonrpc":"2.0","id":3,"result":{"stopReason":"end_turn",
-                "usage":{"inputTokens":4,"outputTokens":96}}}),
+            state_update(
+                "idle",
+                json!({"stopReason":"end_turn","usage":{"inputTokens":4,"outputTokens":96}}),
             ),
         ]
     }
@@ -2054,7 +1811,9 @@ mod tests {
         feed(
             state,
             media,
-            &[incoming(json!({"jsonrpc":"2.0","id":1,"result":{}}))],
+            &[incoming(
+                json!({"jsonrpc":"2.0","id":1,"result":{"protocolVersion":2}}),
+            )],
         );
         let due = state.take_due("/work", "1", "");
         feed(state, media, &[out(due[0].clone())]);
@@ -2074,14 +1833,14 @@ mod tests {
         // The model is named by the options of the new session.
         assert_eq!(state.model.as_deref(), Some("Sonnet 5.5"));
         let records = conversation();
-        feed(&mut state, &media, &records[..4]);
+        feed(&mut state, &media, &records[..6]);
         // While the agent works, the answer is a draft and the person's
         // message is already a turn.
         assert!(state.working());
         assert_eq!(state.turns.len(), 1);
         assert_eq!(state.turns[0].role, Role::User);
         assert_eq!(state.draft.len(), 1);
-        feed(&mut state, &media, &records[4..]);
+        feed(&mut state, &media, &records[6..]);
         assert!(!state.working());
         assert!(state.draft.is_empty());
         assert_eq!(state.turns.len(), 2);
@@ -2147,9 +1906,9 @@ mod tests {
             &media,
             &[incoming(
                 json!({"jsonrpc":"2.0","id":7,"method":"session/request_permission",
-                "params":{"sessionId":"s1",
-                    "toolCall":{"toolCallId":"t9","title":"rm -rf build","name":"Bash","kind":"execute",
-                        "rawInput":{"command":"rm -rf build"}},
+                "params":{"sessionId":"s1","title":"rm -rf build",
+                    "subject":{"type":"tool_call","toolCall":{"toolCallId":"t9","title":"rm -rf build",
+                        "name":"Bash","kind":"execute","rawInput":{"command":"rm -rf build"}}},
                     "options":[{"optionId":"allow","name":"Yes","kind":"allow_once"},
                                {"optionId":"reject","name":"No","kind":"reject_once"}]}}),
             )],
@@ -2187,7 +1946,8 @@ mod tests {
             &media,
             &[incoming(
                 json!({"jsonrpc":"2.0","id":"p","method":"session/request_permission",
-                "params":{"sessionId":"s1","toolCall":{"toolCallId":"t"},"options":[]}}),
+                "params":{"sessionId":"s1","subject":{"type":"tool_call","toolCall":{"toolCallId":"t"}},
+                    "options":[]}}),
             )],
         );
         let messages = state.interrupt();
@@ -2201,7 +1961,9 @@ mod tests {
                 out(
                     json!({"jsonrpc":"2.0","id":3,"method":"session/prompt","params":{"prompt":[]}}),
                 ),
-                incoming(json!({"jsonrpc":"2.0","id":3,"result":{"stopReason":"cancelled"}})),
+                ack(3),
+                state_update("running", json!({})),
+                state_update("idle", json!({"stopReason":"cancelled"})),
             ],
         );
         let Part::Event(event) = &state.turns.last().unwrap().parts[0] else {
@@ -2241,6 +2003,52 @@ mod tests {
             ],
         );
         assert!(state.take_due("/work", "1", "").is_empty());
+    }
+
+    #[test]
+    fn an_agent_that_does_not_speak_protocol_2_ends_the_session() {
+        let (mut state, media) = (State::default(), Media::new(None));
+        let due = state.take_due("/work", "1", "");
+        assert_eq!(due[0]["params"]["protocolVersion"], 2);
+        feed(&mut state, &media, &[out(due[0].clone())]);
+        feed(
+            &mut state,
+            &media,
+            &[incoming(
+                json!({"jsonrpc":"2.0","id":1,"result":{"protocolVersion":1}}),
+            )],
+        );
+        assert_eq!(state.phase, Phase::Failed);
+        assert!(state.notice.as_deref().unwrap().contains("protocol 2"));
+        assert!(state.take_due("/work", "1", "").is_empty());
+    }
+
+    #[test]
+    fn a_helper_works_until_its_own_state_says_it_is_idle_or_the_agent_ends() {
+        let (mut state, media) = ready_state();
+        let child = |body: Value| {
+            incoming(json!({"jsonrpc":"2.0","method":"session/update",
+                "params":{"sessionId":"s1","update":body}}))
+        };
+        feed(
+            &mut state,
+            &media,
+            &[
+                child(json!({"sessionUpdate":"subagent_update","sessionId":"h1","title":"Look"})),
+                child(json!({"sessionUpdate":"subagent_update","sessionId":"h2","title":"Wait"})),
+                child(json!({"sessionUpdate":"subagent_update","sessionId":"h1",
+                    "state":{"state":"idle","stopReason":"end_turn"}})),
+            ],
+        );
+        assert!(!state.helpers["h1"].working);
+        assert!(state.helpers["h2"].working);
+        assert_eq!(state.helpers["h1"].title, "Look");
+        feed(
+            &mut state,
+            &media,
+            &[json!({"d":"exit","code":1,"stderr":""})],
+        );
+        assert!(!state.helpers["h2"].working);
     }
 
     #[test]
@@ -2284,8 +2092,10 @@ mod tests {
                 out(
                     json!({"jsonrpc":"2.0","id":3,"method":"session/prompt","params":{"prompt":[{"type":"text","text":"one"}]}}),
                 ),
+                ack(3),
+                state_update("running", json!({})),
                 update(
-                    json!({"sessionUpdate":"agent_message_chunk","content":{"type":"text","text":"working"}}),
+                    json!({"sessionUpdate":"agent_message_chunk","messageId":"a","content":{"type":"text","text":"working"}}),
                 ),
                 out(
                     json!({"jsonrpc":"2.0","id":4,"method":"session/prompt","params":{"prompt":[{"type":"text","text":"two"}]}}),
@@ -2300,48 +2110,24 @@ mod tests {
     #[test]
     fn the_modes_of_a_session_can_be_changed_to_a_known_one() {
         let (mut state, media) = (State::default(), Media::new(None));
-        let due = state.take_due("/work", "1", "");
-        feed(&mut state, &media, &[out(due[0].clone())]);
-        feed(
-            &mut state,
-            &media,
-            &[incoming(json!({"jsonrpc":"2.0","id":1,"result":{}}))],
-        );
-        let due = state.take_due("/work", "1", "");
-        feed(&mut state, &media, &[out(due[0].clone())]);
-        feed(
-            &mut state,
-            &media,
-            &[incoming(
-                json!({"jsonrpc":"2.0","id":2,"result":{"sessionId":"s1",
-                "modes":{"currentModeId":"default","availableModes":[
-                    {"id":"default","name":"Manual","description":"Ask first"},
-                    {"id":"bypassPermissions","name":"Bypass","description":"Never ask"}]}}}),
-            )],
-        );
-        assert_eq!(state.mode.as_deref(), Some("default"));
+        open_with_modes(&mut state, &media);
+        assert_eq!(state.mode.as_deref(), Some("auto"));
         assert_eq!(state.modes.len(), 2);
         assert!(state.set_mode("unknown").is_none());
         let message = state.set_mode("bypassPermissions").unwrap();
-        assert_eq!(message["method"], "session/set_mode");
-        assert_eq!(message["params"]["modeId"], "bypassPermissions");
+        assert_eq!(message["method"], "session/set_config_option");
+        assert_eq!(message["params"]["configId"], "mode");
+        assert_eq!(message["params"]["value"], "bypassPermissions");
         feed(&mut state, &media, &[out(message.clone())]);
-        feed(
-            &mut state,
-            &media,
-            &[update(
-                json!({"sessionUpdate":"current_mode_update","currentModeId":"bypassPermissions"}),
-            )],
-        );
-        assert_eq!(state.mode.as_deref(), Some("bypassPermissions"));
-        // The Claude adapter says it with the options of the session instead.
+        // The agent says the new mode, and the model, with the options.
         feed(
             &mut state,
             &media,
             &[update(
                 json!({"sessionUpdate":"config_option_update","configOptions":[
-                {"id":"model","currentValue":"opus","options":[{"value":"opus","name":"Opus 5.5"}]},
-                {"id":"mode","category":"mode","currentValue":"plan","options":[{"value":"plan"}]}]}),
+                {"configId":"model","category":"model","currentValue":"opus",
+                    "options":[{"value":"opus","name":"Opus 5.5"}]},
+                {"configId":"mode","category":"mode","currentValue":"plan","options":[{"value":"plan"}]}]}),
             )],
         );
         assert_eq!(state.mode.as_deref(), Some("plan"));
@@ -2367,7 +2153,8 @@ mod tests {
                 &mut state,
                 &media,
                 &[update(
-                    json!({"sessionUpdate":"plan","entries":[{"content":"Do it","status":status,"priority":"high"}]}),
+                    json!({"sessionUpdate":"plan_update","plan":{"type":"items",
+                        "entries":[{"content":"Do it","status":status,"priority":"high"}]}}),
                 )],
             );
         }
@@ -2409,7 +2196,7 @@ mod tests {
         let mut state = State::default();
         let due = state.take_due("/work", "1", "");
         assert_eq!(
-            due[0]["params"]["clientCapabilities"],
+            due[0]["params"]["capabilities"],
             json!({"elicitation": {"form": {}}})
         );
     }
@@ -2527,15 +2314,11 @@ mod tests {
             &mut state,
             &media,
             &[
-                update(
-                    json!({"_meta":{"claudeCode":{"toolName":"AskUserQuestion"}},"toolCallId":"q1",
-                "sessionUpdate":"tool_call","title":"AskUserQuestion","kind":"other","status":"pending","rawInput":{}}),
-                ),
-                update(
-                    json!({"_meta":{"claudeCode":{"toolName":"AskUserQuestion"}},"toolCallId":"q1",
+                update(json!({"toolCallId":"q1","name":"AskUserQuestion",
+                "sessionUpdate":"tool_call_update","title":"AskUserQuestion","kind":"other","status":"pending","rawInput":{}})),
+                update(json!({"toolCallId":"q1",
                 "sessionUpdate":"tool_call_update","rawInput":{"questions":[{"header":"H","question":"Q?",
-                    "multiSelect":false,"options":[{"label":"A","description":"a"}]}]}}),
-                ),
+                    "multiSelect":false,"options":[{"label":"A","description":"a"}]}]}})),
             ],
         );
         assert!(
@@ -2552,182 +2335,6 @@ mod tests {
         assert!(matches!(&state.draft[0], Part::Question(question) if question.answer.is_some()));
     }
 
-    fn task(id: &str) -> Value {
-        update(
-            json!({"_meta":{"claudeCode":{"toolName":"Agent"}},"toolCallId":id,
-            "sessionUpdate":"tool_call","title":"Task","kind":"think","status":"pending","rawInput":{}}),
-        )
-    }
-
-    fn task_input(id: &str, input: Value) -> Value {
-        update(
-            json!({"_meta":{"claudeCode":{"toolName":"Agent"}},"toolCallId":id,
-            "sessionUpdate":"tool_call_update","rawInput":input}),
-        )
-    }
-
-    fn child(id: &str, parent: &str, file: &str) -> Vec<Value> {
-        vec![
-            update(
-                json!({"_meta":{"claudeCode":{"parentToolUseId":parent,"toolName":"Read"}},
-                "toolCallId":id,"sessionUpdate":"tool_call","title":"Read","kind":"read",
-                "status":"pending","rawInput":{"file_path":file}}),
-            ),
-            update(
-                json!({"_meta":{"claudeCode":{"parentToolUseId":parent,"toolName":"Read"}},
-                "toolCallId":id,"sessionUpdate":"tool_call_update","status":"completed",
-                "rawOutput":"contents"}),
-            ),
-        ]
-    }
-
-    fn helper_tools(state: &State, id: &str) -> Vec<String> {
-        state.helpers[id]
-            .parts
-            .iter()
-            .filter_map(|part| match part {
-                Part::Tool(tool) => Some(tool.id.clone()),
-                _ => None,
-            })
-            .collect()
-    }
-
-    #[test]
-    fn calls_of_a_helper_agent_are_kept_under_the_call_that_started_it() {
-        let (mut state, media) = ready_state();
-        feed(&mut state, &media, &[task("task1")]);
-        feed(
-            &mut state,
-            &media,
-            &[task_input(
-                "task1",
-                json!({"description":"Check","prompt":"Read a.md"}),
-            )],
-        );
-        feed(&mut state, &media, &child("r1", "task1", "/a.md"));
-        feed(&mut state, &media, &child("r2", "task1", "/b.md"));
-
-        // The conversation holds only the call of the helper.
-        assert_eq!(state.draft.len(), 1);
-        assert_eq!(helper_tools(&state, "task1"), ["r1", "r2"]);
-        let helper = &state.helpers["task1"];
-        assert!(helper.working);
-        let view = helper.view();
-        assert_eq!(view["turns"][0]["parts"][0]["text"], "Read a.md");
-        assert_eq!(view["draft"].as_array().unwrap().len(), 2);
-        // The finished call shows its output.
-        assert_eq!(view["draft"][0]["output"]["text"], "contents");
-    }
-
-    #[test]
-    fn a_helper_hands_back_a_report_that_becomes_the_result_of_its_call() {
-        let (mut state, media) = ready_state();
-        feed(&mut state, &media, &[task("task1")]);
-        feed(&mut state, &media, &child("r1", "task1", "/a.md"));
-        let before = state.helpers["task1"].rev;
-        feed(
-            &mut state,
-            &media,
-            &[update(json!({
-            "_meta":{"claudeCode":{"parentToolUseId":"task1","toolName":"SubagentHandback"}},
-            "toolCallId":"h1","sessionUpdate":"tool_call","title":"SubagentHandback","kind":"other",
-            "status":"pending","rawInput":{"message":"All good."}}))],
-        );
-        let helper = &state.helpers["task1"];
-        assert!(!helper.working);
-        assert!(helper.rev > before);
-        // The hand-back is not a step of the helper.
-        assert_eq!(helper_tools(&state, "task1"), ["r1"]);
-        // The call returns after the report: its result is the report.
-        feed(
-            &mut state,
-            &media,
-            &[update(json!({"_meta":{"claudeCode":{"toolName":"Agent"}},
-            "toolCallId":"task1","sessionUpdate":"tool_call_update","status":"completed",
-            "rawOutput":[{"type":"text","text":"This agent's report was delivered to you."}]}))],
-        );
-        let Part::Tool(tool) = &state.draft[0] else {
-            panic!("a tool")
-        };
-        assert_eq!(tool.output.as_ref().unwrap().text, "All good.");
-        // Finished: its work is a turn, no longer a draft.
-        let view = state.helpers["task1"].view();
-        assert_eq!(view["turns"].as_array().unwrap().len(), 2);
-        assert!(view["draft"].as_array().unwrap().is_empty());
-    }
-
-    #[test]
-    fn a_helper_in_the_background_works_on_after_its_call_returns() {
-        let (mut state, media) = ready_state();
-        feed(&mut state, &media, &[task("task1")]);
-        feed(
-            &mut state,
-            &media,
-            &[task_input(
-                "task1",
-                json!({"prompt":"Go","run_in_background":true}),
-            )],
-        );
-        feed(
-            &mut state,
-            &media,
-            &[update(
-                json!({"toolCallId":"task1","sessionUpdate":"tool_call_update",
-            "status":"completed","rawOutput":"Async agent launched"}),
-            )],
-        );
-        assert!(state.helpers["task1"].working);
-        // A later report finds the call in the draft or, once the person has
-        // written again, in an earlier turn.
-        feed(
-            &mut state,
-            &media,
-            &[out(
-                json!({"jsonrpc":"2.0","id":4,"method":"session/prompt",
-            "params":{"sessionId":"s1","prompt":[{"type":"text","text":"and?"}]}}),
-            )],
-        );
-        let rev = state.turns_rev;
-        feed(
-            &mut state,
-            &media,
-            &[update(json!({
-            "_meta":{"claudeCode":{"parentToolUseId":"task1","toolName":"SubagentHandback"}},
-            "toolCallId":"h1","sessionUpdate":"tool_call","rawInput":{"message":"Done."}}))],
-        );
-        assert!(!state.helpers["task1"].working);
-        assert!(state.turns_rev > rev);
-        let Part::Tool(tool) = &state.turns[0].parts[0] else {
-            panic!("a tool")
-        };
-        assert_eq!(tool.output.as_ref().unwrap().text, "Done.");
-    }
-
-    #[test]
-    fn helpers_stop_when_the_turn_is_cancelled_or_the_agent_ends() {
-        let (mut state, media) = ready_state();
-        feed(&mut state, &media, &[task("t1"), task("t2")]);
-        feed(
-            &mut state,
-            &media,
-            &[out(
-                json!({"jsonrpc":"2.0","id":3,"method":"session/prompt",
-            "params":{"sessionId":"s1","prompt":[{"type":"text","text":"x"}]}}),
-            )],
-        );
-        feed(
-            &mut state,
-            &media,
-            &[incoming(
-                json!({"jsonrpc":"2.0","id":3,"result":{"stopReason":"cancelled"}}),
-            )],
-        );
-        assert!(state.helpers.values().all(|helper| !helper.working));
-        feed(&mut state, &media, &[task("t3")]);
-        feed(&mut state, &media, &[json!({"d":"exit","code":0})]);
-        assert!(state.helpers.values().all(|helper| !helper.working));
-    }
-
     #[test]
     fn a_permission_shows_the_plan_or_the_diff_the_agent_attaches() {
         let (mut state, media) = ready_state();
@@ -2737,14 +2344,12 @@ mod tests {
             &[incoming(
                 json!({"jsonrpc":"2.0","id":4,"method":"session/request_permission",
             "params":{"sessionId":"s1","options":[{"optionId":"allow","name":"Yes","kind":"allow_once"}],
-            "toolCall":{"toolCallId":"t","name":"Edit","title":"Edit a.rs","rawInput":{"file_path":"/a.rs"},
-                "content":[{"type":"diff","path":"/a.rs","oldText":"one\ntwo","newText":"one\n2"}]}}}),
+            "subject":{"type":"tool_call","toolCall":{"toolCallId":"t","name":"Edit","title":"Edit a.rs",
+                "rawInput":{"file_path":"/a.rs"},
+                "content":[{"type":"diff","patch":{"format":"git_patch","text":"- one\n+ 1"}}]}}}}),
             )],
         );
-        assert_eq!(
-            state.menu().unwrap().body,
-            "/a.rs\n\n/a.rs\n- one\n- two\n+ one\n+ 2"
-        );
+        assert_eq!(state.menu().unwrap().body, "/a.rs\n\n- one\n+ 1");
         feed(
             &mut state,
             &media,
@@ -2756,8 +2361,9 @@ mod tests {
             &[incoming(
                 json!({"jsonrpc":"2.0","id":5,"method":"session/request_permission",
             "params":{"sessionId":"s1","options":[{"optionId":"allow","name":"Yes","kind":"allow_once"}],
-            "toolCall":{"toolCallId":"p","name":"ExitPlanMode","title":"Approve Plan","rawInput":{},
-                "content":[{"type":"content","content":{"type":"text","text":"1. Do it"}}]}}}),
+            "subject":{"type":"tool_call","toolCall":{"toolCallId":"p","name":"ExitPlanMode",
+                "title":"Approve Plan","rawInput":{},
+                "content":[{"type":"content","content":{"type":"text","text":"1. Do it"}}]}}}}),
             )],
         );
         let menu = state.menu().unwrap();
@@ -2766,47 +2372,12 @@ mod tests {
     }
 
     #[test]
-    fn a_helper_in_the_background_is_known_by_the_name_the_agent_gives_it() {
-        let (mut state, media) = ready_state();
-        feed(&mut state, &media, &[task("task1")]);
-        feed(
-            &mut state,
-            &media,
-            &[update(
-                json!({"toolCallId":"task1","sessionUpdate":"tool_call_update",
-            "status":"completed","rawOutput":[{"type":"text","text":"Async agent launched successfully.\nagentId: a6e890cc5354839f1 (internal ID)"}]}),
-            )],
-        );
-        // The launch result comes as a list of text blocks alone.
-        assert!(state.has_working_helper("a6e890cc5354839f1"));
-        assert!(!state.has_working_helper("other"));
-        assert_eq!(
-            state.helpers["task1"].view()["agent_id"],
-            "a6e890cc5354839f1"
-        );
-        assert_eq!(state.helpers["task1"].view()["background"], true);
-        feed(
-            &mut state,
-            &media,
-            &[update(json!({
-            "_meta":{"claudeCode":{"parentToolUseId":"task1","toolName":"SubagentHandback"}},
-            "toolCallId":"h1","sessionUpdate":"tool_call","rawInput":{"message":"Done."}}))],
-        );
-        // Once it has reported, nothing can be passed to it.
-        assert!(!state.has_working_helper("a6e890cc5354839f1"));
-        assert_eq!(
-            state.helpers["task1"].agent_id.as_deref(),
-            Some("a6e890cc5354839f1")
-        );
-    }
-
-    #[test]
     fn concurrent_permissions_and_forms_are_not_overwritten() {
         let (mut state, media) = ready_state();
         for id in [10, 11] {
             state.apply(
                 &incoming(json!({"id":id,"method":"session/request_permission",
-                "params":{"toolCall":{"title":format!("tool {id}")},
+                "params":{"subject":{"type":"tool_call","toolCall":{"title":format!("tool {id}")}},
                     "options":[{"optionId":"allow","name":"Yes"}]}})),
                 &media,
             );
@@ -2835,52 +2406,27 @@ mod tests {
         assert!(state.elicitations.is_empty());
     }
 
-    #[test]
-    fn images_in_a_helpers_tools_belong_to_the_session() {
-        let (mut state, media) = ready_state();
-        let image = media.put_base64("image/png", "cGljdHVyZQ==").unwrap();
-        state.apply(&task("task1"), &media);
-        state.apply(
-            &update(json!({"sessionUpdate":"tool_call", "toolCallId":"read1",
-            "name":"Read", "status":"completed",
-            "_meta":{"claudeCode":{"parentToolUseId":"task1"}},
-            "content":[{"type":"image","mimeType":"image/png","data":"cGljdHVyZQ=="}]})),
-            &media,
-        );
-        assert!(state.contains_media(&image.id));
-        assert!(!state.contains_media("another-session"));
-    }
-
-    #[test]
-    fn the_name_of_a_helper_is_read_from_its_launch_or_its_report() {
-        assert_eq!(
-            agent_id_in("ok\nagentId: ab12 (internal)").as_deref(),
-            Some("ab12")
-        );
-        assert_eq!(
-            agent_id_in("report was delivered as a message from \"af43\" (its call)").as_deref(),
-            Some("af43")
-        );
-        assert_eq!(agent_id_in("nothing here"), None);
-        assert_eq!(agent_id_in("agentId: "), None);
-    }
-
     /// A session that offers two modes, opened and waiting for the log to be
     /// caught up.
     fn open_with_modes(state: &mut State, media: &Media) {
         let due = state.take_due("/work", "1", "");
         feed(state, media, &[out(due[0].clone())]);
-        feed(state, media, &[incoming(json!({"id":1,"result":{}}))]);
+        feed(
+            state,
+            media,
+            &[incoming(json!({"id":1,"result":{"protocolVersion":2}}))],
+        );
         let due = state.take_due("/work", "1", "");
         feed(state, media, &[out(due[0].clone())]);
         feed(
             state,
             media,
-            &[incoming(json!({"id":2,"result":{"sessionId":"s1","modes":{
-                "currentModeId":"auto",
-                "availableModes":[
-                    {"id":"auto","name":"Auto","description":""},
-                    {"id":"bypassPermissions","name":"Bypass","description":""}]}}}))],
+            &[incoming(
+                json!({"id":2,"result":{"sessionId":"s1","configOptions":[
+                {"configId":"mode","category":"mode","currentValue":"auto","options":[
+                    {"value":"auto","name":"Auto"},
+                    {"value":"bypassPermissions","name":"Bypass"}]}]}}),
+            )],
         );
     }
 
@@ -2890,8 +2436,9 @@ mod tests {
         open_with_modes(&mut state, &media);
         let due = state.take_due("/work", "1", "bypassPermissions");
         assert_eq!(due.len(), 1);
-        assert_eq!(due[0]["method"], "session/set_mode");
-        assert_eq!(due[0]["params"]["modeId"], "bypassPermissions");
+        assert_eq!(due[0]["method"], "session/set_config_option");
+        assert_eq!(due[0]["params"]["configId"], "mode");
+        assert_eq!(due[0]["params"]["value"], "bypassPermissions");
         // Once, however often the session asks what it owes.
         assert!(state.take_due("/work", "1", "bypassPermissions").is_empty());
 
@@ -2929,7 +2476,7 @@ mod tests {
             state,
             media,
             &[incoming(
-                json!({"id":1,"result":{"protocolVersion":1,"authMethods":[
+                json!({"id":1,"result":{"protocolVersion":2,"authMethods":[
                 {"id":"chatgpt","name":"Login with ChatGPT"},
                 {"type":"env_var","id":"codex-api-key","name":"Use CODEX_API_KEY",
                     "vars":[{"name":"CODEX_API_KEY"}]},
@@ -2958,7 +2505,7 @@ mod tests {
         // The method that needs a person is skipped; the first of the
         // environment comes first.
         let due = state.take_due("/work", "1", "");
-        assert_eq!(due[0]["method"], "authenticate");
+        assert_eq!(due[0]["method"], "auth/login");
         assert_eq!(due[0]["params"]["methodId"], "codex-api-key");
         assert!(state.take_due("/work", "1", "").is_empty(), "asked once");
         feed(&mut state, &media, &[out(due[0].clone())]);
@@ -3044,8 +2591,10 @@ mod tests {
         feed(
             &mut state,
             &media,
-            &[incoming(json!({"id":1,"result":{"authMethods":[
-            {"type":"env_var","id":"k","name":"Key","vars":[{"name":"K"}]}]}}))],
+            &[incoming(
+                json!({"id":1,"result":{"protocolVersion":2,"authMethods":[
+            {"type":"env_var","id":"k","name":"Key","vars":[{"name":"K"}]}]}}),
+            )],
         );
         let due = state.take_due("/work", "1", "");
         feed(&mut state, &media, &[out(due[0].clone())]);
@@ -3062,11 +2611,11 @@ mod tests {
 
     fn settings() -> Value {
         json!([
-            {"id":"model","name":"Model","category":"model","type":"select","currentValue":"a",
+            {"configId":"model","name":"Model","category":"model","type":"select","currentValue":"a",
              "options":[{"value":"a","name":"A","description":"first"},{"value":"b","name":"B"}]},
-            {"id":"effort","name":"Effort","category":"thought_level","currentValue":"low",
+            {"configId":"effort","name":"Effort","category":"thought_level","currentValue":"low",
              "options":[{"group":"g","name":"Group","options":[{"value":"low","name":"Low"},{"value":"high","name":"High"}]}]},
-            {"id":"flag","name":"Flag","category":"other","type":"boolean","currentValue":true}
+            {"configId":"flag","name":"Flag","category":"other","type":"boolean","currentValue":true}
         ])
     }
 
@@ -3167,94 +2716,7 @@ mod tests {
         assert!(none.take_defaults("", "").is_empty());
     }
 
-    fn origin_update(kind: &str) -> Value {
-        update(json!({"sessionUpdate":"usage_update","used":1,"size":10,
-            "_meta":{"_claude/origin":{"kind":kind}}}))
-    }
-
-    #[test]
-    fn work_the_agent_goes_on_with_by_itself_shows_as_working_until_its_turn_ends() {
-        let (mut state, media) = ready_state();
-        // A turn of the person ends with the agent's marker: from then on the
-        // end of work it starts alone can be known.
-        feed(
-            &mut state,
-            &media,
-            &[
-                out(
-                    json!({"jsonrpc":"2.0","id":3,"method":"session/prompt","params":{"sessionId":"s1",
-                    "prompt":[{"type":"text","text":"start it"}]}}),
-                ),
-                update(
-                    json!({"sessionUpdate":"agent_message_chunk","content":{"type":"text","text":"Started."}}),
-                ),
-                origin_update("human"),
-                incoming(json!({"jsonrpc":"2.0","id":3,"result":{"stopReason":"end_turn"}})),
-            ],
-        );
-        assert!(!state.working());
-        // The background command ends and the agent reacts, with no message
-        // of the person to answer.
-        feed(
-            &mut state,
-            &media,
-            &[update(
-                json!({"sessionUpdate":"agent_message_chunk","content":{"type":"text","text":"It finished."}}),
-            )],
-        );
-        assert!(
-            state.working(),
-            "it is working, though no message waits for an answer"
-        );
-        assert_eq!(state.draft.len(), 1);
-        let turns = state.turns.len();
-        feed(&mut state, &media, &[origin_update("task-notification")]);
-        assert!(!state.working());
-        assert!(state.draft.is_empty(), "what it wrote is a turn now");
-        assert_eq!(state.turns.len(), turns + 1);
-    }
-
-    #[test]
-    fn an_agent_that_does_not_mark_its_turns_is_never_shown_as_working_alone() {
-        let (mut state, media) = ready_state();
-        feed(
-            &mut state,
-            &media,
-            &[update(
-                json!({"sessionUpdate":"agent_message_chunk","content":{"type":"text","text":"Hello."}}),
-            )],
-        );
-        // Nothing says when this would end: it is not shown as working.
-        assert!(!state.working());
-    }
-
-    #[test]
-    fn a_message_of_the_person_ends_the_work_the_agent_was_doing_alone() {
-        let (mut state, media) = ready_state();
-        feed(&mut state, &media, &[origin_update("human")]);
-        feed(
-            &mut state,
-            &media,
-            &[update(
-                json!({"sessionUpdate":"agent_message_chunk","content":{"type":"text","text":"Alone."}}),
-            )],
-        );
-        assert!(state.working());
-        feed(
-            &mut state,
-            &media,
-            &[out(
-                json!({"jsonrpc":"2.0","id":9,"method":"session/prompt","params":{"sessionId":"s1",
-                "prompt":[{"type":"text","text":"and?"}]}}),
-            )],
-        );
-        // Working because of the message now, and what it said alone is kept.
-        assert!(state.working());
-        assert!(!state.autonomous);
-        assert_eq!(state.turns.len(), 2);
-    }
-
-    /// Replays a trace captured from a real adapter speaking protocol 2, until
+    /// Replays a trace captured from a real adapter, until
     /// `stop` says so (or to the end).
     fn replay(file: &str, mut stop: impl FnMut(&State) -> bool) -> State {
         let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
@@ -3284,9 +2746,8 @@ mod tests {
     }
 
     #[test]
-    fn a_real_session_of_the_claude_adapter_in_protocol_2_is_followed_to_its_end() {
+    fn a_real_session_of_the_claude_adapter_is_followed_to_its_end() {
         let state = replay("acp-v2-claude.jsonl", |_| false);
-        assert_eq!(state.protocol, 2);
         assert_eq!(state.phase, Phase::Ready);
         assert!(!state.working(), "the agent says it is idle");
         assert!(state.permission.is_none() && state.elicitation.is_none());
@@ -3389,9 +2850,8 @@ mod tests {
     }
 
     #[test]
-    fn a_real_session_of_the_codex_adapter_in_protocol_2_is_followed_to_its_end() {
+    fn a_real_session_of_the_codex_adapter_is_followed_to_its_end() {
         let mut state = replay("acp-v2-codex.jsonl", |_| false);
-        assert_eq!(state.protocol, 2);
         assert!(!state.working());
         // Its settings have their own names; the mode is found by its kind.
         let ids: Vec<&str> = state
@@ -3414,7 +2874,7 @@ mod tests {
     }
 
     #[test]
-    fn a_change_of_mode_in_protocol_2_is_a_change_of_setting() {
+    fn a_change_of_mode_is_a_change_of_setting() {
         let mut state = replay("acp-v2-claude.jsonl", |_| false);
         let request = state.set_mode("plan").unwrap();
         assert_eq!(request["method"], "session/set_config_option");
@@ -3427,7 +2887,6 @@ mod tests {
     #[test]
     fn a_tool_the_name_does_not_tell_has_the_kind_the_standard_gives() {
         let (mut state, media) = (State::default(), Media::new(None));
-        state.protocol = 2;
         let call = |kind: &str| {
             update(
                 json!({"sessionUpdate":"tool_call_update","toolCallId":kind,"name":"mystery",

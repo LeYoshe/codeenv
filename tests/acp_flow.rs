@@ -38,12 +38,10 @@ impl Server {
                  [[buttons]]\nname = \"Fixed agent\"\nmode = \"acp\"\nacp_mode = \"bypassPermissions\"\ncommand = \"python3 {agent}\"\n\
                  [[buttons]]\nname = \"Login agent\"\nmode = \"acp\"\ncommand = \"ACP_NEED_LOGIN=1 FAKE_KEY=1 python3 {agent}\"\n\
                  [[buttons]]\nname = \"Defaults agent\"\nmode = \"acp\"\nacp_model = \"deep\"\nacp_effort = \"HIGH\"\ncommand = \"python3 {agent}\"\n\
-                 [[buttons]]\nname = \"No key agent\"\nmode = \"acp\"\ncommand = \"ACP_NEED_LOGIN=1 python3 {agent}\"\n\
-                 [[buttons]]\nname = \"Agent 2\"\nmode = \"acp\"\ncommand = \"python3 {agent2}\"\n",
+                 [[buttons]]\nname = \"No key agent\"\nmode = \"acp\"\ncommand = \"ACP_NEED_LOGIN=1 python3 {agent}\"\n",
                 root = dir.join("root"),
                 data = dir.join("data"),
                 agent = agent.display(),
-                agent2 = agent.with_file_name("acp_agent_v2.py").display(),
             ),
         )
         .unwrap();
@@ -419,12 +417,12 @@ async fn questions_helpers_and_a_session_that_ended() {
     chat.say(json!({"t": "send", "text": "background helper", "files": []}))
         .await;
     chat.until("the helper's name", |chat| {
-        chat.agents["bg1"]["agent_id"] == "abc123" && !chat.working
+        chat.agents["abc123"]["agent_id"] == "abc123" && !chat.working
     })
     .await;
-    assert_eq!(chat.agents["bg1"]["working"], true);
-    assert_eq!(chat.agents["bg1"]["background"], true);
-    assert_eq!(chat.agents["bg1"]["title"], "Watch");
+    assert_eq!(chat.agents["abc123"]["working"], true);
+    assert_eq!(chat.agents["abc123"]["background"], true);
+    assert_eq!(chat.agents["abc123"]["title"], "Watch");
     chat.say(json!({"t": "to_agent", "agent": "zzz", "name": "Watch", "text": "hi"}))
         .await;
     chat.until("a refusal", |chat| chat.notice.is_string())
@@ -843,7 +841,7 @@ async fn work_the_agent_goes_on_with_alone_is_shown_as_working_and_then_settles(
 }
 
 #[tokio::test]
-async fn a_command_in_the_background_of_a_protocol_2_agent_can_be_stopped() {
+async fn a_command_in_the_background_can_be_stopped() {
     let dir = temporary("acp8");
     let port = free_port();
     let server = Server::start(&dir, port).await;
@@ -851,7 +849,7 @@ async fn a_command_in_the_background_of_a_protocol_2_agent_can_be_stopped() {
         .call(
             reqwest::Method::POST,
             "/api/terminals",
-            json!({"button": "global-5", "title": "Two"}),
+            json!({"button": "global-0", "title": "Command"}),
         )
         .await["id"]
         .as_str()

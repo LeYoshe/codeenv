@@ -1,11 +1,9 @@
-//! What protocol 2 changes in how a session is followed.
+//! How a session of protocol 2 is followed.
 //!
 //! The agent says itself when it works (`state_update`), lists the work that
 //! goes on in the background (terminals, helpers), reports the helpers it
 //! delegates to as sessions of their own, and creates a tool call by its first
-//! update. The rest of `State` is shared with protocol 1; the version is the
-//! one the agent chose in its answer to `initialize`, so replaying a log
-//! follows the same path.
+//! update.
 
 use base64::Engine;
 
@@ -93,9 +91,7 @@ impl State {
                     self.set_plan_entries(&update["plan"]["entries"]);
                 }
             }
-            // Gone in protocol 2.
-            "tool_call" | "current_mode_update" | "plan" => {}
-            _ => self.updated(update, media),
+            _ => self.updated(update),
         }
     }
 
@@ -231,7 +227,7 @@ impl State {
             return;
         }
         if self.place_of(&id, owner).is_some() {
-            self.update_tool(update, media);
+            self.update_tool(owner, update, media);
         } else {
             self.tool_called(update, media, owner);
         }
@@ -320,8 +316,8 @@ impl State {
     // ------------------------------------------------------- helper agents
 
     /// The helper that is the session `id`, created when first seen. It is
-    /// shown in the conversation by a call of its own, as in protocol 1.
-    fn ensure_child(&mut self, id: &str) -> &mut Helper {
+    /// shown in the conversation by a call of its own.
+    pub(super) fn ensure_child(&mut self, id: &str) -> &mut Helper {
         if !self.helpers.contains_key(id) {
             self.draft.push(tool_part(
                 id,

@@ -11,6 +11,10 @@ particular version belongs here.
 - The daemon protocol is now 6. A running daemon of protocol 2 to 5 (so the one
   of 0.3.0) replaces itself and keeps its terminals; the state file it passes on
   is version 2.
+- The page no longer adds or edits commands: they are configuration, set in
+  `config.toml`. The personal commands an admin saved earlier still appear and
+  run, and can be deleted from their right-click menu. The `+ Command` button,
+  the editing dialog and the palette action are gone.
 - A command now has a `mode`: `terminal` (the default), `chat` or `acp`.
   `agent = true` still works and means `mode = "chat"`. 0.3.0 rejects `mode`:
   to go back to it, remove `mode` from the commands of `config.toml`, and know
@@ -23,7 +27,7 @@ particular version belongs here.
 ### Added
 
 - A command opens as a terminal, a terminal with the conversation view, or an
-  ACP session, chosen by `mode` in `[[buttons]]` or in the command dialog.
+  ACP session, chosen by `mode` in `[[buttons]]`.
 - ACP sessions (experimental): an agent that speaks the Agent Client Protocol
   runs as a conversation without a terminal. The daemon keeps the agent and a
   log of its messages, so the agent and its conversation survive restarts of

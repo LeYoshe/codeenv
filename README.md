@@ -21,9 +21,9 @@ includes the web interface.
 - **Transfers**: drag and drop files and folders to upload them, download
   folders as ZIP archives, and preview images and PDFs.
 - **Commands**: buttons that run a command in a new terminal. A session ends
-  with its command: quitting the program closes the terminal. Users can run
-  only the configured commands; admins can also open a plain shell and add
-  their own. `{name}` in a command becomes the name given at launch, for
+  with its command: quitting the program closes the terminal. Commands are set
+  in the configuration, and users can run only those; admins can also open a
+  plain shell. `{name}` in a command becomes the name given at launch, for
   example `claude --name {name}`.
 - **Port forwarding**: access local servers through separate subdomains,
   including WebSockets. Terminal links to `localhost` use forwarding when
@@ -38,7 +38,7 @@ includes the web interface.
 
 Terminals are shared: every user sees them by name and can attach to, rename,
 or end them. Users listed in `admins` can also keep a terminal private, open a
-shell, run commands marked `admin = true`, and save personal commands. Closing
+shell and run commands marked `admin = true`. Closing
 a tab only hides it; the terminal runs until someone ends it from the list or
 its command exits. All users share the service's Unix account.
 

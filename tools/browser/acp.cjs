@@ -98,14 +98,9 @@ async function waitFor(check, child, what) {
   await page.screenshot({ path: path.join(temporary, 'choose.png') });
   await page.keyboard.press('Escape');
   await page.locator('#choose-dialog[open]').waitFor({ state: 'detached' });
-  // The command dialog has the new settings; the agent's mode only for ACP.
-  await page.locator('.cmd-btn.add').click();
-  assert.equal(await page.locator('#acp-mode-row').isVisible(), false);
-  await page.locator('#button-form select[name=mode]').selectOption('acp');
-  assert.equal(await page.locator('#acp-mode-row').isVisible(), true);
-  assert.equal(await page.locator('#button-form input[name=anywhere]').isChecked(), true, 'runs anywhere by default');
-  await page.screenshot({ path: path.join(temporary, 'command-dialog.png') });
-  await page.locator('#button-cancel').click();
+  // Commands are configuration: the page does not add or edit them.
+  assert.equal(await page.locator('.cmd-btn.add').count(), 0, 'no button to add a command');
+  assert.equal(await page.locator('#button-dialog').count(), 0);
   // A command that does not run anywhere stays out of the folders' menu, and
   // the server holds it to its folder.
   await page.locator('.node.dir .name', { hasText: /^sub$/ }).click({ button: 'right' });

@@ -1909,9 +1909,7 @@
                 { label: "Run", icon: "play", run: () => runButton(button) },
                 runsAnywhere(button) && { label: `Run in ${basename(currentDir())}/`, icon: "play", run: () => runButton(button, currentDir()) },
                 "-",
-                !button.global && { label: "Edit", icon: "edit", run: () => editButton(button) },
-                state.me.admin && { label: "Duplicate", icon: "copy", run: () => editButton({ ...button, id: "", global: false, name: `${button.name} (copy)` }) },
-                !button.global && { label: "Delete", icon: "trash", danger: true, run: () => deleteButton(button) },
+                !button.global && { label: "Delete this saved command", icon: "trash", danger: true, run: () => deleteButton(button) },
               ]);
             },
           },
@@ -1920,35 +1918,7 @@
           button.global ? icon("lock") : null,
         ),
       ),
-      ...(state.me.admin ? [element("button", { class: "cmd-btn add", title: "Add command", onclick: () => editButton(null) }, "+ Command")] : []),
     );
-  }
-
-  let editedButton = null;
-  function editButton(button) {
-    editedButton = button && button.id ? button : null;
-    const dialog = $("#button-dialog");
-    const form = $("#button-form");
-    $("#button-dialog-title").textContent = editedButton ? "Edit command" : "New command";
-    form.name.value = button?.name || "";
-    form.command.value = button?.command || "";
-    form.cwd.value = button?.cwd || "";
-    form.mode.value = button?.mode || "terminal";
-    form.description.value = button?.description || "";
-    form.anywhere.checked = button?.anywhere !== false;
-    form.acp_mode.value = button?.acp_mode || "";
-    syncAcpMode();
-    const color = button?.color || COLORS[0];
-    const colors = $(".colors", form);
-    colors.replaceChildren(
-      element("legend", {}, "Color"),
-      ...COLORS.map((c) =>
-        element("label", { title: c }, element("input", { type: "radio", name: "color", value: c, checked: c === color }), element("span", { style: { "--c": c } })),
-      ),
-    );
-    $("#button-delete").hidden = !editedButton;
-    dialog.showModal();
-    form.name.focus();
   }
 
   async function saveButtons(list) {
@@ -1964,43 +1934,6 @@
 
   async function deleteButton(button) {
     if (await saveButtons(state.me.buttons.filter((x) => x.id !== button.id))) toast(`“${button.name}” deleted`, "ok");
-  }
-
-  /** The mode of an agent only means something for an ACP command. */
-  function syncAcpMode() {
-    $("#acp-mode-row").hidden = $("#button-form").mode.value !== "acp";
-  }
-
-  function setupButtonDialog() {
-    const dialog = $("#button-dialog");
-    const form = $("#button-form");
-    form.mode.addEventListener("change", syncAcpMode);
-    $("#button-cancel").onclick = () => dialog.close();
-    $("#button-delete").onclick = async () => {
-      if (editedButton) await deleteButton(editedButton);
-      dialog.close();
-    };
-    form.addEventListener("submit", async (e) => {
-      e.preventDefault();
-      const button = {
-        id: editedButton?.id || "",
-        name: form.name.value.trim(),
-        command: form.command.value.trim(),
-        cwd: form.cwd.value.trim(),
-        color: form.color.value,
-        mode: form.mode.value,
-        description: form.description.value.trim(),
-        anywhere: form.anywhere.checked,
-        acp_mode: form.mode.value === "acp" ? form.acp_mode.value.trim() : "",
-      };
-      const list = editedButton ? state.me.buttons.map((x) => (x.id === editedButton.id ? button : x)) : [...state.me.buttons, button];
-      if (await saveButtons(list)) dialog.close();
-    });
-    // Keep shortcuts typed in the dialog away from the app.
-    dialog.addEventListener("keydown", (e) => {
-      if (e.key === "Enter" && (e.ctrlKey || e.metaKey)) form.requestSubmit();
-      e.stopPropagation();
-    });
   }
 
   // ------------------------------------------------------------------ tour
@@ -2741,7 +2674,6 @@
     const items = [
       { kind: "Action", label: "New session", hint: prettyPath(currentDir()), run: () => startSession() },
       { kind: "Action", label: "Search files", hint: "Alt+Shift+F", run: openSearch },
-      state.me.admin && { kind: "Action", label: "New command…", run: () => editButton(null) },
       { kind: "Action", label: "Help: where is everything?", run: () => startTour() },
       { kind: "Action", label: "New file…", hint: prettyPath(currentDir()), run: () => startCreate(currentDir(), false) },
       { kind: "Action", label: "New folder…", hint: prettyPath(currentDir()), run: () => startCreate(currentDir(), true) },
@@ -3198,7 +3130,6 @@
         state.views.get(state.active)?.tab.classList.remove("activity");
       }
     });
-    setupButtonDialog();
     setupSearch();
     setupMobileKeys();
     setupKeyboardLock();

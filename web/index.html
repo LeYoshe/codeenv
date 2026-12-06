@@ -191,45 +191,6 @@
 
 <div id="ctxmenu" hidden role="menu"></div>
 
-<dialog id="button-dialog">
-  <form method="dialog" id="button-form">
-    <h2 id="button-dialog-title">New command</h2>
-    <label>Name<input name="name" required maxlength="40" placeholder="e.g. Dev server"></label>
-    <label>Command<textarea name="command" required rows="3" spellcheck="false" placeholder="e.g. npm run dev"></textarea>
-      <small class="muted"><code>{name}</code> becomes the name you give when it starts, e.g. <code>claude --name {name}</code>.</small>
-    </label>
-    <label>Description
-      <input name="description" maxlength="120" placeholder="optional, shown with the command">
-    </label>
-    <label>Folder
-      <input name="cwd" spellcheck="false" placeholder="empty = selected explorer folder">
-      <small class="muted">Absolute, <code>~/…</code>, or relative to the root.</small>
-    </label>
-    <label class="check"><input type="checkbox" name="anywhere"> Can run in any folder
-      <small class="muted">Right-click a folder in the explorer to run it there. Without this, it only runs in its own folder, which is then required.</small>
-    </label>
-    <label>Opens as
-      <select name="mode">
-        <option value="terminal">Terminal</option>
-        <option value="chat">Terminal with conversation view (Claude Code)</option>
-        <option value="acp">Conversation only (agent speaking ACP)</option>
-      </select>
-      <small class="muted">The conversation view is experimental. An ACP agent has no terminal.</small>
-    </label>
-    <label id="acp-mode-row">Agent mode
-      <input name="acp_mode" spellcheck="false" placeholder="empty = chosen in the session">
-      <small class="muted">The agent's own name for it (for Claude, <code>bypassPermissions</code>). Set, it is applied when the session starts and nobody can change it. If the agent does not offer it, the agent's default applies.</small>
-    </label>
-    <fieldset class="colors"><legend>Color</legend></fieldset>
-    <div class="dialog-actions">
-      <button type="button" class="danger-btn" id="button-delete">Delete</button>
-      <span class="spacer"></span>
-      <button type="button" class="ghost-btn" value="cancel" id="button-cancel">Cancel</button>
-      <button type="submit" class="primary-btn" value="save">Save</button>
-    </div>
-  </form>
-</dialog>
-
 <dialog id="session-dialog">
   <form method="dialog" id="session-form">
     <h2>New session</h2>

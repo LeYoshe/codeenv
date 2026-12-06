@@ -50,7 +50,8 @@ Returns the user, interface settings, and saved commands:
 `name` is the machine's display name: `name` in the configuration, or the
 hostname. The interface shows it in the header.
 `admin` tells whether the user is an admin: they may open a shell, run admin
-commands, save personal commands, and keep a terminal private. Only the
+commands, delete the personal commands they saved earlier, and keep a terminal
+private. Only the
 commands the user may run appear in `global_buttons`; `buttons` is empty for
 other users.
 `port_host_template` is `null` when port forwarding is disabled. `chat` tells
@@ -246,10 +247,12 @@ Folders outside `root` are ignored. A connection watches at most 256 folders.
 shell.
 
 `PUT /api/buttons` replaces all personal commands. Only admins can; others
-receive `403`. The body is a list of
-objects with `name`, `command`, and optional `id`, `cwd`, and `color` fields.
-Keep existing IDs when editing. The response contains the saved list with
-missing IDs filled in.
+receive `403`. The interface no longer adds or edits them (commands belong in
+the configuration); it only lets an admin delete the ones saved earlier. The
+body is a list of objects with `name`, `command`, and optional `id`, `cwd`,
+`color`, `description`, `mode`, `anywhere` and `acp_mode` fields. Keep existing
+IDs when editing. The response contains the saved list with missing IDs filled
+in.
 
 `GET /api/ports` lists local ports allowed by the configuration. Each object
 contains `port`, `process`, `pid`, `url`, `cmdline`, `cwd`, and `terminal`.

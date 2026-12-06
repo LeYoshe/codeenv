@@ -187,4 +187,5 @@ sudo systemctl start codeenv
 
 Choose the PID whose `--socket` argument matches your `data_dir`, especially
 if several instances run on the machine. Do not delete `data_dir` to fix a
-connection problem: it also holds personal commands.
+connection problem: it also holds the daemon's socket and the logs of ACP
+sessions.

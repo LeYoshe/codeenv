@@ -1814,7 +1814,7 @@
 
   // --------------------------------------------------------------- buttons
   function allButtons() {
-    return [...(state.me.global_buttons || []).map((button) => ({ ...button, global: true })), ...(state.me.buttons || [])];
+    return state.me.global_buttons || [];
   }
 
   /** A command that does not run anywhere only has its own folder. */
@@ -1843,7 +1843,7 @@
       element(
         "span",
         { class: "cmd-main" },
-        element("b", {}, button.name, button.global ? icon("lock") : null),
+        element("b", {}, button.name),
         element("span", { class: "cmd-desc" }, button.description || MODE_SUMMARY[button.mode || "terminal"]),
         element("span", { class: "cmd-where" }, where),
       ),
@@ -1908,32 +1908,14 @@
               showMenu(e.clientX, e.clientY, [
                 { label: "Run", icon: "play", run: () => runButton(button) },
                 runsAnywhere(button) && { label: `Run in ${basename(currentDir())}/`, icon: "play", run: () => runButton(button, currentDir()) },
-                "-",
-                !button.global && { label: "Delete this saved command", icon: "trash", danger: true, run: () => deleteButton(button) },
               ]);
             },
           },
           element("span", { class: "dot" }),
           button.name,
-          button.global ? icon("lock") : null,
         ),
       ),
     );
-  }
-
-  async function saveButtons(list) {
-    try {
-      state.me.buttons = await api("PUT", "/api/buttons", list);
-      renderButtons();
-      return true;
-    } catch (e) {
-      toast(e.message, "error");
-      return false;
-    }
-  }
-
-  async function deleteButton(button) {
-    if (await saveButtons(state.me.buttons.filter((x) => x.id !== button.id))) toast(`“${button.name}” deleted`, "ok");
   }
 
   // ------------------------------------------------------------------ tour

@@ -57,7 +57,6 @@ pub fn routes() -> Router<Arc<App>> {
             axum::routing::post(chat_upload)
                 .layer(axum::extract::DefaultBodyLimit::max(chat::view::MAX_UPLOAD)),
         )
-        .route("/api/buttons", axum::routing::put(set_buttons))
         .route("/api/ports", get(list_ports))
         // Harden every API response, then reject cross-site callers. Order:
         // headers is added last, so it is the outer layer and also covers the
@@ -119,12 +118,9 @@ struct UserInfo {
     root: String,
     home: String,
     shell: String,
-    /// The commands this user may run, shared by everyone.
+    /// The commands this user may run, from the configuration.
     global_buttons: Vec<Button>,
-    /// Personal commands. Only admins have them.
-    buttons: Vec<Button>,
-    /// Admins may open a plain shell, add commands and keep a terminal
-    /// private.
+    /// Admins may open a plain shell and keep a terminal private.
     admin: bool,
     /// Subdomain template for port forwarding, or null when it is disabled.
     port_host_template: Option<String>,
@@ -134,11 +130,6 @@ struct UserInfo {
 
 async fn me(State(app): State<Arc<App>>, Extension(user): Extension<User>) -> ApiResult<UserInfo> {
     let admin = app.is_admin(&user.email);
-    let buttons = if admin {
-        app.store.load(&user.email).await?.buttons
-    } else {
-        Vec::new()
-    };
     Ok(Json(UserInfo {
         email: user.email,
         name: app.name.clone(),
@@ -152,7 +143,6 @@ async fn me(State(app): State<Arc<App>>, Extension(user): Extension<User>) -> Ap
             .filter(|button| admin || !button.admin)
             .cloned()
             .collect(),
-        buttons,
         admin,
         port_host_template: app.host_template.as_ref().map(|t| t.template()),
         chat: app.chat.is_some(),
@@ -201,29 +191,16 @@ struct CreateTerminal {
 }
 
 /// The command a user asked to run. Users never send command text: only a
-/// command from the configuration (or, for an admin, one of their own) runs.
+/// command from the configuration runs.
 async fn find_button(app: &App, user: &User, id: &str) -> Result<Button, ApiError> {
-    let admin = app.is_admin(&user.email);
-    let denied = || ApiError(StatusCode::FORBIDDEN, "this command is for admins".into());
-    if let Some(button) = app.config.buttons.iter().find(|button| button.id == id) {
-        return if admin || !button.admin {
-            Ok(button.clone())
-        } else {
-            Err(denied())
-        };
+    match app.config.buttons.iter().find(|button| button.id == id) {
+        Some(button) if app.is_admin(&user.email) || !button.admin => Ok(button.clone()),
+        Some(_) => Err(ApiError(
+            StatusCode::FORBIDDEN,
+            "this command is for admins".into(),
+        )),
+        None => Err(ApiError(StatusCode::NOT_FOUND, "no such command".into())),
     }
-    if admin
-        && let Some(button) = app
-            .store
-            .load(&user.email)
-            .await?
-            .buttons
-            .into_iter()
-            .find(|button| button.id == id)
-    {
-        return Ok(button);
-    }
-    Err(ApiError(StatusCode::NOT_FOUND, "no such command".into()))
 }
 
 /// Single-quoted for a POSIX shell.
@@ -402,25 +379,6 @@ async fn terminal_ws(
             crate::terminal::serve(app, user.email, id, socket, cols, rows)
         }),
     )
-}
-
-async fn set_buttons(
-    State(app): State<Arc<App>>,
-    Extension(user): Extension<User>,
-    Json(buttons): Json<Vec<Button>>,
-) -> ApiResult<Vec<Button>> {
-    if !app.is_admin(&user.email) {
-        return Err(ApiError(
-            StatusCode::FORBIDDEN,
-            "only admins can add commands".into(),
-        ));
-    }
-    let saved = app
-        .store
-        .set_buttons(&user.email, buttons)
-        .await
-        .map_err(|e| bad_request(format!("{e:#}")))?;
-    Ok(Json(saved))
 }
 
 #[derive(Serialize)]

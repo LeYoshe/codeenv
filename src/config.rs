@@ -13,7 +13,8 @@ pub struct Config {
     pub name: Option<String>,
     /// Root of the file explorer (defaults to $HOME).
     pub root: Option<PathBuf>,
-    /// Where per-user data (buttons, …) is stored.
+    /// Where the daemon's socket, the logs of ACP sessions, uploads and saved
+    /// conversations are kept.
     pub data_dir: Option<PathBuf>,
     /// Shell started in new terminals (defaults to $SHELL, then /bin/bash).
     pub shell: Option<String>,
@@ -138,8 +139,7 @@ pub struct Button {
     pub cwd: String,
     #[serde(default)]
     pub color: String,
-    /// Only admins see and run it. Without this, every user can. Ignored on
-    /// personal buttons, which only admins have.
+    /// Only admins see and run it. Without this, every user can.
     #[serde(default)]
     pub admin: bool,
     /// What the command opens: a terminal, a terminal with the conversation

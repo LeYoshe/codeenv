@@ -65,7 +65,6 @@ deny = [22]
         auth: auth::test_auth().await,
         acp: crate::acp::Acp::new(pty.clone()),
         pty,
-        store: store::Store::new(&workspace.0).unwrap(),
         root: workspace.0.clone(),
         home: workspace.0.clone(),
         name: "Tests".into(),
@@ -157,22 +156,24 @@ async fn http_authentication_and_origin_enforcement() {
             .status(),
         StatusCode::MISDIRECTED_REQUEST
     );
+    // A change that does nothing: the folder it asks for is the root itself.
+    let body = json!({"dir": workspace.0.to_string_lossy(), "path": ""});
     for origin in [
         None,
         Some("null"),
         Some("https://attacker.test"),
         Some("https://p3000.workspace.test"),
     ] {
-        let mut req = request(&server, reqwest::Method::PUT, "/api/buttons").json(&json!([]));
+        let mut req = request(&server, reqwest::Method::POST, "/api/fs/mkdirs").json(&body);
         if let Some(origin) = origin {
             req = req.header("origin", origin);
         }
         assert_eq!(req.send().await.unwrap().status(), StatusCode::FORBIDDEN);
     }
     assert_eq!(
-        request(&server, reqwest::Method::PUT, "/api/buttons")
+        request(&server, reqwest::Method::POST, "/api/fs/mkdirs")
             .header("origin", "https://workspace.test")
-            .json(&json!([]))
+            .json(&body)
             .send()
             .await
             .unwrap()
@@ -470,14 +471,6 @@ buttons = [
             .status(),
         StatusCode::NOT_FOUND
     );
-    // Personal commands are for admins.
-    let response = request(&server, reqwest::Method::PUT, "/api/buttons")
-        .header("origin", "https://workspace.test")
-        .json(&json!([{"name":"Mine","command":"id"}]))
-        .send()
-        .await
-        .unwrap();
-    assert_eq!(response.status(), StatusCode::FORBIDDEN);
     // A listed command runs, with the session name quoted for the shell.
     let response = create(json!({"title":"it's","button":"plain"}))
         .await
@@ -857,57 +850,6 @@ async fn failed_upload_finalization_preserves_existing_directory() {
         "keep"
     );
     assert!(!workspace.0.join(".destination.ce-upload-fail").exists());
-}
-
-#[tokio::test]
-async fn preferences_survive_reopening_and_reject_invalid_updates() {
-    let workspace = Workspace::new();
-    let store = store::Store::new(&workspace.0).unwrap();
-    let button: config::Button =
-        serde_json::from_value(json!({"name":" Test ","command":"cargo test"})).unwrap();
-    let saved = store
-        .set_buttons("alice@example.com", vec![button.clone()])
-        .await
-        .unwrap();
-    assert_eq!(saved[0].name, "Test");
-    assert!(!saved[0].id.is_empty());
-    let mut invalid = button;
-    invalid.command = " ".into();
-    assert!(
-        store
-            .set_buttons("alice@example.com", vec![invalid])
-            .await
-            .is_err()
-    );
-    let reopened = store::Store::new(&workspace.0).unwrap();
-    assert_eq!(
-        reopened.load("alice@example.com").await.unwrap().buttons[0].id,
-        saved[0].id
-    );
-    assert!(
-        reopened
-            .load("bob@example.com")
-            .await
-            .unwrap()
-            .buttons
-            .is_empty()
-    );
-    std::fs::write(
-        workspace.0.join("users/alice@example.com.json"),
-        "invalid JSON",
-    )
-    .unwrap();
-    assert!(reopened.load("alice@example.com").await.is_err());
-    assert!(
-        reopened
-            .set_buttons("alice@example.com", vec![])
-            .await
-            .is_err()
-    );
-    assert_eq!(
-        std::fs::read_to_string(workspace.0.join("users/alice@example.com.json")).unwrap(),
-        "invalid JSON"
-    );
 }
 
 fn host_header(host: &str) -> HeaderMap {

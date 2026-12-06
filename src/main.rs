@@ -12,7 +12,6 @@ mod pty;
 mod ptyd;
 mod ptyd_pipe;
 mod search;
-mod store;
 mod terminal;
 mod transfer;
 mod watch;
@@ -74,7 +73,6 @@ pub struct App {
     pub config: Config,
     pub auth: Auth,
     pub pty: pty::PtyClient,
-    pub store: store::Store,
     /// Canonical explorer root.
     pub root: PathBuf,
     pub home: PathBuf,
@@ -230,7 +228,6 @@ async fn main() -> Result<()> {
     let app = Arc::new(App {
         acp: acp::Acp::new(pty.clone()),
         pty,
-        store: store::Store::new(&data_dir)?,
         host_template: config
             .ports
             .host_template

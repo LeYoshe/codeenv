@@ -11,14 +11,13 @@ particular version belongs here.
 - The daemon protocol is now 6. A running daemon of protocol 2 to 5 (so the one
   of 0.3.0) replaces itself and keeps its terminals; the state file it passes on
   is version 2.
-- The page no longer adds or edits commands: they are configuration, set in
-  `config.toml`. The personal commands an admin saved earlier still appear and
-  run, and can be deleted from their right-click menu. The `+ Command` button,
-  the editing dialog and the palette action are gone.
+- Commands are configuration only. Personal commands are gone: the page no
+  longer adds, edits or shows them, `PUT /api/buttons` and the `buttons` field
+  of `/api/me` are removed, and the files in `data_dir/users` are no longer
+  read (delete them, or move the commands they hold to `config.toml`).
 - A command now has a `mode`: `terminal` (the default), `chat` or `acp`.
   `agent = true` still works and means `mode = "chat"`. 0.3.0 rejects `mode`:
-  to go back to it, remove `mode` from the commands of `config.toml`, and know
-  that it cannot read the personal commands saved by this version.
+  to go back to it, remove `mode` from the commands of `config.toml`.
 - ACP sessions need an adapter on the machine; codeenv does not ship one. For
   Claude Code, install
   [`@agentclientprotocol/claude-agent-acp`](https://github.com/agentclientprotocol/claude-agent-acp)

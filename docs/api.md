@@ -40,7 +40,6 @@ Returns the user, interface settings, and saved commands:
   "home": "/home/dev",
   "shell": "/bin/bash",
   "global_buttons": [],
-  "buttons": [],
   "admin": true,
   "port_host_template": "p{port}-vps1.example.com",
   "chat": false
@@ -50,10 +49,8 @@ Returns the user, interface settings, and saved commands:
 `name` is the machine's display name: `name` in the configuration, or the
 hostname. The interface shows it in the header.
 `admin` tells whether the user is an admin: they may open a shell, run admin
-commands, delete the personal commands they saved earlier, and keep a terminal
-private. Only the
-commands the user may run appear in `global_buttons`; `buttons` is empty for
-other users.
+commands, and keep a terminal private. `global_buttons` lists the commands of
+the configuration that the user may run.
 `port_host_template` is `null` when port forwarding is disabled. `chat` tells
 whether the [conversation view](chat.md) is enabled.
 
@@ -246,13 +243,7 @@ Folders outside `root` are ignored. A connection watches at most 256 folders.
 `{name}` in a command is replaced by the terminal's title, quoted for the
 shell.
 
-`PUT /api/buttons` replaces all personal commands. Only admins can; others
-receive `403`. The interface no longer adds or edits them (commands belong in
-the configuration); it only lets an admin delete the ones saved earlier. The
-body is a list of objects with `name`, `command`, and optional `id`, `cwd`,
-`color`, `description`, `mode`, `anywhere` and `acp_mode` fields. Keep existing
-IDs when editing. The response contains the saved list with missing IDs filled
-in.
+Commands come only from the configuration; there is no route to add one.
 
 `GET /api/ports` lists local ports allowed by the configuration. Each object
 contains `port`, `process`, `pid`, `url`, `cmdline`, `cwd`, and `terminal`.

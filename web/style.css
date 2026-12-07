@@ -367,9 +367,10 @@ dialog label.check input { width: auto; }
 #close-dialog { width: min(440px, calc(100vw - 32px)); }
 #close-dialog .choice { flex: 0 0 130px; justify-content: center; text-align: center; }
 #close-dialog .danger-btn { border: 1px solid var(--red); }
-/* The focused button (Minimize, at the opening) keeps the size of the other: a ring
-   inside it, not the browser's thick one around it. */
-#close-dialog button:focus-visible { outline: 2px solid rgba(255, 255, 255, .6); outline-offset: -4px; }
+/* Minimize has the focus when the dialog opens. A ring around it would make it look
+   larger than End session, so it shows only once the keyboard is used. */
+#close-dialog button:focus-visible { outline: none; }
+#close-dialog.keys button:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
 #close-dialog p { margin: 0; line-height: 1.5; color: var(--muted); }
 .empty-mark { font: 700 28px/1 var(--font-mono); color: var(--green-soft); margin-bottom: 14px; }
 #empty h1 { font-size: 20px; font-weight: 600; margin: 0 0 6px; color: var(--text-strong); }

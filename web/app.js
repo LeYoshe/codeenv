@@ -1023,6 +1023,8 @@
       ? "Minimize hides the tab; the session keeps running and stays in the list. End session stops it for everyone who has access to it."
       : "Minimize hides the tab; the session keeps running and stays in the list. End session stops it.";
     let result = null;
+    dialog.classList.remove("keys");
+    dialog.onkeydown = () => dialog.classList.add("keys");
     const finish = (value) => {
       result = value;
       dialog.close();

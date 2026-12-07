@@ -153,7 +153,7 @@ struct Connection {
     channels: HashMap<u16, Entry>,
     serial: u64,
     /// A channel that ended by itself: its number and serial.
-    ended: mpsc::UnboundedSender<(u16, u64)>,
+    ended: mpsc::UnboundedSender<(u16, u64, &'static str)>,
 }
 
 /// Why a channel could not open.
@@ -188,9 +188,10 @@ pub async fn serve(app: Arc<App>, user: String, socket: WebSocket) {
                 // A channel that ended is forgotten before anything else is
                 // read, so its number can be reused at once.
                 biased;
-                Some((number, serial)) = ended_rx.recv() => {
+                Some((number, serial, reason)) = ended_rx.recv() => {
                     if connection.channels.get(&number).is_some_and(|entry| entry.serial == serial) {
                         connection.channels.remove(&number);
+                        connection.closed(number, reason, "").await;
                     }
                 },
                 frame = browser_reader.next() => match frame {
@@ -238,9 +239,8 @@ impl Connection {
                 }
             }
             (None, Some(message)) => {
-                if let Some(entry) = self.channels.get(&frame.ch) {
-                    let _ = entry.inbox.send(Message::Text(message.get().into())).await;
-                }
+                self.forward(frame.ch, Message::Text(message.get().into()))
+                    .await;
             }
             _ => tracing::warn!("ws: unknown frame for channel {}", frame.ch),
         }
@@ -252,10 +252,22 @@ impl Connection {
             return;
         };
         let number = u16::from_be_bytes(*number);
-        if let Some(entry) = self.channels.get(&number) {
-            let _ = entry
-                .inbox
-                .send(Message::Binary(payload.to_vec().into()))
+        self.forward(number, Message::Binary(payload.to_vec().into()))
+            .await;
+    }
+
+    async fn forward(&mut self, number: u16, message: Message) {
+        if self
+            .channels
+            .get(&number)
+            .is_some_and(|entry| entry.inbox.try_send(message).is_err())
+        {
+            // A stalled consumer must not prevent other channels or a close
+            // request from being read from the shared socket.
+            if let Some(entry) = self.channels.remove(&number) {
+                entry.task.abort();
+            }
+            self.closed(number, "error", "the channel stopped reading")
                 .await;
         }
     }
@@ -298,7 +310,6 @@ impl Connection {
         let serial = self.serial;
         let app = self.app.clone();
         let user = self.user.clone();
-        let outbox = self.outbox.clone();
         let ended = self.ended.clone();
         let (cols, rows) = (frame.cols.unwrap_or(120), frame.rows.unwrap_or(32));
         let task = tokio::spawn(async move {
@@ -313,10 +324,9 @@ impl Connection {
                 } else {
                     "not_found"
                 };
-            // The number is free before the browser can hear that it is.
-            let _ = ended.send((number, serial));
-            let text = json!({"op": "closed", "ch": number, "reason": reason, "message": ""});
-            let _ = outbox.send(Message::Text(text.to_string().into())).await;
+            // The connection queues the close and frees the number together,
+            // before it can read another open for that number.
+            let _ = ended.send((number, serial, reason));
         });
         self.channels.insert(
             number,
@@ -528,5 +538,59 @@ mod tests {
         // A browser that went away ends the sender.
         drop(frames);
         assert!(channel.send(Message::Binary(vec![0].into())).await.is_err());
+    }
+    #[tokio::test]
+    async fn a_stalled_incoming_channel_does_not_block_another_channel() {
+        let workspace = crate::integration_tests::Workspace::new();
+        let (outbox, mut frames) = mpsc::channel(8);
+        let (ended, _) = mpsc::unbounded_channel();
+        let mut connection = Connection {
+            app: crate::integration_tests::app(&workspace).await,
+            user: "alice@example.com".into(),
+            outbox,
+            ended,
+            channels: HashMap::new(),
+            serial: 0,
+        };
+        let (blocked, _unread) = mpsc::channel(1);
+        blocked.try_send(Message::Binary(vec![1].into())).unwrap();
+        let task = tokio::spawn(std::future::pending());
+        let aborted = task.abort_handle();
+        connection.channels.insert(
+            1,
+            Entry {
+                serial: 1,
+                kind: "terminal".into(),
+                inbox: blocked,
+                task,
+            },
+        );
+        let (healthy, mut received) = mpsc::channel(1);
+        connection.channels.insert(
+            2,
+            Entry {
+                serial: 2,
+                kind: "terminal".into(),
+                inbox: healthy,
+                task: tokio::spawn(std::future::pending()),
+            },
+        );
+        tokio::time::timeout(Duration::from_secs(1), async {
+            connection.binary(&[0, 1, 2]).await;
+            connection
+                .text(r#"{"ch":2,"m":{"type":"resize","cols":80,"rows":24}}"#)
+                .await;
+        })
+        .await
+        .expect("the blocked channel must not stall the socket reader");
+        assert!(!connection.channels.contains_key(&1));
+        let closed = frames.recv().await.unwrap();
+        assert!(matches!(closed, Message::Text(text) if text.contains("stopped reading")));
+        assert!(matches!(received.recv().await, Some(Message::Text(_))));
+        tokio::task::yield_now().await;
+        assert!(aborted.is_finished());
+        for entry in connection.channels.values() {
+            entry.task.abort();
+        }
     }
 }

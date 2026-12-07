@@ -43,8 +43,8 @@ See the [API reference](api.md) for a complete example.
 
 ## A terminal is missing or unresponsive
 
-Closing the browser or restarting codeenv leaves terminals running. Closing
-a terminal tab **inside codeenv** stops it. Rebooting the VPS or stopping the
+Closing the browser or restarting codeenv leaves terminals running. Closing a
+session tab offers to minimize it or end it. Rebooting the VPS or stopping the
 daemon also closes terminals.
 
 Check the Sessions panel: the tab may simply be hidden. Then check that the

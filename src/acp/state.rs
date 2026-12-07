@@ -446,9 +446,10 @@ pub struct Helper {
     /// What the call that started it says it is for.
     title: String,
     prompt: String,
-    /// It goes on after its call returned, and the person can write to it.
+    /// The parent lists it as working in the background.
     background: bool,
     parts: Vec<Part>,
+    message_id: Option<String>,
     pub working: bool,
     /// What it handed back, which becomes the result of the call.
     report: Option<String>,
@@ -871,7 +872,15 @@ impl State {
             .and_then(|id| self.find_tool(id))
         {
             Some(tool) if call["rawInput"].is_null() => {
-                known = json!({"name": tool.name, "title": tool.summary, "rawInput": tool.input});
+                let mut detail = call.clone();
+                detail["rawInput"] = tool.input.clone();
+                if detail["name"].is_null() {
+                    detail["name"] = json!(tool.name);
+                }
+                if detail["title"].is_null() {
+                    detail["title"] = json!(tool.summary);
+                }
+                known = detail;
                 &known
             }
             _ => call,
@@ -1491,7 +1500,6 @@ fn change_tool(part: &mut Part, update: &Value, media: &Media) {
     }
 }
 
-/// The current value of the option `id` of a session.
 /// What an error of the agent says: its message and, when it gives one, the
 /// reason. "Internal error" alone leaves the person guessing.
 fn error_text(error: &Value) -> String {
@@ -1839,7 +1847,7 @@ mod tests {
         let media = Media::new(None);
         let mut log = vec![
             out(json!({"jsonrpc":"2.0","id":1,"method":"initialize","params":{}})),
-            incoming(json!({"jsonrpc":"2.0","id":1,"result":{}})),
+            incoming(json!({"jsonrpc":"2.0","id":1,"result":{"protocolVersion":2}})),
             out(json!({"jsonrpc":"2.0","id":2,"method":"session/new","params":{"cwd":"/work"}})),
             incoming(json!({"jsonrpc":"2.0","id":2,"result":{"sessionId":"s1"}})),
         ];
@@ -2931,6 +2939,68 @@ mod tests {
             reply[0]["result"],
             json!({"action":"accept","content":{
                 "question_0":"None of the above","question_0_note":"lemonade"}})
+        );
+    }
+    #[test]
+    fn background_status_can_arrive_before_the_helper() {
+        let (mut state, media) = ready_state();
+        state.apply(
+            &state_update(
+                "idle",
+                json!({"background":[{"type":"subagent","sessionId":"child"}]}),
+            ),
+            &media,
+        );
+        state.apply(
+            &update(json!({"sessionUpdate":"subagent_update","sessionId":"child","title":"Work"})),
+            &media,
+        );
+        assert!(state.helpers["child"].background);
+        state.apply(&state_update("idle", json!({"background":[]})), &media);
+        assert!(!state.helpers["child"].background);
+    }
+    #[test]
+    fn complete_messages_keep_all_text_blocks_without_duplicating_chunks() {
+        let (mut state, media) = ready_state();
+        let chunk = json!({"sessionUpdate":"agent_message_chunk","messageId":"answer","content":{"type":"text","text":"Hello"}});
+        let whole = json!({"sessionUpdate":"agent_message","messageId":"answer","content":[{"type":"text","text":"Hello"},{"type":"text","text":" world"}]});
+        for content in [&chunk, &whole] {
+            state.apply(&update(content.clone()), &media);
+        }
+        assert_eq!(
+            state.draft,
+            vec![Part::Text {
+                text: "Hello world".into()
+            }]
+        );
+        for content in [&chunk, &whole] {
+            state.updated_v2("child", content, &media);
+        }
+        assert_eq!(
+            state.helpers["child"].parts,
+            vec![Part::Text {
+                text: "Hello world".into()
+            }]
+        );
+        state.updated_v2("child", &json!({"sessionUpdate":"agent_message","messageId":"next","content":{"type":"text","text":"Next"}}), &media);
+        assert_eq!(state.helpers["child"].parts.len(), 2);
+    }
+
+    #[test]
+    fn a_permission_patch_is_preserved_when_input_comes_from_a_known_tool() {
+        let (mut state, media) = ready_state();
+        state.apply(&update(json!({"sessionUpdate":"tool_call_update","toolCallId":"edit","name":"Edit","rawInput":{"file_path":"file.txt"}})), &media);
+        state.requested(&json!(100), "session/request_permission", &json!({"params":{
+            "subject":{"type":"tool_call","toolCall":{"toolCallId":"edit","content":[{"type":"diff","patch":{"text":"- old\n+ new"}}]}},
+            "options":[{"optionId":"allow","name":"Allow"}]
+        }}));
+        assert!(
+            state
+                .permission
+                .as_ref()
+                .unwrap()
+                .body
+                .contains("- old\n+ new")
         );
     }
 }

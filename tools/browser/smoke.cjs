@@ -199,6 +199,27 @@ const json = obj => frame(1, JSON.stringify(obj));
   }), term.id);
   console.log('PASS shell and screen survive a web-server restart');
 
+  // Replacing ptyd ends its streams, but the terminal's tab and shell survive.
+  const upgraded = start(['ptyd-upgrade', '--socket', path.join(data, 'ptyd.sock')]);
+  await new Promise((resolve, reject) => upgraded.once('exit', code => code === 0 ? resolve() : reject(new Error(upgraded.log))));
+  await sleep(1500);
+  assert.equal(await ui.locator('.tab.active .t-title').textContent(), 'Smoke');
+  await ui.locator('.tab.active:not(.connecting)').waitFor();
+  await ui.locator('.view.active .xterm-helper-textarea').focus();
+  await ui.keyboard.type("printf '%s%s\\n' AFTER_ UPGRADE");
+  await ui.locator('.view.active .xterm-helper-textarea').press('Enter');
+  await ui.evaluate(async id => new Promise((resolve, reject) => {
+    const channel = mux.channel('terminal', { id });
+    let output = '';
+    const timeout = setTimeout(() => { channel.close(); reject(new Error('shell did not answer after upgrade')); }, 5000);
+    channel.onmessage = event => {
+      if (typeof event.data !== 'string') output += new TextDecoder().decode(event.data);
+      if (output.includes('AFTER_UPGRADE')) { clearTimeout(timeout); channel.close(); resolve(); }
+    };
+  }), term.id);
+  console.log('PASS terminal tab reconnects after a daemon upgrade');
+
+
   const checks = await ui.evaluate(async () => {
     const send = async (method, route, body) => {
       const r = await fetch(route, { method, headers: { 'content-type': 'application/json' }, body: body === undefined ? undefined : JSON.stringify(body) });

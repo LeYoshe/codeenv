@@ -178,7 +178,7 @@ impl State {
     fn message_text(&mut self, update: &Value, media: &Media) {
         let kind = str_of(update, "sessionUpdate");
         let thought = kind.contains("thought");
-        let whole = !kind.ends_with("_chunk");
+        let mut whole = !kind.ends_with("_chunk");
         let id = str_of(update, "messageId").to_string();
         let blocks: Vec<&Value> = match &update["content"] {
             Value::Array(blocks) => blocks.iter().collect(),
@@ -211,6 +211,7 @@ impl State {
                 _ => self.draft.push(Part::Text { text: text.into() }),
             }
             self.draft_message = Some(id.clone());
+            whole = false;
         }
     }
 
@@ -322,6 +323,10 @@ impl State {
             self.helpers.insert(
                 id.to_string(),
                 Helper {
+                    background: self
+                        .background
+                        .iter()
+                        .any(|entry| entry["type"] == "subagent" && entry["sessionId"] == id),
                     working: true,
                     rev: version,
                     ..Helper::default()
@@ -472,10 +477,19 @@ impl State {
                 };
                 let version = self.version;
                 let helper = self.ensure_child(session);
+                let id = str_of(update, "messageId");
+                let same = !id.is_empty() && helper.message_id.as_deref() == Some(id);
                 match helper.parts.last_mut() {
-                    Some(Part::Text { text: last }) => last.push_str(&text),
+                    Some(Part::Text { text: last }) if same => {
+                        if update["sessionUpdate"] == "agent_message" {
+                            *last = text;
+                        } else {
+                            last.push_str(&text);
+                        }
+                    }
                     _ => helper.parts.push(Part::Text { text }),
                 }
+                helper.message_id = Some(id.to_string());
                 helper.rev = version;
             }
             "terminal_update" => self.terminal_update(session, update),

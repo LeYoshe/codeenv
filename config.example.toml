@@ -25,8 +25,8 @@ listen = "127.0.0.1:7681"
 # Scrollback lines per terminal. Applied when the daemon starts.
 # scrollback = 5000
 
-# Admins may open a plain shell, run commands marked admin = true, add personal
-# commands, and keep a terminal private. Everyone else runs only the commands
+# Admins may open a plain shell, run commands marked admin = true,
+# and keep a terminal private. Everyone else runs only the commands
 # below, and their terminals are shared. Empty: everyone is an admin.
 # admins = ["you@example.com"]
 
@@ -67,8 +67,8 @@ audiences = ["REPLACE_WITH_ACCESS_AUD_TAG"]
 # keep = false
 
 # The commands users can run. A session ends when its command exits. Add
-# `admin = true` to restrict a command to admins. Admins can also save
-# commands of their own in the interface. Uncomment and adapt:
+# `admin = true` to restrict a command to admins. Commands are configured here;
+# the interface cannot add or edit them. Uncomment and adapt:
 # [[buttons]]
 # name = "Claude"
 # command = "claude-agent-acp"

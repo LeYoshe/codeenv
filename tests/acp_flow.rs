@@ -560,6 +560,18 @@ async fn a_mode_set_by_the_configuration_is_applied_and_cannot_be_changed() {
     .await;
     assert_eq!(chat.modes["current"], "bypassPermissions");
 
+    // The generic settings endpoint must enforce the same restriction.
+    chat.notice = Value::Null;
+    chat.say(json!({"t": "option", "id": "mode", "value": "default"}))
+        .await;
+    chat.until("a refusal through settings", |chat| {
+        chat.notice
+            .as_str()
+            .is_some_and(|notice| notice.contains("set by the configuration"))
+    })
+    .await;
+    assert_eq!(chat.modes["current"], "bypassPermissions");
+
     // The server restarts: the session is still held to its mode.
     drop(chat);
     drop(server);

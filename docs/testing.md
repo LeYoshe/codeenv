@@ -19,7 +19,6 @@ license fallback used by release packaging.
 - File confinement, symlinks, edit limits, stale versions, and concurrent saves.
 - Chunked uploads, retries after a failed body stream, cancellation, parallel
   directory creation, destination conflicts, and ZIP downloads.
-- Preference persistence, invalid updates, and corrupt stored JSON.
 
 The browser suite runs against the release binary on Linux AMD64. It checks
 terminal reconnection, editor interactions, transfers, search, and selected
@@ -30,7 +29,7 @@ retains expanded tools during streaming, handles file drops without forwarding
 them to the terminal, and keeps other attachments when a removed upload fails.
 
 It also opens an ACP session with a stand-in agent and checks the permission
-menu, questions, helper agents, the box for writing to a background helper, and
+menu, questions, helper agents, cancellation of background work, and
 the size of the text.
 The gateway integration tests check image membership and sharing revocation.
 WebSocket tests (`src/integration_tests.rs`, with the client in
@@ -41,7 +40,9 @@ pushed after a rename or an end, revocation of sharing closing only the
 channel of that session, revocation during the opening, and the absence of
 periodic access checks while a terminal channel is idle. Unit tests in
 `src/mux.rs` check the frames and that the queue of outgoing frames is
-bounded.
+bounded. The browser channel tests also check that late frames cannot reach
+a replacement channel, and the smoke suite checks terminal reconnection after
+a daemon upgrade.
 Conversation persistence tests exercise rapid saves and reloading the latest state.
 
 ## Coverage report

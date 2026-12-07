@@ -30,7 +30,7 @@ and content type before decoding a response.
 
 ## Identity: `GET /api/me`
 
-Returns the user, interface settings, and saved commands:
+Returns the user, interface settings, and configured commands:
 
 ```json
 {
@@ -241,7 +241,8 @@ load of a page.
 
 The WebSocket carries numbered **channels**. The client chooses the number
 (0 to 65535) when it opens a channel; the number is free again after the
-channel closes.
+channel closes. The browser does not reuse a number on the same connection,
+so frames already in flight cannot reach a replacement channel.
 
 ### Frames
 
@@ -263,8 +264,9 @@ Text frames hold one JSON object.
   (sharing removed, session ended).
 - `forbidden`: the session exists but does not have this view (a `chat`
   channel on a terminal that has no conversation view).
-- `ended`: the channel ended on its own (the program exited, the agent
-  stopped).
+- `ended`: the view ended on its own. This can happen during a daemon
+  upgrade while the program keeps running; only a terminal's `exit` message
+  confirms that its process ended.
 - `error`: anything else; `message` says what. Opening a number that is
   already open ends both channels with `error`. A connection has at most 64
   open channels; one more is refused with `error`.
@@ -279,7 +281,9 @@ all its channels. Terminals and agents keep running.
 
 Outgoing frames of all channels go through one queue of 64 frames. A channel
 whose messages fill it waits, so a page that does not read slows its own
-connection and does not make the server grow.
+connection and does not make the server grow. Each channel also has a bounded
+incoming queue; if it stops reading and fills that queue, it closes with
+`error` so the other channels remain usable.
 
 ### Channels
 

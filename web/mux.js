@@ -17,6 +17,7 @@
   const channels = new Map();
   /** Opens waiting for the connection. */
   let waiting = [];
+  let nextNumber = 0;
 
   class Channel {
     constructor(number, kind, params) {
@@ -53,9 +54,9 @@
       if (this.readyState === CLOSED) return;
       const wasOpen = this.opened;
       waiting = waiting.filter((channel) => channel !== this);
-      this.finish("closed");
-      // The server frees the number when it gets this.
+      // Send before notifying an owner that may open another channel.
       if (socketOpen && (wasOpen || this.sent)) socket.send(JSON.stringify({ op: "close", ch: this.number }));
+      this.finish("closed");
     }
 
     /** The channel ended: say so once, free its number. */
@@ -68,7 +69,9 @@
   }
 
   function freeNumber() {
-    for (let number = 0; number < 65536; number++) if (!channels.has(number)) return number;
+    // Frames of a closed channel may still be in flight on this socket.
+    if (nextNumber < 65536) return nextNumber++;
+    socket?.close();
     return -1;
   }
 
@@ -93,6 +96,7 @@
       socket = null;
       socketOpen = false;
       waiting = [];
+      nextNumber = 0;
       // Every channel ends. Their owners decide when to open them again.
       for (const channel of [...channels.values()]) channel.finish("connection");
     };
@@ -105,6 +109,7 @@
 
   function receive(data) {
     if (typeof data !== "string") {
+      if (data.byteLength < 2) return;
       const view = new DataView(data);
       const channel = channels.get(view.getUint16(0));
       if (channel?.readyState === OPEN) channel.onmessage?.({ data: data.slice(2) });

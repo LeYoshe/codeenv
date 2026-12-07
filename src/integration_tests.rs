@@ -44,9 +44,9 @@ impl Drop for Server {
         self.task.abort();
     }
 }
-struct Workspace(PathBuf);
+pub(crate) struct Workspace(PathBuf);
 impl Workspace {
-    fn new() -> Self {
+    pub(crate) fn new() -> Self {
         let path = std::env::temp_dir().join(format!("ce-test-{:016x}", rand::random::<u64>()));
         std::fs::create_dir(&path).unwrap();
         Self(path.canonicalize().unwrap())
@@ -57,7 +57,7 @@ impl Drop for Workspace {
         let _ = std::fs::remove_dir_all(&self.0);
     }
 }
-async fn app(workspace: &Workspace) -> Arc<App> {
+pub(crate) async fn app(workspace: &Workspace) -> Arc<App> {
     app_with(workspace, "").await
 }
 

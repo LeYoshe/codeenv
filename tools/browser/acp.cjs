@@ -210,8 +210,8 @@ async function waitFor(check, child, what) {
   assert.match(await helper.textContent(), /a\.md is fine/, 'and its report is the result');
   await page.screenshot({ path: path.join(temporary, 'helper.png') });
 
-  // A helper in the background is listed under the conversation, with a box,
-  // that grows with the text, to write to it.
+  // A helper in the background is listed under the conversation, with its
+  // work available to inspect.
   await page.locator('.chat-input').fill('background helper');
   await page.keyboard.press('Enter');
   const panel = page.locator('.chat-agents');
@@ -379,9 +379,10 @@ async function waitFor(check, child, what) {
 
   // After a restart of the server, the terminals, the conversation and the
   // lists come back by themselves.
-  const restarted = start(['-c', config]);
+  const stopped = new Promise(resolve => server.once('exit', resolve));
   server.kill('SIGTERM');
-  await waitFor(async () => server.exitCode !== null, restarted, 'The old server stop');
+  await stopped;
+  const restarted = start(['-c', config]);
   await waitFor(async () => (await fetch(url + '/api/me')).ok && restarted.exitCode === null, restarted, 'The new server');
   await waitFor(async () => (await page.evaluate(() => mux.kinds())).includes('sessions'), restarted, 'The page connection');
   await page.waitForFunction(() => !document.querySelector('.tab.connecting'), null, { timeout: 30000 });

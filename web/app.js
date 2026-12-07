@@ -359,7 +359,8 @@
       ws.onclose = (ev) => {
         if (this.ws !== ws || this.closed) return;
         this.ws = null;
-        if (ended === "exit" || ev.reason === "ended") {
+        // A view can end during a daemon upgrade while its process survives.
+        if (ended === "exit") {
           this.setState("dead");
           refreshTerms();
           setTimeout(() => removeTab(this.id), 400);

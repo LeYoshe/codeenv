@@ -197,7 +197,18 @@ impl Session {
 
     /// The person chose a value for a setting of the session (model, effort).
     pub async fn set_option(&self, id: &str, value: &str) -> Result<()> {
-        let message = self.state.lock().unwrap().set_config(id, value);
+        let message = {
+            let mut state = self.state.lock().unwrap();
+            if self.mode_is_fixed()
+                && state
+                    .config
+                    .iter()
+                    .any(|option| option.id == id && option.category == "mode")
+            {
+                anyhow::bail!("The mode of this session is set by the configuration");
+            }
+            state.set_config(id, value)
+        };
         match message {
             Some(message) => self.send(vec![message]).await,
             None => anyhow::bail!("This session has no setting {id:?} with the value {value:?}"),
@@ -356,7 +367,7 @@ mod tests {
         let server = tokio::spawn(async move {
             let records = [
                 serde_json::json!({"d":"out","m":{"id":1,"method":"initialize"}}),
-                serde_json::json!({"d":"in","m":{"id":1,"result":{}}}),
+                serde_json::json!({"d":"in","m":{"id":1,"result":{"protocolVersion":2}}}),
                 serde_json::json!({"d":"out","m":{"id":2,"method":"session/new"}}),
                 serde_json::json!({"d":"in","m":{"id":2,"result":{"sessionId":"s1"}}}),
             ];

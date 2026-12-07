@@ -526,6 +526,8 @@ pub async fn attach(stream: UnixStream, pipe: Arc<Pipe>, from: u64) -> Result<()
 #[derive(Debug, Serialize, Deserialize)]
 pub struct SavedPipe {
     id: String,
+    #[serde(default)]
+    closing: bool,
     owner: String,
     /// Absent in the state of a daemon that predates it.
     #[serde(default)]
@@ -583,6 +585,7 @@ pub fn freeze() -> Result<Vec<SavedPipe>> {
             set_inheritable(stdin_fd, true)?;
             set_inheritable(stdout_fd, true)?;
             saved.push(SavedPipe {
+                closing: pipe.closing.load(Ordering::SeqCst),
                 id: pipe.id.clone(),
                 owner: pipe.owner.clone(),
                 acp_mode: pipe.acp_mode.clone(),
@@ -689,10 +692,15 @@ fn adopt(saved: SavedPipe) -> Result<()> {
         }),
         activity: AtomicU64::new(saved.activity),
         alive: AtomicBool::new(true),
-        closing: AtomicBool::new(false),
+        closing: AtomicBool::new(saved.closing),
     });
     PIPES.lock().unwrap().insert(saved.id, pipe.clone());
-    spawn_reader(pipe, 0)
+    spawn_reader(pipe.clone(), 0)?;
+    if saved.closing {
+        // exec discarded the old daemon's delayed SIGKILL thread.
+        pipe.hang_up();
+    }
+    Ok(())
 }
 
 #[cfg(test)]

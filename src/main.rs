@@ -90,8 +90,7 @@ pub struct App {
 
 impl App {
     /// Whether `email` is an admin: may open a shell, run admin commands,
-    /// add personal commands and keep a terminal private. With no admins
-    /// configured, everyone is one.
+    /// and keep a terminal private. With no admins configured, everyone is one.
     pub fn is_admin(&self, email: &str) -> bool {
         self.config.admins.is_empty()
             || self

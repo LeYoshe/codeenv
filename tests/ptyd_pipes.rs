@@ -345,3 +345,54 @@ fn lines_printed_during_the_switch_are_not_lost() {
     drop(daemon);
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+#[test]
+fn closing_a_session_still_kills_it_after_a_daemon_upgrade() {
+    let dir = std::env::temp_dir().join(format!("ce-pipe-close-{:x}", std::process::id()));
+    let socket = dir.join("ptyd.sock");
+    let (daemon, before) = start_daemon(&dir);
+    let id = create(
+        &socket,
+        "trap '' TERM; echo '{\"ready\":true}'; exec sleep 60",
+    );
+    let mut log = Log::attach(&socket, &id, 0);
+    assert_eq!(message(&log.next().unwrap())["ready"], true);
+    let pid = request(&socket, json!({"op":"list"})).unwrap()["terminals"][0]["pid"]
+        .as_i64()
+        .unwrap() as libc::pid_t;
+    request(&socket, json!({"op":"kill","id":id})).unwrap();
+    let answer = request(
+        &socket,
+        json!({"op":"upgrade","exe":env!("CARGO_BIN_EXE_codeenv"),"scrollback":5000}),
+    )
+    .unwrap();
+    assert_eq!(answer["ok"], true, "{answer}");
+    let deadline = Instant::now() + Duration::from_secs(10);
+    loop {
+        if let Some(hello) = request(&socket, json!({"op":"hello"}))
+            && hello["instance"] != before["instance"]
+        {
+            break;
+        }
+        assert!(Instant::now() < deadline, "ptyd did not come back");
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    loop {
+        let listed = request(&socket, json!({"op":"list"})).unwrap();
+        assert!(
+            listed["terminals"].as_array().unwrap().is_empty(),
+            "closed session reappeared: {listed}"
+        );
+        // SAFETY: signal zero only checks whether this child still exists.
+        if unsafe { libc::kill(pid, 0) } == -1 {
+            break;
+        }
+        assert!(
+            Instant::now() < deadline,
+            "closed process survived the upgrade"
+        );
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    drop(daemon);
+    let _ = std::fs::remove_dir_all(&dir);
+}

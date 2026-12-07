@@ -39,8 +39,7 @@ includes the web interface.
 Terminals are shared: every user sees them by name and can attach to, rename,
 or end them. Users listed in `admins` can also keep a terminal private, open a
 shell and run commands marked `admin = true`. Closing
-a tab only hides it; the terminal runs until someone ends it from the list or
-its command exits. All users share the service's Unix account.
+a tab offers to minimize or end the session; minimizing leaves it running. All users share the service's Unix account.
 
 ## Installation
 
@@ -135,7 +134,6 @@ is built separately: run `npm ci && npm run build` in `tools/codemirror/`.
 | `src/mux.rs`, `watch.rs` | The page's one WebSocket (channels), and folder changes |
 | `src/files.rs`, `transfer.rs`, `search.rs` | Files, transfers, and search |
 | `src/proxy.rs`, `ports.rs`, `procinfo.rs` | Port forwarding and process information |
-| `src/store.rs` | Personal commands stored as JSON |
 | `src/chat/` | Experimental conversation view: gateway, agent adapters, common format |
 | `web/` | Interface; third-party libraries are in `web/vendor/` |
 

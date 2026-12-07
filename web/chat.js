@@ -448,7 +448,9 @@
 
     /** A command the agent started in the background: it returns at once, and
      *  what it says is a note for the agent. */
-    const inBackground = (tool) => tool.kind === "shell" && tool.input?.run_in_background === true;
+    // Only the conversation view of a terminal knows it from the call; an ACP
+    // agent lists its background work itself, shown under the conversation.
+    const inBackground = (tool) => !acp && tool.kind === "shell" && tool.input?.run_in_background === true;
 
     function agentBody(tool, { id, agent }) {
       const box = element("div", { class: "agent" });

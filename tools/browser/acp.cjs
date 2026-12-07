@@ -236,9 +236,6 @@ async function waitFor(check, child, what) {
   await row.waitFor({ state: 'detached' });
   const command = page.locator('.chat-feed .step', { hasText: 'Wait a minute' });
   await command.waitFor();
-  assert.match(await command.locator('summary').textContent(), /Started in the background/);
-  await command.locator('summary').click();
-  assert.doesNotMatch(await command.textContent(), /Command running in background with ID/, 'the note for the agent is not shown');
   // Questions are answered in the conversation, one after the other.
   await page.locator('.chat-input').fill('ask me');
   await page.keyboard.press('Enter');

@@ -39,7 +39,7 @@ particular version belongs here.
     report as its result; those that work in the background are also listed
     under the conversation, with a Stop button, and not in the text
     while they work (their call comes back in the text, with their report,
-    once they are done); a command started in the background is marked as such;
+    once they are done);
   - the work that goes on in the background (protocol 2): the commands, with
     their output, and the helpers, each with a Stop button when the agent
     allows it, and an exact Working state given by the agent;

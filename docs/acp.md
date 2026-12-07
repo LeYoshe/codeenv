@@ -101,9 +101,7 @@ agent allows it.
   conversation, a command with what it printed, and each has a **Stop** button
   when the agent can cancel it (`terminal/cancel`, `session/cancel` for a
   helper). The conversation rests (no Working, no Stop at the bottom) while
-  they run, and works again when the agent goes on by itself. A command the
-  agent starts in the background is marked as such in the text once it is
-  listed no more (Claude marks it in the input of the call).
+  they run, and works again when the agent goes on by itself.
 - A helper cannot be written to: the protocol has no way to do it. The person
   can only stop it.
 - The **mode** of the session, from the list the agent offers (for Claude:

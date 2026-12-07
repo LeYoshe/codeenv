@@ -35,6 +35,12 @@ in `tools/codemirror/`.
   with `tests/ptyd_upgrade.rs`, which runs the real binary.
 - Requests pass through host checks, authentication, and optional port
   forwarding. API routes also check the origin.
+- A page has one WebSocket (`/api/ws`, `src/mux.rs`). Authentication and the
+  origin are checked when it opens; the access to each channel is checked when
+  the channel opens and again when access changes, inside the code that serves
+  it. A new kind of channel must do the same, and must end when the person
+  loses access. The chat gateway is not a channel: it stays on its own
+  listener.
 - The chat gateway (`src/chat/gateway.rs`) has no authentication. It must stay
   on its own loopback listener, never on the router that the tunnel reaches.
   It passes credentials on untouched and must not log headers or bodies.

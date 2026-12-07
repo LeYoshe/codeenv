@@ -39,7 +39,6 @@ pub fn routes() -> Router<Arc<App>> {
             "/api/fs/upload",
             axum::routing::put(fs_upload).delete(fs_upload_abort),
         )
-        .route("/api/fs/watch", get(fs_watch))
         .route("/api/fs/download", get(fs_download))
         .route("/api/fs/raw", get(fs_raw))
         .route("/api/search/text", get(search_text))
@@ -49,8 +48,7 @@ pub fn routes() -> Router<Arc<App>> {
             "/api/terminals/{id}",
             patch(update_terminal).delete(kill_terminal),
         )
-        .route("/api/terminals/{id}/ws", get(terminal_ws))
-        .route("/api/terminals/{id}/chat", get(chat_ws))
+        .route("/api/ws", get(live))
         .route("/api/terminals/{id}/media/{media}", get(chat_media))
         .route(
             "/api/terminals/{id}/upload",
@@ -167,8 +165,13 @@ async fn fs_list(
     Ok(Json(listing))
 }
 
-async fn fs_watch(State(app): State<Arc<App>>, ws: WebSocketUpgrade) -> Response {
-    ws.on_upgrade(move |socket| crate::watch::serve(app, socket))
+/// The one WebSocket of a page: see `mux.rs`.
+async fn live(
+    State(app): State<Arc<App>>,
+    Extension(user): Extension<User>,
+    ws: WebSocketUpgrade,
+) -> Response {
+    ws.on_upgrade(move |socket| crate::mux::serve(app, user.email, socket))
 }
 
 async fn terminals(
@@ -363,33 +366,8 @@ async fn kill_terminal(
     Ok(Json(json!({})))
 }
 
-#[derive(Deserialize)]
-struct TerminalSize {
-    cols: Option<u16>,
-    rows: Option<u16>,
-}
-
-async fn terminal_ws(
-    State(app): State<Arc<App>>,
-    Extension(user): Extension<User>,
-    Path(id): Path<String>,
-    Query(query): Query<TerminalSize>,
-    ws: WebSocketUpgrade,
-) -> Result<Response, ApiError> {
-    app.pty
-        .get_visible(&user.email, &id)
-        .await?
-        .ok_or_else(not_found)?;
-    let (cols, rows) = (query.cols.unwrap_or(120), query.rows.unwrap_or(32));
-    Ok(
-        ws.on_upgrade(move |socket| {
-            crate::terminal::serve(app, user.email, id, socket, cols, rows)
-        }),
-    )
-}
-
 #[derive(Serialize)]
-struct PortInfo {
+pub struct PortInfo {
     #[serde(flatten)]
     listener: ports::Listener,
     /// Public forwarding URL, or null when port forwarding is not configured.
@@ -412,7 +390,13 @@ async fn list_ports(
     State(app): State<Arc<App>>,
     Extension(user): Extension<User>,
 ) -> ApiResult<Vec<PortInfo>> {
-    let terminals = app.pty.list_visible(&user.email).await?;
+    Ok(Json(ports_for(&app, &user.email).await?))
+}
+
+/// The listening ports the configuration allows, with the terminals of `user`
+/// they were started from.
+pub async fn ports_for(app: &App, user: &str) -> anyhow::Result<Vec<PortInfo>> {
+    let terminals = app.pty.list_visible(user).await?;
     let mut ports: Vec<PortInfo> = tokio::task::spawn_blocking(move || {
         ports::listeners()
             .into_iter()
@@ -453,9 +437,8 @@ async fn list_ports(
             })
             .collect()
     })
-    .await
-    .map_err(|e| anyhow::anyhow!(e))?;
-    ports.retain(|port_info| crate::proxy::port_allowed(&app, port_info.listener.port));
+    .await?;
+    ports.retain(|port_info| crate::proxy::port_allowed(app, port_info.listener.port));
     for port_info in &mut ports {
         // A forwarding URL only exists when subdomain forwarding is configured.
         port_info.url = app
@@ -463,7 +446,7 @@ async fn list_ports(
             .as_ref()
             .map(|template| format!("https://{}/", template.host_for(port_info.listener.port)));
     }
-    Ok(Json(ports))
+    Ok(ports)
 }
 
 async fn fs_read(
@@ -652,28 +635,6 @@ async fn search_files(
         .await
         .map_err(anyhow::Error::from)?;
     Ok(Json(hits))
-}
-
-async fn chat_ws(
-    State(app): State<Arc<App>>,
-    Extension(user): Extension<User>,
-    Path(id): Path<String>,
-    ws: WebSocketUpgrade,
-) -> Result<Response, ApiError> {
-    let terminal = visible_terminal(&app, &user, &id).await?;
-    if terminal.acp {
-        return Ok(ws.on_upgrade(move |socket| {
-            let wanted = acp::Wanted::from(&terminal);
-            acp::view::serve(app, user.email, id, terminal.cwd, wanted, socket)
-        }));
-    }
-    if app.chat.is_none() || !terminal.agent {
-        return Err(ApiError(
-            StatusCode::NOT_FOUND,
-            "the conversation view is not enabled".into(),
-        ));
-    }
-    Ok(ws.on_upgrade(move |socket| chat::view::serve(app, user.email, id, socket)))
 }
 
 async fn chat_media(

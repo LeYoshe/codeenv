@@ -162,12 +162,12 @@ positions to highlight.
 | `POST /api/terminals` | `{"title":"...","cwd":"...","button":"id","shared":false}`; all fields optional | Created terminal |
 | `PATCH /api/terminals/{id}` | `{"title":"...","shared":true}`; both fields optional | `{}` |
 | `DELETE /api/terminals/{id}` | — | `{}`; requests terminal shutdown |
-| `GET /api/terminals/{id}/ws` | `?cols=120&rows=32` | WebSocket connection |
 
 A terminal has `id`, `title`, `owner`, `created`, `cwd`, `command`, `clients`,
 `activity`, `pid`, `shared`, `agent` (the terminal runs a coding agent, so it
 has the [conversation view](chat.md)), `acp` (an [ACP session](acp.md):
-there is no terminal, so `/ws` does not apply and the page uses `/chat`), and
+there is no terminal, so the page opens a `chat` channel instead of a
+`terminal` one), and
 `acp_mode` (the mode the command keeps the session in, empty if none), and
 `button` (the name of the command that started it, empty for a shell).
 
@@ -177,8 +177,8 @@ The `cwd` of `POST /api/terminals` is ignored for a command with
 A terminal is private to its owner unless `shared` is true. Any user can
 attach to a shared terminal, type in it, rename it, or end it. Only the owner
 can change `shared`; other users receive `403`. Making a terminal private
-closes other users' open terminal and chat connections on the same web server.
-Access is checked again when a connection opens, before its initial state is sent.
+closes other users' open terminal and chat channels on the same web server.
+Access is checked again when a channel opens, before its initial state is sent.
 These notifications are local to that web server, not synchronized across
 multiple web servers connected to the same daemon.
 
@@ -199,45 +199,20 @@ and anyone else receives `403`; an admin command refused to a user is `403`
 too, and an unknown id is `404`. `max_terminals` limits how many terminals a user can own; reaching the limit
 returns `429`.
 
-WebSocket binary frames carry terminal bytes. Text frames carry control
-messages:
-
-```json
-{"type":"resize","cols":120,"rows":32}
-```
-
-The browser sends this message to resize. The server sends `{"type":"exit"}`
-when the program exits. Closing the WebSocket leaves the terminal running.
 See the [daemon protocol](protocol.md) for internal communication.
 
 ## Conversation view
 
 These routes require `chat.enabled` and a terminal marked as an agent; see [Conversation view](chat.md)
 for the messages. An [ACP session](acp.md) uses the same routes without
-`chat.enabled`, and its WebSocket also carries `usage`, `ready`, `modes` and `agent` (a helper agent), and takes `other`, `submit` and `mode`. They follow the terminal's visibility: a user who cannot see
-a terminal gets 404.
+`chat.enabled`. They follow the terminal's visibility: a user who cannot see
+a terminal gets 404. The conversation itself is the `chat` channel of the
+[WebSocket](#the-websocket).
 
 | Route | Purpose |
 |---|---|
-| `GET /api/terminals/{id}/chat` | WebSocket: the conversation, and commands to the agent |
 | `GET /api/terminals/{id}/media/{media}` | A picture seen in the conversation |
 | `POST /api/terminals/{id}/upload?name=…` | Stores an attached file of any type (up to 100 MiB) and returns `{"path":…}` |
-
-## Folder changes
-
-`GET /api/fs/watch` is a WebSocket that reports changes in the folders a
-browser shows. The client sends the complete list of folders each time it
-changes:
-
-```json
-{"dirs":["/home/dev/project","/home/dev/project/src"]}
-```
-
-The server answers with `{"changed":"/home/dev/project"}` when an entry in one
-of those folders is created, changed, renamed, or removed, including changes
-made by shells and other users. Pending changes for each folder are merged and sent on a 150 ms timer,
-including while changes continue to arrive. Subfolders are not watched unless listed.
-Folders outside `root` are ignored. A connection watches at most 256 folders.
 
 ## Commands and ports
 
@@ -254,3 +229,102 @@ the terminal is identified by the `CODEENV_TERMINAL` variable that every
 process started there inherits, so it is found even when a server detaches
 from the shell. On macOS only the process tree is used, which loses a server
 whose parent has exited.
+
+## The WebSocket
+
+A page keeps one WebSocket, `GET /api/ws`, for everything that changes while
+it is open: terminals, conversations, folder changes, and the lists of
+sessions and ports. It passes the same checks as the other routes: host,
+authentication, and a same-origin `Origin` header. The person is the one of
+the upgrade request. The REST routes above stay for scripts and for the first
+load of a page.
+
+The WebSocket carries numbered **channels**. The client chooses the number
+(0 to 65535) when it opens a channel; the number is free again after the
+channel closes.
+
+### Frames
+
+Text frames hold one JSON object.
+
+| Direction | Frame | Meaning |
+|---|---|---|
+| client → server | `{"op":"open","ch":N,"kind":"…", …}` | Open channel `N`; the other fields depend on `kind` |
+| client → server | `{"op":"close","ch":N}` | Close channel `N`. The server does not answer |
+| client → server | `{"ch":N,"m":<json>}` | A message for channel `N` |
+| server → client | `{"op":"opened","ch":N}` | The channel is open. Nothing else arrives on it before this |
+| server → client | `{"op":"closed","ch":N,"reason":"…","message":"…"}` | The channel ended, or could not open |
+| server → client | `{"ch":N,"m":<json>}` | A message from channel `N` |
+
+`reason` is one of:
+
+- `not_found`: the session does not exist or is not visible to the person.
+  The channel also ends with this when the session stops being visible
+  (sharing removed, session ended).
+- `forbidden`: the session exists but does not have this view (a `chat`
+  channel on a terminal that has no conversation view).
+- `ended`: the channel ended on its own (the program exited, the agent
+  stopped).
+- `error`: anything else; `message` says what. Opening a number that is
+  already open ends both channels with `error`. A connection has at most 64
+  open channels; one more is refused with `error`.
+
+A binary frame is the channel number in two bytes, big endian, then the
+bytes for that channel. Only `terminal` channels use them, in both
+directions.
+
+A frame the server cannot read, a message for a channel that is not open, and
+an unknown `op` are ignored: the connection stays. Closing the WebSocket ends
+all its channels. Terminals and agents keep running.
+
+Outgoing frames of all channels go through one queue of 64 frames. A channel
+whose messages fill it waits, so a page that does not read slows its own
+connection and does not make the server grow.
+
+### Channels
+
+| `kind` | `open` fields | What it carries |
+|---|---|---|
+| `terminal` | `id`, `cols`, `rows` (default 120 × 32) | A terminal |
+| `chat` | `id` | The conversation of a terminal or of an ACP session |
+| `fs` | — | Folder changes. One per connection |
+| `sessions` | — | The list of sessions |
+| `ports` | — | The list of listening ports |
+
+**`terminal`**: binary frames carry the bytes of the terminal in both
+directions, untouched; the first ones are the screen when the channel opens.
+The client sends `{"ch":N,"m":{"type":"resize","cols":120,"rows":32}}` to
+resize. The server sends `{"ch":N,"m":{"type":"exit"}}` when the program
+exits, then `closed` with `ended`. Closing the channel leaves the terminal
+running.
+
+**`chat`**: the messages of the [conversation view](chat.md) or of the
+[ACP session](acp.md) (`{"t":…}`), the same in both directions as their
+reference gives them. The channel opens an ACP view when the terminal is an
+ACP session, the conversation view of a terminal otherwise.
+
+**`fs`**: the client sends the complete list of folders each time it changes:
+
+```json
+{"ch":3,"m":{"dirs":["/home/dev/project","/home/dev/project/src"]}}
+```
+
+The server answers `{"ch":3,"m":{"changed":"/home/dev/project"}}` when an
+entry in one of those folders is created, changed, renamed, or removed,
+including changes made by shells and other users. Pending changes for each
+folder are merged and sent on a 150 ms timer, including while changes
+continue to arrive. Subfolders are not watched unless listed. Folders
+outside `root` are ignored. A channel watches at most 256 folders.
+
+**`sessions`**: the server sends `{"ch":N,"m":{"terminals":[…]}}` when the
+channel opens, then each time the list changes. The terminals are the objects
+of `GET /api/terminals`. Creating, renaming, sharing and ending a session is
+sent at once; what the programs do (activity, foreground command) is read
+from the daemon every 2 seconds and sent if it differs.
+
+**`ports`**: the server sends `{"ch":N,"m":{"ports":[…]}}` when the channel
+opens, then each time the list differs from the last one sent, read every 5
+seconds while the channel is open. The ports are the objects of
+`GET /api/ports`. The page opens the channel while its ports panel is open.
+
+Closing a `sessions` or `ports` channel ends the reading.

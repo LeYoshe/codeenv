@@ -1,6 +1,6 @@
 //! One browser's view of a terminal's conversation.
 //!
-//! Protocol over one WebSocket, as text frames carrying JSON:
+//! Messages of its channel (see `mux.rs`), as JSON:
 //!   server → client  {"t":"state", agent, turns, draft, working, model, notice}  on connect
 //!                    {"t":"turns","turns":[…]}      the conversation, after each request
 //!                    {"t":"draft","parts":[…]}      the answer being written
@@ -23,7 +23,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use anyhow::{Result, bail};
-use axum::extract::ws::{Message, WebSocket};
+use axum::extract::ws::Message;
 use serde::Deserialize;
 use serde_json::json;
 use tokio::sync::broadcast::error::RecvError;
@@ -64,7 +64,7 @@ enum Command {
     Interrupt,
 }
 
-pub async fn serve(app: Arc<App>, user: String, id: String, mut ws: WebSocket) {
+pub async fn serve(app: Arc<App>, user: String, id: String, mut ws: crate::mux::Channel) {
     let Some(chat) = app.chat.clone() else { return };
     let Some(conversation) = chat.conversation(&id) else {
         return;
@@ -74,7 +74,7 @@ pub async fn serve(app: Arc<App>, user: String, id: String, mut ws: WebSocket) {
     let mut events = conversation.subscribe();
     let mut changes = app.pty.access_changes();
     // The HTTP authorization check predates this subscription. Sharing may
-    // have been revoked during the WebSocket handshake.
+    // have been revoked while the channel was opening.
     if !matches!(app.pty.get_visible(&user, &id).await, Ok(Some(_))) {
         return;
     }

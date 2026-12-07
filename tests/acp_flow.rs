@@ -7,9 +7,15 @@ use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
 use std::time::{Duration, Instant};
 
-use futures_util::{SinkExt, StreamExt};
 use serde_json::{Value, json};
-use tokio_tungstenite::tungstenite::{Message, client::IntoClientRequest};
+use tokio_tungstenite::tungstenite::client::IntoClientRequest;
+
+#[path = "support/mux_client.rs"]
+mod mux_client;
+use mux_client::{Frame, Mux};
+
+/// The channel of the conversation on the page's WebSocket.
+const CHAT: u16 = 1;
 
 struct Server {
     child: Child,
@@ -95,15 +101,17 @@ impl Server {
     }
 
     async fn chat(&self, id: &str) -> Chat {
-        let mut request = format!("ws://{}/api/terminals/{id}/chat", self.host())
+        let mut request = format!("ws://{}/api/ws", self.host())
             .into_client_request()
             .unwrap();
         request
             .headers_mut()
             .insert("origin", format!("http://{}", self.host()).parse().unwrap());
         let (socket, _) = tokio_tungstenite::connect_async(request).await.unwrap();
+        let mut mux = Mux::new(socket);
+        mux.open_ok(CHAT, "chat", json!({"id": id})).await;
         Chat {
-            socket,
+            mux,
             turns: Vec::new(),
             draft: Vec::new(),
             menu: Value::Null,
@@ -120,9 +128,7 @@ impl Server {
 
 /// What a browser knows, kept the way the chat page keeps it.
 struct Chat {
-    socket: tokio_tungstenite::WebSocketStream<
-        tokio_tungstenite::MaybeTlsStream<tokio::net::TcpStream>,
-    >,
+    mux: Mux,
     turns: Vec<Value>,
     draft: Vec<Value>,
     menu: Value,
@@ -173,22 +179,23 @@ impl Chat {
         let deadline = Instant::now() + Duration::from_secs(30);
         while !done(self) {
             let left = deadline.saturating_duration_since(Instant::now());
-            let message = tokio::time::timeout(left, self.socket.next())
+            let frame = self
+                .mux
+                .next_for(CHAT, left)
                 .await
-                .unwrap_or_else(|_| panic!("timed out waiting for {what}"))
-                .unwrap_or_else(|| panic!("the socket closed while waiting for {what}"))
-                .unwrap_or_else(|e| panic!("{e} while waiting for {what}"));
-            if let Message::Text(text) = message {
-                self.apply(&serde_json::from_str(&text).unwrap());
+                .unwrap_or_else(|| panic!("the socket closed while waiting for {what}"));
+            match frame {
+                Frame::Message(_, message) => self.apply(&message),
+                Frame::Closed(_, reason) => {
+                    panic!("the channel closed ({reason}) while waiting for {what}")
+                }
+                _ => {}
             }
         }
     }
 
     async fn say(&mut self, message: Value) {
-        self.socket
-            .send(Message::Text(message.to_string().into()))
-            .await
-            .unwrap();
+        self.mux.send(CHAT, message).await;
     }
 
     fn texts(&self) -> String {
@@ -356,9 +363,9 @@ async fn a_conversation_with_a_permission_survives_a_restart_of_the_server() {
     }
     let closed = tokio::time::timeout(Duration::from_secs(10), async {
         loop {
-            match chat.socket.next().await {
-                None | Some(Err(_)) | Some(Ok(Message::Close(_))) => return,
-                Some(Ok(_)) => {}
+            match chat.mux.next_for(CHAT, Duration::from_secs(10)).await {
+                None | Some(Frame::Closed(..)) => return,
+                Some(_) => {}
             }
         }
     })

@@ -8,9 +8,9 @@ license fallback used by release packaging.
 
 ## What the tests exercise
 
-- Access JWT validation and authentication on HTTP and WebSocket routes.
+- Access JWT validation and authentication on HTTP routes and on the page's WebSocket.
 - Host restrictions, cross-origin writes, cross-site reads, and WebSocket origins.
-- Refusal to list, rename, delete, or attach another user's private terminal. This test
+- Refusal to list, rename, delete, or open a channel on another user's private terminal. This test
   uses a daemon fixture that only accepts list requests; the browser suite
   exercises a real daemon separately.
 - HTTP forwarding to a local server, request bodies and query strings,
@@ -33,8 +33,15 @@ It also opens an ACP session with a stand-in agent and checks the permission
 menu, questions, helper agents, the box for writing to a background helper, and
 the size of the text.
 The gateway integration tests check image membership and sharing revocation.
-WebSocket tests cover revocation during the opening handshake, closure of an
-already connected terminal, and the absence of periodic access checks while idle.
+WebSocket tests (`src/integration_tests.rs`, with the client in
+`tests/support/mux_client.rs`) cover the channels of the page's WebSocket:
+opening, closing and reusing a number, the limit of 64, refusals and their
+reasons, a terminal and the list of sessions on one connection, the list
+pushed after a rename or an end, revocation of sharing closing only the
+channel of that session, revocation during the opening, and the absence of
+periodic access checks while a terminal channel is idle. Unit tests in
+`src/mux.rs` check the frames and that the queue of outgoing frames is
+bounded.
 Conversation persistence tests exercise rapid saves and reloading the latest state.
 
 ## Coverage report

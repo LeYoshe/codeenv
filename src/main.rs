@@ -5,6 +5,7 @@ mod auth;
 mod chat;
 mod config;
 mod files;
+mod mux;
 mod ports;
 mod procinfo;
 mod proxy;

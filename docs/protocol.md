@@ -5,7 +5,8 @@ web server restarts. codeenv starts it automatically and communicates through
 the Unix socket `data_dir/ptyd.sock`.
 
 This document covers internal communication. To connect a browser or write a
-web client, see the [HTTP and WebSocket reference](api.md#terminals).
+web client, see the [HTTP and WebSocket reference](api.md#terminals) and the
+[WebSocket of a page](api.md#the-websocket).
 The implementation is in `src/ptyd.rs`, `src/pty.rs`, and `src/terminal.rs`.
 
 ## Message format
@@ -107,7 +108,7 @@ The client resets its display terminal before replaying the received state.
 A client that reads too slowly is disconnected. Reconnecting retrieves the
 current state. Disconnecting a client does not stop the shell.
 
-In the WebSocket bridge, each read must stay alive until the whole message
+In the bridge of a terminal channel, each read must stay alive until the whole message
 arrives. Cancelling a partial read when a key arrives would lose the position
 in the stream.
 

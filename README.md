@@ -131,7 +131,8 @@ is built separately: run `npm ci && npm run build` in `tools/codemirror/`.
 |---|---|
 | `src/main.rs`, `config.rs` | Startup and configuration |
 | `src/auth.rs`, `api.rs`, `assets.rs` | Authentication, API, and web assets |
-| `src/ptyd.rs`, `pty.rs`, `terminal.rs` | Terminal daemon, client, and WebSocket bridge |
+| `src/ptyd.rs`, `pty.rs`, `terminal.rs` | Terminal daemon, client, and terminal bridge |
+| `src/mux.rs`, `watch.rs` | The page's one WebSocket (channels), and folder changes |
 | `src/files.rs`, `transfer.rs`, `search.rs` | Files, transfers, and search |
 | `src/proxy.rs`, `ports.rs`, `procinfo.rs` | Port forwarding and process information |
 | `src/store.rs` | Personal commands stored as JSON |

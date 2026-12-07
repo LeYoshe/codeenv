@@ -1,6 +1,6 @@
 //! Tells a browser when a folder shown in its explorer changes.
 //!
-//! Protocol over one WebSocket, as text frames carrying JSON:
+//! Messages of its channel (see `mux.rs`), as JSON:
 //!   client → server  {"dirs":["/a","/a/b"]}   the folders on screen (replaces the last list)
 //!   server → client  {"changed":"/a"}         something in that folder changed
 //!
@@ -12,11 +12,12 @@ use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::Duration;
 
-use axum::extract::ws::{Message, WebSocket};
+use axum::extract::ws::Message;
 use notify::{RecommendedWatcher, RecursiveMode, Watcher};
 use serde::Deserialize;
 use tokio::sync::mpsc;
 
+use crate::mux::Channel;
 use crate::{App, files};
 
 /// Folders one browser may watch at once.
@@ -30,7 +31,7 @@ struct Subscribe {
     dirs: Vec<String>,
 }
 
-pub async fn serve(app: Arc<App>, mut ws: WebSocket) {
+pub async fn serve(app: Arc<App>, mut ws: Channel) {
     let (events_tx, mut events) = mpsc::unbounded_channel::<PathBuf>();
     let watcher = notify::recommended_watcher(move |event: notify::Result<notify::Event>| {
         let Ok(event) = event else { return };

@@ -8,6 +8,13 @@ particular version belongs here.
 
 ### Upgrading
 
+- A page now keeps one WebSocket, `GET /api/ws`, with numbered channels for
+  terminals, conversations, folder changes, and the lists of sessions and
+  ports. The routes `GET /api/terminals/{id}/ws`, `GET /api/terminals/{id}/chat`
+  and `GET /api/fs/watch` are removed. A script that used them must open a
+  channel on `/api/ws` instead: see [docs/api.md](docs/api.md#the-websocket).
+  The page no longer polls the lists of sessions and ports; `GET /api/terminals`
+  and `GET /api/ports` remain.
 - The daemon protocol is now 6. A running daemon of protocol 2 to 5 (so the one
   of 0.3.0) replaces itself and keeps its terminals; the state file it passes on
   is version 2.
@@ -27,6 +34,11 @@ particular version belongs here.
 
 ### Added
 
+- One WebSocket per page for everything live: the page used to open a
+  WebSocket for each terminal, conversation and the file watcher, and to ask
+  the server for the lists of sessions and ports every few seconds. The server
+  now pushes the lists when they change. See
+  [docs/api.md](docs/api.md#the-websocket).
 - A command opens as a terminal, a terminal with the conversation view, or an
   ACP session, chosen by `mode` in `[[buttons]]`.
 - ACP sessions (experimental): an agent that speaks the Agent Client Protocol

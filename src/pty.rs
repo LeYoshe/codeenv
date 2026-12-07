@@ -247,6 +247,8 @@ impl PtyClient {
                 rows: 32,
             }))
             .await?;
+        // The list of sessions changed: the pages showing it are told at once.
+        let _ = self.access_changes.send(());
         response.id.ok_or_else(|| anyhow!("ptyd returned no id"))
     }
 
@@ -274,8 +276,9 @@ impl PtyClient {
             id: id.into(),
             title: clean_title(title),
         })
-        .await
-        .map(|_| ())
+        .await?;
+        let _ = self.access_changes.send(());
+        Ok(())
     }
 
     pub async fn share(&self, id: &str, shared: bool) -> Result<()> {

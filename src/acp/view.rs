@@ -38,7 +38,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use anyhow::{Result, bail};
-use axum::extract::ws::{Message, WebSocket};
+use axum::extract::ws::Message;
 use base64::Engine;
 use serde::Deserialize;
 use serde_json::{Value, json};
@@ -123,7 +123,7 @@ pub async fn serve(
     id: String,
     cwd: String,
     wanted: super::Wanted,
-    mut ws: WebSocket,
+    mut ws: crate::mux::Channel,
 ) {
     let session = app.acp.open(&id, &cwd, wanted);
     // Subscribe first, so nothing between the snapshot and the first wake-up
@@ -131,7 +131,7 @@ pub async fn serve(
     let mut changed = session.subscribe();
     let mut access = app.pty.access_changes();
     // The HTTP authorization check predates this subscription. Sharing may
-    // have been revoked during the WebSocket handshake.
+    // have been revoked while the channel was opening.
     if !matches!(app.pty.get_visible(&user, &id).await, Ok(Some(_))) {
         return;
     }

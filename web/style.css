@@ -30,7 +30,7 @@
 }
 
 * { box-sizing: border-box; }
-html, body { margin: 0; height: 100%; }
+html, body { margin: 0; height: 100%; overflow: hidden; }
 body {
   background: var(--bg);
   color: var(--text);
@@ -57,7 +57,11 @@ code { font-family: var(--font-mono); font-size: 0.92em; }
 svg { width: 16px; height: 16px; fill: none; stroke: currentColor; stroke-width: 1.8; stroke-linecap: round; stroke-linejoin: round; flex: none; }
 
 /* ---------- layout ---------- */
-#app { display: flex; flex-direction: column; height: var(--app-h, 100dvh); }
+/* The page never scrolls: its parts do. With a mouse, the height of the window is the
+   height of the page, whatever scrollbars the system shows; a touch screen follows the
+   visible area, which the keyboard shrinks. */
+#app { display: flex; flex-direction: column; height: 100%; }
+@media (pointer: coarse) { #app { height: var(--app-h, 100dvh); } }
 #main { flex: 1; display: flex; min-height: 0; position: relative; }
 
 #topbar {

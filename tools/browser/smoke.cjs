@@ -98,8 +98,7 @@ const json = obj => frame(1, JSON.stringify(obj));
   page.on('pageerror', e => errors.push(e.message));
   await page.goto(url);
   const output = await page.evaluate(async () => new Promise((resolve, reject) => {
-    const ws = new WebSocket(`ws://${location.host}/api/terminals/test/ws`);
-    ws.binaryType = 'arraybuffer';
+    const ws = mux.channel('terminal', { id: 'test', cols: 80, rows: 24 });
     const deadline = setTimeout(() => reject(new Error('fragmented frame lost')), 5000);
     let timer;
     ws.onopen = () => { timer = setInterval(() => ws.send(new Uint8Array([97])), 10); };
@@ -177,8 +176,7 @@ const json = obj => frame(1, JSON.stringify(obj));
   await ui.keyboard.type("printf 'CODEENV_SMOKE\\n'");
   await ui.locator('.view.active .xterm-helper-textarea').press('Enter');
   await ui.evaluate(async id => new Promise((resolve, reject) => {
-    const ws = new WebSocket(`ws://${location.host}/api/terminals/${id}/ws`);
-    ws.binaryType = 'arraybuffer';
+    const ws = mux.channel('terminal', { id, cols: 80, rows: 24 });
     let output = '';
     const timeout = setTimeout(() => { ws.close(); reject(new Error('snapshot missing expected output')); }, 5000);
     ws.onmessage = e => {
@@ -191,8 +189,7 @@ const json = obj => frame(1, JSON.stringify(obj));
   await ui.reload();
   await ui.locator('.tab.active:not(.connecting)').waitFor();
   await ui.evaluate(async id => new Promise((resolve, reject) => {
-    const ws = new WebSocket(`ws://${location.host}/api/terminals/${id}/ws`);
-    ws.binaryType = 'arraybuffer';
+    const ws = mux.channel('terminal', { id, cols: 80, rows: 24 });
     let output = '';
     const timeout = setTimeout(() => { ws.close(); reject(new Error('snapshot missing expected output')); }, 5000);
     ws.onmessage = e => {

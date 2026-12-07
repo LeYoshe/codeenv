@@ -162,13 +162,12 @@
     // ------------------------------------------------------- connection
     function connect() {
       if (ws || !visible) return;
-      const protocol = location.protocol === "https:" ? "wss" : "ws";
-      const socket = new WebSocket(`${protocol}://${location.host}/api/terminals/${id}/chat`);
+      const socket = mux.channel("chat", { id });
       ws = socket;
       socket.onopen = () => { if (ws !== socket) return; retry = 0; conversation.connected = true; renderStatus(); };
       socket.onmessage = (event) => {
         if (ws !== socket) return;
-        try { handle(JSON.parse(event.data)); } catch (e) { console.error("chat message", e); }
+        try { handle(event.json); } catch (e) { console.error("chat message", e); }
       };
       socket.onclose = () => {
         if (ws !== socket) return;
@@ -188,7 +187,7 @@
       renderMenu();
     }
     const send = (message) => {
-      if (ws?.readyState !== WebSocket.OPEN) {
+      if (ws?.readyState !== mux.OPEN) {
         toast("Not connected. Try again when the chat reconnects.", "error");
         return false;
       }

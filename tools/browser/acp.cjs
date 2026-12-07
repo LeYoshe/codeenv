@@ -47,7 +47,7 @@ async function waitFor(check, child, what) {
   const url = `http://127.0.0.1:${port}`;
   const agent = path.join(repository, 'tests/support/acp_agent.py');
   const config = path.join(temporary, 'config.toml');
-  await fs.writeFile(config, `listen = "127.0.0.1:${port}"\nroot = ${JSON.stringify(workspace)}\ndata_dir = ${JSON.stringify(data)}\nshell = "/bin/sh"\n[auth]\nmode = "insecure"\nuser = "test@example.com"\n[[buttons]]\nname = "Fake agent"\nmode = "acp"\ndescription = "Answers and asks for permission"\ncommand = ${JSON.stringify('python3 ' + agent)}\n[[buttons]]\nname = "Pinned agent"\nmode = "acp"\nanywhere = false\ncwd = ${JSON.stringify(path.join(workspace, 'pinned'))}\ncommand = ${JSON.stringify('python3 ' + agent)}\n[[buttons]]\nname = "No key agent"\nmode = "acp"\ncommand = ${JSON.stringify('ACP_NEED_LOGIN=1 python3 ' + agent)}\n[[buttons]]\nname = "Fixed agent"\nmode = "acp"\nacp_mode = "bypassPermissions"\ncommand = ${JSON.stringify('python3 ' + agent)}\n`);
+  await fs.writeFile(config, `listen = "127.0.0.1:${port}"\nroot = ${JSON.stringify(workspace)}\ndata_dir = ${JSON.stringify(data)}\nshell = "/bin/sh"\n[auth]\nmode = "insecure"\nuser = "test@example.com"\n[[buttons]]\nname = "Fake agent"\nmode = "acp"\ndescription = "Answers and asks for permission"\ncommand = ${JSON.stringify('python3 ' + agent)}\n[[buttons]]\nname = "Pinned agent"\nmode = "acp"\nanywhere = false\ncwd = ${JSON.stringify(path.join(workspace, 'pinned'))}\ncommand = ${JSON.stringify('python3 ' + agent)}\n[[buttons]]\nname = "No key agent"\nmode = "acp"\ncommand = ${JSON.stringify('ACP_NEED_LOGIN=1 python3 ' + agent)}\n[[buttons]]\nname = "Fixed agent"\nmode = "acp"\nacp_mode = "bypassPermissions"\ncommand = ${JSON.stringify('python3 ' + agent)}\n[[buttons]]\nname = "Plain terminal"\ncommand = "/bin/sh"\n`);
   const daemon = start(['ptyd', '--socket', path.join(data, 'ptyd.sock'), '--scrollback', '100']);
   await waitFor(() => daemon.log.includes('listening on'), daemon, 'The daemon');
   const server = start(['-c', config]);
@@ -56,6 +56,12 @@ async function waitFor(check, child, what) {
   // SCROLLBARS=1 keeps the scrollbars that some systems always show.
   browser = await engine.launch({ executablePath: process.env.BROWSER ? undefined : process.env.CHROME_PATH, headless: true, ignoreDefaultArgs: process.env.SCROLLBARS ? ['--hide-scrollbars'] : undefined });
   const page = await quiet(browser, { viewport: { width: 1280, height: 800 } });
+  // Counts the WebSockets the page opens: it must keep one.
+  await page.context().addInitScript(() => {
+    const Native = window.WebSocket;
+    window.__sockets = 0;
+    window.WebSocket = class extends Native { constructor(...args) { super(...args); window.__sockets++; } };
+  });
   const errors = [];
   page.on('pageerror', error => errors.push(error.message));
   // Ending a session closes its WebSocket, which Safari reports in the console.
@@ -86,7 +92,7 @@ async function waitFor(check, child, what) {
   // With nothing open, the screen says what can be started and where things are.
   await page.locator('#empty:not([hidden]) .cmd-card', { hasText: 'Fake agent' }).waitFor();
   assert.match(await page.locator('#home-command-list').textContent(), /Answers and asks for permission/, 'a command shows its description');
-  assert.equal(await page.locator('#home-command-list .cmd-card').count(), 4, 'the commands of the configuration, nothing else');
+  assert.equal(await page.locator('#home-command-list .cmd-card').count(), 5, 'the commands of the configuration, nothing else');
   assert.doesNotMatch(await page.locator('#home-command-list').textContent(), /python3/, 'the command line is not shown');
   assert.match(await page.locator('#home-command-list .cmd-card', { hasText: 'Fixed agent' }).textContent(), /conversation with a coding agent/i, 'a card without a description says what it opens');
   assert.equal(await page.locator('#home-command-list .cmd-card.add').count(), 0, 'no card to add a command');
@@ -96,7 +102,7 @@ async function waitFor(check, child, what) {
   // "New" asks which command to start.
   await page.locator('#tab-new').click();
   await page.locator('#choose-dialog[open] .cmd-card', { hasText: 'Pinned agent' }).waitFor();
-  assert.equal(await page.locator('#choose-list .cmd-card').count(), 4, 'the same commands');
+  assert.equal(await page.locator('#choose-list .cmd-card').count(), 5, 'the same commands');
   await page.screenshot({ path: path.join(temporary, 'choose.png') });
   await page.keyboard.press('Escape');
   await page.locator('#choose-dialog[open]').waitFor({ state: 'detached' });
@@ -312,13 +318,94 @@ async function waitFor(check, child, what) {
   assert.equal(await page.locator('.zoom-value').textContent(), '130%', 'the size is kept');
   await page.locator('.zoom-value').click();
   assert.equal(await page.locator('.zoom-value').textContent(), '115%', 'and can be reset');
+  // One WebSocket carries the terminals, the conversations and the lists.
+  const terminalOutput = (id, needle) => page.evaluate(async ([id, needle]) => new Promise((resolve, reject) => {
+    const channel = mux.channel('terminal', { id, cols: 80, rows: 24 });
+    let output = '';
+    const timeout = setTimeout(() => { channel.close(); reject(new Error('snapshot missing ' + needle)); }, 8000);
+    channel.onmessage = event => {
+      if (typeof event.data !== 'string') output += new TextDecoder().decode(event.data);
+      if (output.includes(needle)) { clearTimeout(timeout); channel.close(); resolve(); }
+    };
+  }), [id, needle]);
+  const openPlain = async label => {
+    await page.locator('.cmd-btn', { hasText: 'Plain terminal' }).click();
+    await page.locator('#session-form input[name=label]').fill(label);
+    await page.locator('#session-form .primary-btn').click();
+    await page.locator('.tab.active .t-title', { hasText: label }).waitFor();
+    await page.locator('.tab.active:not(.connecting)').waitFor();
+    await page.locator('.view.active .xterm-helper-textarea').focus();
+    await page.keyboard.type(`echo MUX_${label}`);
+    await page.keyboard.press('Enter');
+  };
+  await openPlain('One');
+  await openPlain('Two');
+  const ids = await page.evaluate(async () => { const all = await (await fetch('/api/terminals')).json(); return ['One', 'Two'].map(title => all.find(t => t.title === title).id); });
+  await terminalOutput(ids[0], 'MUX_One');
+  await terminalOutput(ids[1], 'MUX_Two');
+  assert.equal(await page.evaluate(() => window.__sockets), 1, 'a single WebSocket for the whole page');
+  const kinds = await page.evaluate(() => mux.kinds());
+  assert.ok(kinds.filter(kind => kind === 'terminal').length >= 2 && kinds.includes('sessions') && kinds.includes('fs'), JSON.stringify(kinds));
+
+  // The ports are pushed only while the panel is open.
+  const portsOpen = () => page.evaluate(() => mux.kinds().includes('ports'));
+  const portsPanel = page.locator('#panel-ports .panel-toggle');
+  const collapsedNow = () => page.locator('#panel-ports').evaluate(node => node.classList.contains('collapsed'));
+  if (await collapsedNow()) await portsPanel.click();
+  await pause(500);
+  assert.equal(await portsOpen(), true, 'the ports channel is open with the panel');
+  await portsPanel.click();
+  await pause(500);
+  assert.equal(await portsOpen(), false, 'and closed with it');
+
+  // The list of sessions follows what happens elsewhere, without a reload.
+  const other = await quiet(browser, { viewport: { width: 1280, height: 800 } });
+  await other.goto(url);
+  await other.locator('#term-list .title', { hasText: /^One$/ }).waitFor();
+  const call = (method, route, body) => page.evaluate(async ([method, route, body]) => {
+    const response = await fetch(route, { method, headers: { 'content-type': 'application/json', origin: location.origin }, body: body && JSON.stringify(body) });
+    return response.status === 204 ? null : response.json().catch(() => null);
+  }, [method, route, body]);
+  await call('PATCH', `/api/terminals/${ids[0]}`, { title: 'Pushed' });
+  await other.locator('#term-list .title', { hasText: /^Pushed$/ }).waitFor({ timeout: 6000 });
+  const made = await call('POST', '/api/terminals', { title: 'Made elsewhere', button: undefined, cwd: '' }).catch(() => null);
+  if (made?.id) {
+    await other.locator('#term-list .title', { hasText: /^Made elsewhere$/ }).waitFor({ timeout: 6000 });
+    await call('DELETE', `/api/terminals/${made.id}`);
+    await other.locator('#term-list .title', { hasText: /^Made elsewhere$/ }).waitFor({ state: 'detached', timeout: 6000 });
+  }
+  await call('PATCH', `/api/terminals/${ids[0]}`, { title: 'One' });
+  await other.close();
+
+  // After a restart of the server, the terminals, the conversation and the
+  // lists come back by themselves.
+  const restarted = start(['-c', config]);
+  server.kill('SIGTERM');
+  await waitFor(async () => server.exitCode !== null, restarted, 'The old server stop');
+  await waitFor(async () => (await fetch(url + '/api/me')).ok && restarted.exitCode === null, restarted, 'The new server');
+  await waitFor(async () => (await page.evaluate(() => mux.kinds())).includes('sessions'), restarted, 'The page connection');
+  await page.waitForFunction(() => !document.querySelector('.tab.connecting'), null, { timeout: 30000 });
+  await page.locator('.tab', { hasText: 'Renamed' }).click();
+  await page.locator('.view.active .chat-status', { hasText: /^Ready/ }).waitFor({ timeout: 30000 });
+  await terminalOutput(ids[1], 'MUX_Two');
+  await call('PATCH', `/api/terminals/${ids[1]}`, { title: 'Back' });
+  await page.locator('#term-list .title', { hasText: /^Back$/ }).waitFor({ timeout: 6000 });
+  assert.equal(await page.evaluate(() => window.__sockets), 2, 'one more connection after the restart');
+  // A dropped connection is the same.
+  await page.evaluate(() => mux.drop());
+  await page.waitForFunction(() => !document.querySelector('.tab.connecting'), null, { timeout: 30000 });
+  await call('PATCH', `/api/terminals/${ids[1]}`, { title: 'Again' });
+  await page.locator('#term-list .title', { hasText: /^Again$/ }).waitFor({ timeout: 6000 });
+
   // An ended session keeps an unsent message instead of clearing it on Enter.
-  await page.locator('.chat-input').fill('crash now');
-  await page.locator('.chat-input').press('Enter');
-  await page.locator('.chat-status', { hasText: 'the agent crashed' }).waitFor();
-  await page.locator('.chat-input').fill('keep this message');
-  await page.locator('.chat-input').press('Enter');
-  assert.equal(await page.locator('.chat-input').inputValue(), 'keep this message');
+  await page.locator('.tab', { hasText: 'Renamed' }).click();
+  await page.locator('.view.active .chat-status', { hasText: /^Ready/ }).waitFor();
+  await page.locator('.view.active .chat-input').fill('crash now');
+  await page.locator('.view.active .chat-input').press('Enter');
+  await page.locator('.view.active .chat-status', { hasText: 'the agent crashed' }).waitFor();
+  await page.locator('.view.active .chat-input').fill('keep this message');
+  await page.locator('.view.active .chat-input').press('Enter');
+  assert.equal(await page.locator('.view.active .chat-input').inputValue(), 'keep this message');
   assert.deepEqual(errors, []);
   console.log('PASS ACP session: conversation only, permission, answer, usage, helper, questions');
   console.log('Screenshots in', temporary);

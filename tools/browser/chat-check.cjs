@@ -16,7 +16,8 @@ module.exports = async function checkChat(browser, url) {
         send(text) { this.sent.push(JSON.parse(text)); }
         close() { this.readyState = 3; }
       }
-      window.WebSocket = Socket;
+      // The page talks through channels of one shared connection.
+      window.mux = { OPEN: 1, channel: () => new Socket() };
       const uploads = [];
       window.fetch = () => new Promise((resolve, reject) => uploads.push({ resolve, reject }));
       function element(tag, attrs, ...children) {
@@ -44,9 +45,9 @@ module.exports = async function checkChat(browser, url) {
       const sent = socket.sent[0];
       const cleared = input.value;
       const state = { t: 'state', turns: [{ role: 'assistant', parts: [{ type: 'tool', id: 'tool-1', kind: 'shell', name: 'Bash', summary: 'echo test', input: { command: 'echo test' }, output: { text: 'test' } }] }], working: false };
-      socket.onmessage({ data: JSON.stringify(state) });
+      socket.onmessage({ json: state });
       container.querySelector('details.step').open = true;
-      socket.onmessage({ data: JSON.stringify({ t: 'draft', parts: [{ type: 'text', text: 'More output' }] }) });
+      socket.onmessage({ json: { t: 'draft', parts: [{ type: 'text', text: 'More output' }] } });
       const stayedOpen = container.querySelector('details.step').open;
       const root = container.querySelector('.chat');
       let bubbled = 0;

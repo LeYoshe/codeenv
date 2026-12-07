@@ -330,11 +330,9 @@
         previous.close();
       }
       this.setState("connecting");
-      const protocol = location.protocol === "https:" ? "wss" : "ws";
       this.fitNow();
       const { cols, rows } = this.term;
-      const ws = new WebSocket(`${protocol}://${location.host}/api/terminals/${this.id}/ws?cols=${cols}&rows=${rows}`);
-      ws.binaryType = "arraybuffer";
+      const ws = mux.channel("terminal", { id: this.id, cols, rows });
       this.ws = ws;
       let ended = null;
       ws.onopen = () => {
@@ -351,19 +349,17 @@
       };
       ws.onmessage = (ev) => {
         if (this.ws !== ws || this.closed) return;
-        if (typeof ev.data === "string") {
-          try {
-            ended = JSON.parse(ev.data).type;
-          } catch {}
+        if (ev.json) {
+          ended = ev.json.type;
           return;
         }
         this.term.write(new Uint8Array(ev.data));
         if (state.active !== this.id || document.hidden) this.tab.classList.add("activity");
       };
-      ws.onclose = () => {
+      ws.onclose = (ev) => {
         if (this.ws !== ws || this.closed) return;
         this.ws = null;
-        if (ended === "exit") {
+        if (ended === "exit" || ev.reason === "ended") {
           this.setState("dead");
           refreshTerms();
           setTimeout(() => removeTab(this.id), 400);
@@ -400,11 +396,11 @@
     }
 
     send(data) {
-      if (this.ws?.readyState === WebSocket.OPEN) this.ws.send(typeof data === "string" ? textEncoder.encode(data) : data);
+      if (this.ws?.readyState === mux.OPEN) this.ws.send(typeof data === "string" ? textEncoder.encode(data) : data);
     }
 
     sendControl(msg) {
-      if (this.ws?.readyState === WebSocket.OPEN) this.ws.send(JSON.stringify(msg));
+      if (this.ws?.readyState === mux.OPEN) this.ws.send(JSON.stringify(msg));
     }
 
     paste(text) {
@@ -1095,7 +1091,8 @@
     }
     try {
       const terminal = await api("POST", "/api/terminals", { cwd, button: button?.id, title: choice.title, shared: choice.shared });
-      state.terms.push(terminal);
+      // The server may have pushed the list with it already.
+      if (!state.terms.some((known) => known.id === terminal.id)) state.terms.push(terminal);
       openTab(terminal.id);
       renderTermList();
     } catch (e) {
@@ -1182,7 +1179,7 @@
     const terminal = state.terms.find((x) => x.id === id);
     const input = element("input", { value: terminal?.title || "" });
     const original = anchor.textContent;
-    // Lists and tabs refresh every few seconds: not under the field.
+    // The lists are pushed by the server: not under the field.
     state.renamingTerm = id;
     anchor.replaceChildren(input);
     input.focus();
@@ -1215,10 +1212,13 @@
 
   async function refreshTerms() {
     try {
-      state.terms = await api("GET", "/api/terminals");
-    } catch (e) {
-      return;
-    }
+      applyTerms(await api("GET", "/api/terminals"));
+    } catch (e) {}
+  }
+
+  /** The list of sessions, from a request or pushed by the server. */
+  function applyTerms(terms) {
+    state.terms = terms;
     const visible = new Set(state.terms.map((terminal) => terminal.id));
     for (const [id, view] of state.views) {
       if ((view.kind === "term" || view.kind === "conversation") && !visible.has(id)) removeTab(id);
@@ -1243,7 +1243,7 @@
 
   const SHELLS = new Set(["bash", "zsh", "fish", "sh", "dash", "ksh", "login", "-bash", "-zsh"]);
 
-  /** What the list showed last. The list is refreshed every few seconds: it
+  /** What the list showed last. The server pushes the list when it changes: it
    *  is drawn again only when what it shows changed. Drawing it anew replaces
    *  its buttons, which loses a click that began before and a button armed
    *  to confirm. */
@@ -1696,40 +1696,36 @@
 
   // Folders on screen are watched by the server, which reports changes made
   // by agents, shells and other users.
-  const watch = { socket: null, sent: "", failures: 0, timer: null };
+  const watch = { channel: null, subscription: null, sent: "", failures: 0 };
 
   function syncWatch() {
-    const socket = watch.socket;
-    if (!socket || socket.readyState !== WebSocket.OPEN) return;
+    const channel = watch.channel;
+    if (channel?.readyState !== mux.OPEN) return;
     const message = JSON.stringify({ dirs: [state.viewRoot, ...[...state.expanded].filter((p) => isUnder(p, state.viewRoot))] });
     if (message === watch.sent) return;
-    socket.send(message);
+    channel.send(message);
     watch.sent = message;
   }
 
   function connectWatch() {
-    const protocol = location.protocol === "https:" ? "wss" : "ws";
-    const socket = new WebSocket(`${protocol}://${location.host}/api/fs/watch`);
-    watch.socket = socket;
-    watch.sent = "";
-    socket.onopen = () => {
-      const reconnected = watch.failures > 0;
-      watch.failures = 0;
-      syncWatch();
-      // Changes made while disconnected were not reported.
-      if (reconnected) refreshTree();
-    };
-    socket.onmessage = (event) => {
-      try {
-        const { changed } = JSON.parse(event.data);
-        if (changed) reloadDir(changed);
-      } catch {}
-    };
-    socket.onclose = () => {
-      watch.socket = null;
-      clearTimeout(watch.timer);
-      watch.timer = setTimeout(connectWatch, Math.min(30000, 1000 * 2 ** watch.failures++));
-    };
+    watch.subscription = mux.subscribe("fs", {}, {
+      onopen: (event, channel) => {
+        const reconnected = watch.failures > 0;
+        watch.failures = 0;
+        watch.channel = channel;
+        watch.sent = "";
+        syncWatch();
+        // Changes made while disconnected were not reported.
+        if (reconnected) refreshTree();
+      },
+      onmessage: (event) => {
+        if (event.json?.changed) reloadDir(event.json.changed);
+      },
+      onclose: () => {
+        watch.channel = null;
+        watch.failures++;
+      },
+    });
   }
 
   /** Re-reads a folder without the loading state, so the tree does not flicker. */
@@ -2563,11 +2559,26 @@
 
   async function refreshPorts() {
     try {
-      state.ports = await api("GET", "/api/ports");
-    } catch {
-      return;
-    }
+      applyPorts(await api("GET", "/api/ports"));
+    } catch {}
+  }
+
+  /** The ports, from a request or pushed by the server. */
+  function applyPorts(ports) {
+    state.ports = ports;
     renderPorts();
+  }
+
+  // The server pushes the ports while the panel is open.
+  let portsSubscription = null;
+  function syncPortsChannel() {
+    const open = !$("#panel-ports").classList.contains("collapsed");
+    if (open && !portsSubscription) {
+      portsSubscription = mux.subscribe("ports", {}, { onmessage: (event) => event.json?.ports && applyPorts(event.json.ports) });
+    } else if (!open && portsSubscription) {
+      portsSubscription.close();
+      portsSubscription = null;
+    }
   }
 
   let portsShown = "";
@@ -3064,7 +3075,7 @@
         panel.classList.toggle("collapsed");
         collapsed[btn.dataset.panel] = panel.classList.contains("collapsed");
         store.set("collapsed", collapsed);
-        if (btn.dataset.panel === "ports" && !collapsed.ports) refreshPorts();
+        if (btn.dataset.panel === "ports") syncPortsChannel();
       });
     }
 
@@ -3222,10 +3233,11 @@
     document.fonts?.ready.then(remeasure);
     document.fonts?.addEventListener("loadingdone", remeasure);
 
+    // The server tells when the sessions or the ports change.
+    mux.subscribe("sessions", {}, { onmessage: (event) => event.json?.terminals && applyTerms(event.json.terminals) });
     refreshPorts();
+    syncPortsChannel();
     maybeTour();
-    setInterval(() => !document.hidden && refreshTerms(), 4000);
-    setInterval(() => !document.hidden && !$("#panel-ports").classList.contains("collapsed") && refreshPorts(), 5000);
   }
 
   init();

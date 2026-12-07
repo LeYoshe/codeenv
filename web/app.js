@@ -2914,7 +2914,10 @@
     // overlays the page. Size the app to the visual viewport instead, so the
     // terminal and the key bar stay above the keyboard.
     const viewport = window.visualViewport;
-    if (viewport) {
+    // On a desktop the page's own height (100dvh) is right. The visual viewport
+    // does not always follow a change of the window there (the inspector docking),
+    // which left the page taller than the window, with scrollbars.
+    if (viewport && isTouch) {
       const fit = () => {
         document.documentElement.style.setProperty("--app-h", `${viewport.height}px`);
         window.scrollTo(0, 0);

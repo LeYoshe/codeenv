@@ -325,10 +325,23 @@ pub async fn run(socket: &Path, scrollback: usize, restore_from: Option<&Path>) 
         .open(&lock_path)
         .with_context(|| format!("opening {}", lock_path.display()))?;
     use std::os::fd::AsRawFd;
+    // A daemon that replaces itself with `exec` is started while the previous
+    // image is still letting go of its descriptors: its lock is taken a few
+    // milliseconds later. Wait for that, but not for a daemon that really runs.
+    let started = std::time::Instant::now();
     // SAFETY: valid fd owned by `lock`, which lives until the end of `run`.
-    if unsafe { libc::flock(lock.as_raw_fd(), libc::LOCK_EX | libc::LOCK_NB) } != 0 {
-        tracing::info!("another ptyd already serves {}", socket.display());
-        return Ok(());
+    while unsafe { libc::flock(lock.as_raw_fd(), libc::LOCK_EX | libc::LOCK_NB) } != 0 {
+        if restore_from.is_none() {
+            tracing::info!("another ptyd already serves {}", socket.display());
+            return Ok(());
+        }
+        if started.elapsed() > Duration::from_secs(5) {
+            bail!(
+                "the daemon this one replaces still holds {}",
+                lock_path.display()
+            );
+        }
+        tokio::time::sleep(Duration::from_millis(5)).await;
     }
     let sessions: Sessions = Arc::new(Mutex::new(HashMap::new()));
     ptyd_pipe::init(socket)?;

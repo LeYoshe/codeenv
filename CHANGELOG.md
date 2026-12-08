@@ -4,7 +4,7 @@ What changed in each version, and what to do when upgrading. The documents in
 `docs/` describe the current version only; anything that depends on a
 particular version belongs here.
 
-## 0.4.0 - 2026-12-06
+## 0.4.0 - 2026-12-08
 
 ### Upgrading
 
@@ -52,7 +52,7 @@ particular version belongs here.
     under the conversation, with a Stop button, and not in the text
     while they work (their call comes back in the text, with their report,
     once they are done);
-  - the work that goes on in the background (protocol 2): the commands, with
+  - the work that goes on in the background: the commands, with
     their output, and the helpers, each with a Stop button when the agent
     allows it, and an exact Working state given by the agent;
   - the folder the agent was started in, discreetly at the top;
@@ -86,10 +86,6 @@ particular version belongs here.
 - The right-click menu of a folder lists the commands that can run there and
   no longer has "Open terminal here".
 - The tab of a session shows the command that started it under its name.
-- Work the Claude agent goes on with by itself (after a background command
-  ended or a helper reported) is shown as working, with its Stop button, and
-  becomes a turn of the conversation when it ends. Before, it stayed as a live
-  draft that never settled.
 - An ACP session that is starting, or that cannot start (a login is missing,
   for example), says so in the middle of the conversation instead of showing
   an empty page with a small line of text below.
@@ -100,6 +96,10 @@ particular version belongs here.
 
 ### Fixed
 
+- A terminal daemon that replaced itself could, rarely, leave at once without a
+  word, because it took its lock a few milliseconds before the previous image
+  let go of it, and the terminals were then gone. It now waits for the lock when
+  it replaces another daemon, and says so if it never gets it.
 - The tab strip no longer shows a vertical scrollbar on systems that always
   display scrollbars.
 - Renaming a session no longer ends by itself a few seconds later, and the

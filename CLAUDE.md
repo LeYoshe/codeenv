@@ -11,6 +11,8 @@ cargo fmt --check
 cargo clippy --all-targets -- -D warnings
 cargo test
 node --check web/app.js
+node --check web/chat.js
+node --check web/mux.js
 ```
 
 Use the README's local `insecure` configuration to try the interface. Check

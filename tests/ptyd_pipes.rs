@@ -396,3 +396,57 @@ fn closing_a_session_still_kills_it_after_a_daemon_upgrade() {
     drop(daemon);
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+/// A daemon that replaces itself starts while the previous image still holds
+/// the lock for a moment: it waits for it. One that does not replace another
+/// leaves a daemon that really runs alone.
+#[test]
+fn a_replacing_daemon_waits_for_the_lock_of_the_previous_one() {
+    use std::os::fd::AsRawFd;
+    let dir = std::env::temp_dir().join(format!("ce-pipe-lock-{:x}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let socket = dir.join("ptyd.sock");
+    let lock = std::fs::File::create(dir.join("ptyd.lock")).unwrap();
+    assert_eq!(
+        unsafe { libc::flock(lock.as_raw_fd(), libc::LOCK_EX) },
+        0,
+        "taking the lock"
+    );
+    let mut alone = Command::new(env!("CARGO_BIN_EXE_codeenv"))
+        .args(["ptyd", "--socket"])
+        .arg(&socket)
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .spawn()
+        .unwrap();
+    let status = alone.wait().unwrap();
+    assert!(
+        status.success(),
+        "a daemon finds another one serving and leaves"
+    );
+    let replacing = Daemon(
+        Command::new(env!("CARGO_BIN_EXE_codeenv"))
+            .args(["ptyd", "--socket"])
+            .arg(&socket)
+            .arg("--restore")
+            .arg(dir.join("ptyd.state"))
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .spawn()
+            .unwrap(),
+    );
+    std::thread::sleep(Duration::from_millis(300));
+    drop(lock);
+    let deadline = Instant::now() + Duration::from_secs(10);
+    while request(&socket, json!({"op":"hello"})).is_none() {
+        assert!(
+            Instant::now() < deadline,
+            "the replacing daemon did not take over"
+        );
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    drop(replacing);
+    let _ = std::fs::remove_dir_all(&dir);
+}

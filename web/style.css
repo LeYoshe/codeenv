@@ -31,6 +31,9 @@
 
 * { box-sizing: border-box; }
 html, body { margin: 0; height: 100%; overflow: hidden; }
+/* The page never scrolls. A fixed body leaves nothing for the window to scroll, so a
+   call like scrollIntoView or a focus cannot push the page up by a few pixels. */
+body { position: fixed; inset: 0; width: 100%; }
 body {
   background: var(--bg);
   color: var(--text);

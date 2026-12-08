@@ -10,7 +10,7 @@ listen = "127.0.0.1:7681"
 # Explorer's starting folder. Default: home directory ($HOME).
 # root = "/home/codeenv"
 
-# Personal commands, daemon socket, and daemon log.
+# The daemon socket and log, the logs of ACP sessions, and uploads.
 # Default: $HOME/.local/share/codeenv.
 # data_dir = "/home/codeenv/.local/share/codeenv"
 

@@ -32,8 +32,10 @@ includes the web interface.
   agent says and does as a chat, with its questions, pictures, and
   permission prompts, next to the terminal. See [docs/chat.md](docs/chat.md).
 - **ACP sessions** (experimental): an agent that speaks the Agent Client Protocol
-  (such as the Claude adapter) runs as a conversation without a terminal, kept
-  by the daemon across restarts. See [docs/acp.md](docs/acp.md).
+  version 2 (the Claude and Codex adapters) runs as a conversation without a
+  terminal, kept by the daemon across restarts. It shows permissions,
+  questions, sub-agents and background commands (each can be stopped), and
+  lists for the model and the effort. See [docs/acp.md](docs/acp.md).
 - **Mobile**: a collapsible sidebar and extra terminal keys.
 
 Terminals are shared: every user sees them by name and can attach to, rename,

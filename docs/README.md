@@ -8,8 +8,8 @@ and what to do when upgrading, is in the [changelog](../CHANGELOG.md).
   and Cloudflare access.
 - [Troubleshooting](troubleshooting.md): where to find errors and what to
   check for each symptom.
-- [HTTP API](api.md): requests, responses, and limits for scripts or frontend
-  changes.
+- [HTTP and WebSocket API](api.md): requests, responses, the page's
+  WebSocket, and limits for scripts or frontend changes.
 - [Conversation view](chat.md): the experimental chat view, its gateway, what
   it stores, and how to add an agent.
 - [ACP sessions](acp.md): agents that speak the Agent Client Protocol, as a

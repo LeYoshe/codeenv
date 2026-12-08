@@ -218,6 +218,7 @@ const json = obj => frame(1, JSON.stringify(obj));
     };
   }), term.id);
   console.log('PASS terminal tab reconnects after a daemon upgrade');
+  await require('./layout-check.cjs')(browser, url);
 
 
   const checks = await ui.evaluate(async () => {

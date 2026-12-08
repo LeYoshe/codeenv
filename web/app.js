@@ -1015,6 +1015,8 @@
     removeTab(id);
   }
 
+  let keyboardNavigation = false;
+
   /** Resolves to "hide", "end", or null when cancelled. */
   function askClose(terminal) {
     const dialog = $("#close-dialog");
@@ -1023,7 +1025,7 @@
       ? "Minimize hides the tab; the session keeps running and stays in the list. End session stops it for everyone who has access to it."
       : "Minimize hides the tab; the session keeps running and stays in the list. End session stops it.";
     let result = null;
-    dialog.classList.remove("keys");
+    dialog.classList.toggle("keys", keyboardNavigation);
     dialog.onkeydown = () => dialog.classList.add("keys");
     const finish = (value) => {
       result = value;
@@ -2914,10 +2916,7 @@
     // overlays the page. Size the app to the visual viewport instead, so the
     // terminal and the key bar stay above the keyboard.
     const viewport = window.visualViewport;
-    // On a desktop the page's own height (100dvh) is right. The visual viewport
-    // does not always follow a change of the window there (the inspector docking),
-    // which left the page taller than the window, with scrollbars.
-    if (viewport && isTouch) {
+    if (viewport) {
       const fit = () => {
         document.documentElement.style.setProperty("--app-h", `${viewport.height}px`);
         window.scrollTo(0, 0);
@@ -3008,6 +3007,8 @@
   }
 
   function onGlobalKeydown(e) {
+    keyboardNavigation = true;
+    if ($("dialog[open]")) return; // modal dialogs keep their own keyboard interaction
     if (!$("#palette").hidden) return; // the palette handles its own keys
     if (e.key === "Escape" && !$("#ctxmenu").hidden) {
       hideMenu();
@@ -3171,6 +3172,7 @@
       if (!$("#ctxmenu").hidden && !e.target.closest("#ctxmenu")) hideMenu();
     });
     window.addEventListener("blur", hideMenu);
+    window.addEventListener("pointerdown", () => { keyboardNavigation = false; }, true);
     window.addEventListener("keydown", onGlobalKeydown, true);
     document.addEventListener("visibilitychange", () => {
       if (!document.hidden) {

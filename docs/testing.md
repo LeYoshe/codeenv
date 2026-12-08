@@ -42,7 +42,9 @@ periodic access checks while a terminal channel is idle. Unit tests in
 `src/mux.rs` check the frames and that the queue of outgoing frames is
 bounded. The browser channel tests also check that late frames cannot reach
 a replacement channel, and the smoke suite checks terminal reconnection after
-a daemon upgrade.
+a daemon upgrade. The layout checks exercise desktop resizing, a simulated
+mobile visual viewport resize, and keyboard focus and shortcut isolation in
+the close dialog. They do not emulate a native mobile keyboard.
 Conversation persistence tests exercise rapid saves and reloading the latest state.
 
 ## Coverage report

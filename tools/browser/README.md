@@ -13,6 +13,11 @@ npm test
 On Linux, install browser system dependencies with
 `npx playwright install --with-deps chromium` if needed. CI uses this command.
 
+`npm test` also drives an ACP session with a stand-in agent (`acp.cjs`). Set
+`BROWSER=webkit` (after `npx playwright install webkit`) to run that check with
+Safari's engine, and `SCROLLBARS=1` to keep the scrollbars that some systems
+always show.
+
 `CODEENV_BINARY` can select another compiled binary. `CHROME_PATH` can select
 an existing Chromium or Chrome executable instead of Playwright's browser.
 No machine-specific browser paths are stored in the scripts.

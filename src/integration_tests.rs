@@ -10,6 +10,23 @@ use tokio::net::{TcpListener, UnixListener};
 use tokio::task::JoinHandle;
 use tokio_tungstenite::tungstenite::{Message, client::IntoClientRequest};
 
+#[path = "../tests/support/mux_client.rs"]
+mod mux_client;
+use mux_client::{Frame, Mux};
+
+/// Opens the WebSocket of a page, as the person of `websocket`.
+async fn mux_connect(server: &Server) -> Mux {
+    let (socket, _) = tokio_tungstenite::connect_async(websocket(
+        server,
+        "/api/ws",
+        "workspace.test",
+        "https://workspace.test",
+    ))
+    .await
+    .unwrap();
+    Mux::new(socket)
+}
+
 struct Server {
     url: String,
     task: JoinHandle<()>,
@@ -27,9 +44,9 @@ impl Drop for Server {
         self.task.abort();
     }
 }
-struct Workspace(PathBuf);
+pub(crate) struct Workspace(PathBuf);
 impl Workspace {
-    fn new() -> Self {
+    pub(crate) fn new() -> Self {
         let path = std::env::temp_dir().join(format!("ce-test-{:016x}", rand::random::<u64>()));
         std::fs::create_dir(&path).unwrap();
         Self(path.canonicalize().unwrap())
@@ -40,7 +57,7 @@ impl Drop for Workspace {
         let _ = std::fs::remove_dir_all(&self.0);
     }
 }
-async fn app(workspace: &Workspace) -> Arc<App> {
+pub(crate) async fn app(workspace: &Workspace) -> Arc<App> {
     app_with(workspace, "").await
 }
 
@@ -60,10 +77,11 @@ deny = [22]
 "#
     ))
     .unwrap();
+    let pty = pty::PtyClient::for_test(workspace.0.join("ptyd.sock"));
     Arc::new(App {
         auth: auth::test_auth().await,
-        pty: pty::PtyClient::for_test(workspace.0.join("ptyd.sock")),
-        store: store::Store::new(&workspace.0).unwrap(),
+        acp: crate::acp::Acp::new(pty.clone()),
+        pty,
         root: workspace.0.clone(),
         home: workspace.0.clone(),
         name: "Tests".into(),
@@ -155,22 +173,24 @@ async fn http_authentication_and_origin_enforcement() {
             .status(),
         StatusCode::MISDIRECTED_REQUEST
     );
+    // A change that does nothing: the folder it asks for is the root itself.
+    let body = json!({"dir": workspace.0.to_string_lossy(), "path": ""});
     for origin in [
         None,
         Some("null"),
         Some("https://attacker.test"),
         Some("https://p3000.workspace.test"),
     ] {
-        let mut req = request(&server, reqwest::Method::PUT, "/api/buttons").json(&json!([]));
+        let mut req = request(&server, reqwest::Method::POST, "/api/fs/mkdirs").json(&body);
         if let Some(origin) = origin {
             req = req.header("origin", origin);
         }
         assert_eq!(req.send().await.unwrap().status(), StatusCode::FORBIDDEN);
     }
     assert_eq!(
-        request(&server, reqwest::Method::PUT, "/api/buttons")
+        request(&server, reqwest::Method::POST, "/api/fs/mkdirs")
             .header("origin", "https://workspace.test")
-            .json(&json!([]))
+            .json(&body)
             .send()
             .await
             .unwrap()
@@ -194,7 +214,7 @@ async fn websocket_authentication_and_origin_enforcement() {
     let server = Server::start(router(app(&workspace).await)).await;
     let mut req = websocket(
         &server,
-        "/api/terminals/other/ws",
+        "/api/ws",
         "workspace.test",
         "https://workspace.test",
     );
@@ -206,19 +226,13 @@ async fn websocket_authentication_and_origin_enforcement() {
         "https://p3000.workspace.test",
     ] {
         assert_eq!(
-            ws_status(websocket(
-                &server,
-                "/api/terminals/other/ws",
-                "workspace.test",
-                origin
-            ))
-            .await,
+            ws_status(websocket(&server, "/api/ws", "workspace.test", origin)).await,
             StatusCode::FORBIDDEN
         );
     }
     let mut req = websocket(
         &server,
-        "/api/terminals/other/ws",
+        "/api/ws",
         "workspace.test",
         "https://workspace.test",
     );
@@ -258,16 +272,10 @@ async fn another_users_terminal_is_hidden_and_cannot_be_modified_or_attached() {
             .unwrap();
         assert_eq!(response.status(), StatusCode::NOT_FOUND);
     }
-    assert_eq!(
-        ws_status(websocket(
-            &server,
-            "/api/terminals/other/ws",
-            "workspace.test",
-            "https://workspace.test"
-        ))
-        .await,
-        StatusCode::NOT_FOUND
-    );
+    // Its channel does not open, whichever the kind.
+    let mut mux = mux_connect(&server).await;
+    mux.open(1, "terminal", json!({"id": "other"})).await;
+    assert_eq!(mux.closed_reason(1).await, "not_found");
     tokio::time::timeout(Duration::from_secs(5), daemon)
         .await
         .unwrap()
@@ -468,14 +476,6 @@ buttons = [
             .status(),
         StatusCode::NOT_FOUND
     );
-    // Personal commands are for admins.
-    let response = request(&server, reqwest::Method::PUT, "/api/buttons")
-        .header("origin", "https://workspace.test")
-        .json(&json!([{"name":"Mine","command":"id"}]))
-        .send()
-        .await
-        .unwrap();
-    assert_eq!(response.status(), StatusCode::FORBIDDEN);
     // A listed command runs, with the session name quoted for the shell.
     let response = create(json!({"title":"it's","button":"plain"}))
         .await
@@ -490,48 +490,31 @@ buttons = [
 
 #[tokio::test]
 async fn watcher_reports_changes_in_watched_folders_only() {
-    use futures_util::{SinkExt, StreamExt};
-    use tokio_tungstenite::tungstenite::Message;
     let workspace = Workspace::new();
     let watched = workspace.0.join("deck");
     let other = workspace.0.join("other");
     std::fs::create_dir(&watched).unwrap();
     std::fs::create_dir(&other).unwrap();
     let server = Server::start(router(app(&workspace).await)).await;
-    let (mut socket, _) = tokio_tungstenite::connect_async(websocket(
-        &server,
-        "/api/fs/watch",
-        "workspace.test",
-        "https://workspace.test",
-    ))
-    .await
-    .unwrap();
+    let mut mux = mux_connect(&server).await;
+    mux.open_ok(3, "fs", json!({})).await;
     // The outside path must be ignored; the unwatched folder stays silent.
-    let dirs = json!({"dirs": [watched.to_str().unwrap(), "/"]});
-    socket
-        .send(Message::Text(dirs.to_string().into()))
-        .await
-        .unwrap();
+    mux.send(3, json!({"dirs": [watched.to_str().unwrap(), "/"]}))
+        .await;
     // The subscription is applied asynchronously.
     tokio::time::sleep(Duration::from_millis(300)).await;
     std::fs::write(other.join("ignored.txt"), "x").unwrap();
     std::fs::write(watched.join("slide.html"), "<h1>1</h1>").unwrap();
-    let message = tokio::time::timeout(Duration::from_secs(5), socket.next())
-        .await
-        .expect("a change notification")
-        .unwrap()
-        .unwrap();
-    let message: Value = serde_json::from_str(message.to_text().unwrap()).unwrap();
-    assert_eq!(message, json!({"changed": watched.to_str().unwrap()}));
+    assert_eq!(
+        mux.message(3).await,
+        json!({"changed": watched.to_str().unwrap()})
+    );
     // A new folder changes the listing too.
     std::fs::create_dir(watched.join("assets")).unwrap();
-    let message = tokio::time::timeout(Duration::from_secs(5), socket.next())
-        .await
-        .expect("a notification for the new folder")
-        .unwrap()
-        .unwrap();
-    let message: Value = serde_json::from_str(message.to_text().unwrap()).unwrap();
-    assert_eq!(message, json!({"changed": watched.to_str().unwrap()}));
+    assert_eq!(
+        mux.message(3).await,
+        json!({"changed": watched.to_str().unwrap()})
+    );
 }
 
 #[tokio::test]
@@ -857,57 +840,6 @@ async fn failed_upload_finalization_preserves_existing_directory() {
     assert!(!workspace.0.join(".destination.ce-upload-fail").exists());
 }
 
-#[tokio::test]
-async fn preferences_survive_reopening_and_reject_invalid_updates() {
-    let workspace = Workspace::new();
-    let store = store::Store::new(&workspace.0).unwrap();
-    let button: config::Button =
-        serde_json::from_value(json!({"name":" Test ","command":"cargo test"})).unwrap();
-    let saved = store
-        .set_buttons("alice@example.com", vec![button.clone()])
-        .await
-        .unwrap();
-    assert_eq!(saved[0].name, "Test");
-    assert!(!saved[0].id.is_empty());
-    let mut invalid = button;
-    invalid.command = " ".into();
-    assert!(
-        store
-            .set_buttons("alice@example.com", vec![invalid])
-            .await
-            .is_err()
-    );
-    let reopened = store::Store::new(&workspace.0).unwrap();
-    assert_eq!(
-        reopened.load("alice@example.com").await.unwrap().buttons[0].id,
-        saved[0].id
-    );
-    assert!(
-        reopened
-            .load("bob@example.com")
-            .await
-            .unwrap()
-            .buttons
-            .is_empty()
-    );
-    std::fs::write(
-        workspace.0.join("users/alice@example.com.json"),
-        "invalid JSON",
-    )
-    .unwrap();
-    assert!(reopened.load("alice@example.com").await.is_err());
-    assert!(
-        reopened
-            .set_buttons("alice@example.com", vec![])
-            .await
-            .is_err()
-    );
-    assert_eq!(
-        std::fs::read_to_string(workspace.0.join("users/alice@example.com.json")).unwrap(),
-        "invalid JSON"
-    );
-}
-
 fn host_header(host: &str) -> HeaderMap {
     HeaderMap::from_iter([(axum::http::header::HOST, host.parse().unwrap())])
 }
@@ -1006,23 +938,9 @@ async fn the_chat_view_follows_an_agent_through_the_gateway() {
     Arc::get_mut(&mut state).unwrap().chat = Some(chat.clone());
     let server = Server::start(router(state.clone())).await;
 
-    let (mut socket, _) = tokio_tungstenite::connect_async(websocket(
-        &server,
-        &format!("/api/terminals/{ID}/chat"),
-        "workspace.test",
-        "https://workspace.test",
-    ))
-    .await
-    .unwrap();
-    let next = async |socket: &mut tokio_tungstenite::WebSocketStream<_>| -> Value {
-        let message = tokio::time::timeout(Duration::from_secs(5), socket.next())
-            .await
-            .expect("a message")
-            .unwrap()
-            .unwrap();
-        serde_json::from_str(message.to_text().unwrap()).unwrap()
-    };
-    let first = next(&mut socket).await;
+    let mut mux = mux_connect(&server).await;
+    mux.open_ok(1, "chat", json!({"id": ID})).await;
+    let first = mux.message(1).await;
     assert_eq!(first["t"], "state");
     assert_eq!(first["turns"], json!([]));
 
@@ -1050,7 +968,7 @@ async fn the_chat_view_follows_an_agent_through_the_gateway() {
     // The view shows the request, the answer and the menu.
     let (mut turns, mut draft, mut finished, mut menu) = (None, None, false, None);
     while turns.is_none() || draft.is_none() || !finished || menu.is_none() {
-        let message = next(&mut socket).await;
+        let message = mux.message(1).await;
         match message["t"].as_str().unwrap() {
             "turns" => turns = Some(message["turns"].clone()),
             "draft" if message["parts"] != json!([]) => draft = Some(message["parts"].clone()),
@@ -1087,12 +1005,7 @@ async fn the_chat_view_follows_an_agent_through_the_gateway() {
     );
 
     // Choosing the second option types its number into the terminal.
-    socket
-        .send(Message::Text(
-            json!({"t":"choose","index":1}).to_string().into(),
-        ))
-        .await
-        .unwrap();
+    mux.send(1, json!({"t":"choose","index":1})).await;
     let deadline = std::time::Instant::now() + Duration::from_secs(5);
     while *typed.lock().unwrap() != ["2"] {
         assert!(
@@ -1105,15 +1018,7 @@ async fn the_chat_view_follows_an_agent_through_the_gateway() {
     // Removing sharing also closes an already established chat connection.
     shared.store(false, std::sync::atomic::Ordering::SeqCst);
     state.pty.share(ID, false).await.unwrap();
-    tokio::time::timeout(Duration::from_secs(3), async {
-        while let Some(Ok(message)) = socket.next().await {
-            if message.is_close() {
-                break;
-            }
-        }
-    })
-    .await
-    .expect("sharing revocation closes the socket");
+    assert_eq!(mux.closed_reason(1).await, "not_found");
     daemon.abort();
 }
 
@@ -1135,7 +1040,7 @@ async fn request_picture(server: &Server, terminal: &str, image: &str) -> Vec<u8
 /// subscribes to changes. No notification is available to that new subscriber.
 #[tokio::test]
 async fn revoked_during_handshake_never_sends_a_snapshot() {
-    for view in ["chat", "ws"] {
+    for (view, acp) in [("chat", false), ("terminal", false), ("chat", true)] {
         let workspace = Workspace::new();
         let listener = UnixListener::bind(workspace.0.join("ptyd.sock")).unwrap();
         let daemon = tokio::spawn(async move {
@@ -1147,7 +1052,7 @@ async fn revoked_during_handshake_never_sends_a_snapshot() {
                     ptyd::Request::List => {
                         lists += 1;
                         ptyd::write_json(&mut stream, &json!({"ok":true,"terminals":[
-                            {"id":"0123456789ab","owner":"bob@example.com","title":"Private now","created":0,"cwd":"/","command":"claude","clients":0,"activity":0,"shared":lists == 1,"agent":true}
+                            {"id":"0123456789ab","owner":"bob@example.com","title":"Private now","created":0,"cwd":"/","command":"claude","clients":0,"activity":0,"shared":lists == 1,"agent":true,"acp":acp}
                         ]})).await.unwrap();
                     }
                     ptyd::Request::Attach { .. } => {
@@ -1168,21 +1073,16 @@ async fn revoked_during_handshake_never_sends_a_snapshot() {
         Arc::get_mut(&mut state).unwrap().chat =
             Some(chat::Chat::new("http://unused".into(), None));
         let server = Server::start(router(state)).await;
-        let (mut socket, _) = tokio_tungstenite::connect_async(websocket(
-            &server,
-            &format!("/api/terminals/0123456789ab/{view}"),
-            "workspace.test",
-            "https://workspace.test",
-        ))
-        .await
-        .unwrap();
-        let next = tokio::time::timeout(Duration::from_secs(3), socket.next())
-            .await
-            .expect("revoked socket closes");
-        assert!(
-            !matches!(next, Some(Ok(Message::Text(_) | Message::Binary(_)))),
-            "{view} leaked a snapshot: {next:?}"
-        );
+        let mut mux = mux_connect(&server).await;
+        mux.open(1, view, json!({"id": "0123456789ab"})).await;
+        // The channel ends without a snapshot or any bytes of the terminal.
+        loop {
+            match mux.next_for(1, Duration::from_secs(3)).await {
+                Some(Frame::Closed(..)) | None => break,
+                Some(Frame::Opened(_)) => {}
+                other => panic!("{view} leaked a snapshot: {other:?}"),
+            }
+        }
         daemon.abort();
     }
 }
@@ -1227,32 +1127,284 @@ async fn terminal_access_changes_close_an_idle_view_without_polling() {
     });
     let state = app(&workspace).await;
     let server = Server::start(router(state.clone())).await;
-    let (mut socket, _) = tokio_tungstenite::connect_async(websocket(
-        &server,
-        "/api/terminals/0123456789ab/ws",
-        "workspace.test",
-        "https://workspace.test",
-    ))
-    .await
-    .unwrap();
-    let first = tokio::time::timeout(Duration::from_secs(3), socket.next())
-        .await
-        .unwrap()
-        .unwrap()
-        .unwrap();
-    assert_eq!(first.into_data(), b"screen".as_slice());
+    let mut mux = mux_connect(&server).await;
+    mux.open_ok(1, "terminal", json!({"id": "0123456789ab"}))
+        .await;
+    let first = mux.next_for(1, Duration::from_secs(3)).await;
+    assert_eq!(first, Some(Frame::Binary(1, b"screen".to_vec())));
     // Let the initial access check finish, then ensure idle views do not poll.
     tokio::time::sleep(Duration::from_millis(100)).await;
     let before = lists.load(std::sync::atomic::Ordering::SeqCst);
     tokio::time::sleep(Duration::from_millis(1200)).await;
     assert_eq!(lists.load(std::sync::atomic::Ordering::SeqCst), before);
     state.pty.share("0123456789ab", false).await.unwrap();
-    let next = tokio::time::timeout(Duration::from_secs(3), socket.next())
-        .await
-        .expect("revocation closes the idle view");
-    assert!(!matches!(
-        next,
-        Some(Ok(Message::Text(_) | Message::Binary(_)))
-    ));
+    assert_eq!(mux.closed_reason(1).await, "not_found");
     daemon.abort();
+}
+
+/// A daemon for the tests of the page's WebSocket: it keeps a list of
+/// terminals that rename, share and kill change, shows "screen" to whoever
+/// attaches, and records what attached clients type.
+struct FakeDaemon {
+    typed: Arc<std::sync::Mutex<Vec<u8>>>,
+    task: JoinHandle<()>,
+}
+
+impl Drop for FakeDaemon {
+    fn drop(&mut self) {
+        self.task.abort();
+    }
+}
+
+fn terminal(id: &str, owner: &str, shared: bool) -> Value {
+    json!({"id": id, "owner": owner, "title": id, "created": 0, "cwd": "/",
+           "command": "bash", "clients": 0, "activity": 0, "shared": shared})
+}
+
+impl FakeDaemon {
+    fn start(workspace: &Workspace, terminals: Vec<Value>) -> Self {
+        let listener = UnixListener::bind(workspace.0.join("ptyd.sock")).unwrap();
+        let terminals = Arc::new(std::sync::Mutex::new(terminals));
+        let typed = Arc::new(std::sync::Mutex::new(Vec::new()));
+        let (list, record) = (terminals.clone(), typed.clone());
+        let task = tokio::spawn(async move {
+            loop {
+                let (mut stream, _) = listener.accept().await.unwrap();
+                let (list, record) = (list.clone(), record.clone());
+                tokio::spawn(async move {
+                    let Ok(Some((_, bytes))) = ptyd::read_frame(&mut stream).await else {
+                        return;
+                    };
+                    let request = serde_json::from_slice::<ptyd::Request>(&bytes).unwrap();
+                    let response = match request {
+                        ptyd::Request::List => {
+                            json!({"ok": true, "terminals": *list.lock().unwrap()})
+                        }
+                        ptyd::Request::Rename { id, title } => {
+                            for terminal in list.lock().unwrap().iter_mut() {
+                                if terminal["id"] == id {
+                                    terminal["title"] = json!(title);
+                                }
+                            }
+                            json!({"ok": true})
+                        }
+                        ptyd::Request::Share { id, shared } => {
+                            for terminal in list.lock().unwrap().iter_mut() {
+                                if terminal["id"] == id {
+                                    terminal["shared"] = json!(shared);
+                                }
+                            }
+                            json!({"ok": true})
+                        }
+                        ptyd::Request::Kill { id } => {
+                            list.lock().unwrap().retain(|terminal| terminal["id"] != id);
+                            json!({"ok": true})
+                        }
+                        ptyd::Request::Attach { .. } => {
+                            ptyd::write_json(&mut stream, &json!({"ok": true}))
+                                .await
+                                .unwrap();
+                            let _ =
+                                ptyd::write_frame(&mut stream, ptyd::KIND_DATA, b"screen").await;
+                            // What the client types, until it goes away.
+                            while let Ok(Some((kind, data))) = ptyd::read_frame(&mut stream).await {
+                                if kind == ptyd::KIND_DATA {
+                                    record.lock().unwrap().extend_from_slice(&data);
+                                }
+                            }
+                            return;
+                        }
+                        _ => json!({"ok": true, "screen": []}),
+                    };
+                    let _ = ptyd::write_json(&mut stream, &response).await;
+                });
+            }
+        });
+        Self { typed, task }
+    }
+}
+
+async fn eventually(what: &str, mut done: impl FnMut() -> bool) {
+    let deadline = std::time::Instant::now() + Duration::from_secs(5);
+    while !done() {
+        assert!(std::time::Instant::now() < deadline, "timed out: {what}");
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+}
+
+fn titles(message: &Value) -> Vec<String> {
+    message["terminals"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|terminal| terminal["title"].as_str().unwrap().to_string())
+        .collect()
+}
+
+#[tokio::test]
+async fn channels_open_close_and_reopen_by_number() {
+    let workspace = Workspace::new();
+    let _daemon = FakeDaemon::start(&workspace, Vec::new());
+    let server = Server::start(router(app(&workspace).await)).await;
+    let mut mux = mux_connect(&server).await;
+    mux.open_ok(7, "fs", json!({})).await;
+    // A frame that is not one is ignored, and so is a message for nobody.
+    mux.send_json(json!({"hello": "there"})).await;
+    mux.socket
+        .send(Message::Text("not json".into()))
+        .await
+        .unwrap();
+    mux.send(9, json!({"dirs": []})).await;
+    // One watcher per connection.
+    mux.open(8, "fs", json!({})).await;
+    assert_eq!(mux.closed_reason(8).await, "error");
+    // An unknown kind is an error of that channel only.
+    mux.open(2, "tea", json!({})).await;
+    assert_eq!(mux.closed_reason(2).await, "error");
+    // Opening a number that is open ends both: the page and the server agree.
+    mux.open(7, "sessions", json!({})).await;
+    assert_eq!(mux.closed_reason(7).await, "error");
+    mux.open_ok(7, "sessions", json!({})).await;
+    assert_eq!(mux.message(7).await, json!({"terminals": []}));
+    // A closed channel gives its number back, and says nothing more.
+    mux.close(7).await;
+    mux.open_ok(7, "sessions", json!({})).await;
+    assert_eq!(mux.message(7).await, json!({"terminals": []}));
+    // The channel that was there before still works.
+    mux.send(7, json!({"ignored": true})).await;
+    mux.close(7).await;
+    mux.open_ok(7, "fs", json!({})).await;
+}
+
+#[tokio::test]
+async fn a_connection_has_at_most_sixty_four_channels() {
+    let workspace = Workspace::new();
+    let _daemon = FakeDaemon::start(&workspace, Vec::new());
+    let server = Server::start(router(app(&workspace).await)).await;
+    let mut mux = mux_connect(&server).await;
+    for channel in 0..crate::mux::MAX_CHANNELS as u16 {
+        mux.open_ok(channel, "sessions", json!({})).await;
+    }
+    mux.open(1000, "sessions", json!({})).await;
+    assert_eq!(mux.closed_reason(1000).await, "error");
+    // Closing one makes room.
+    mux.close(3).await;
+    mux.open_ok(1000, "sessions", json!({})).await;
+}
+
+#[tokio::test]
+async fn a_terminal_and_the_list_of_sessions_share_one_connection() {
+    let workspace = Workspace::new();
+    let daemon = FakeDaemon::start(
+        &workspace,
+        vec![terminal("aaaaaaaaaaaa", "alice@example.com", false)],
+    );
+    let state = app(&workspace).await;
+    let server = Server::start(router(state.clone())).await;
+    let mut mux = mux_connect(&server).await;
+    mux.open_ok(
+        1,
+        "terminal",
+        json!({"id": "aaaaaaaaaaaa", "cols": 80, "rows": 24}),
+    )
+    .await;
+    mux.open_ok(2, "sessions", json!({})).await;
+    // The bytes of the terminal carry their channel; the list is a message.
+    assert_eq!(
+        mux.next_for(1, Duration::from_secs(5)).await,
+        Some(Frame::Binary(1, b"screen".to_vec()))
+    );
+    assert_eq!(titles(&mux.message(2).await), ["aaaaaaaaaaaa"]);
+    mux.send_binary(1, b"ls\r").await;
+    eventually("the typed bytes", || {
+        *daemon.typed.lock().unwrap() == b"ls\r"
+    })
+    .await;
+    // A change of the list is pushed at once, to the channel of the list only.
+    let response = request(
+        &server,
+        reqwest::Method::PATCH,
+        "/api/terminals/aaaaaaaaaaaa",
+    )
+    .header("origin", "https://workspace.test")
+    .json(&json!({"title": "Renamed"}))
+    .send()
+    .await
+    .unwrap();
+    assert_eq!(response.status(), StatusCode::OK);
+    assert_eq!(titles(&mux.message(2).await), ["Renamed"]);
+    // Ending the session empties the list and closes its view.
+    state.pty.kill("aaaaaaaaaaaa").await.unwrap();
+    assert_eq!(titles(&mux.message(2).await), Vec::<String>::new());
+    assert_eq!(mux.closed_reason(1).await, "not_found");
+}
+
+#[tokio::test]
+async fn a_session_that_is_not_there_or_not_enabled_does_not_open() {
+    let workspace = Workspace::new();
+    let _daemon = FakeDaemon::start(
+        &workspace,
+        vec![terminal("aaaaaaaaaaaa", "alice@example.com", false)],
+    );
+    let server = Server::start(router(app(&workspace).await)).await;
+    let mut mux = mux_connect(&server).await;
+    for (channel, kind) in [(1, "terminal"), (2, "chat")] {
+        mux.open(channel, kind, json!({"id": "missing"})).await;
+        assert_eq!(mux.closed_reason(channel).await, "not_found");
+    }
+    // The conversation view needs a terminal made for it.
+    mux.open(3, "chat", json!({"id": "aaaaaaaaaaaa"})).await;
+    assert_eq!(mux.closed_reason(3).await, "forbidden");
+    // No id at all is no session.
+    mux.open(4, "terminal", json!({})).await;
+    assert_eq!(mux.closed_reason(4).await, "not_found");
+}
+
+#[tokio::test]
+async fn revoking_sharing_closes_only_the_channel_of_that_session() {
+    let workspace = Workspace::new();
+    let _daemon = FakeDaemon::start(
+        &workspace,
+        vec![
+            terminal("aaaaaaaaaaaa", "bob@example.com", true),
+            terminal("bbbbbbbbbbbb", "alice@example.com", false),
+        ],
+    );
+    let state = app(&workspace).await;
+    let server = Server::start(router(state.clone())).await;
+    let mut mux = mux_connect(&server).await;
+    mux.open_ok(1, "terminal", json!({"id": "aaaaaaaaaaaa"}))
+        .await;
+    mux.open_ok(2, "terminal", json!({"id": "bbbbbbbbbbbb"}))
+        .await;
+    mux.open_ok(3, "sessions", json!({})).await;
+    assert_eq!(titles(&mux.message(3).await).len(), 2);
+    state.pty.share("aaaaaaaaaaaa", false).await.unwrap();
+    assert_eq!(mux.closed_reason(1).await, "not_found");
+    assert_eq!(titles(&mux.message(3).await), ["bbbbbbbbbbbb"]);
+    // The other channels go on.
+    mux.send_binary(2, b"x").await;
+    state
+        .pty
+        .rename("bbbbbbbbbbbb", "Still here")
+        .await
+        .unwrap();
+    assert_eq!(titles(&mux.message(3).await), ["Still here"]);
+}
+
+#[tokio::test]
+async fn the_ports_are_pushed_when_the_channel_opens() {
+    let workspace = Workspace::new();
+    let _daemon = FakeDaemon::start(&workspace, Vec::new());
+    let server = Server::start(router(app(&workspace).await)).await;
+    let mut mux = mux_connect(&server).await;
+    mux.open_ok(5, "ports", json!({})).await;
+    let message = mux.message(5).await;
+    let ports = message["ports"].as_array().expect("a list of ports");
+    // The server itself listens, so a port with its forwarding URL is there.
+    assert!(
+        ports
+            .iter()
+            .all(|port| port["port"].is_u64() && port.get("url").is_some())
+    );
 }

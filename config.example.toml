@@ -10,7 +10,7 @@ listen = "127.0.0.1:7681"
 # Explorer's starting folder. Default: home directory ($HOME).
 # root = "/home/codeenv"
 
-# Personal commands, daemon socket, and daemon log.
+# The daemon socket and log, the logs of ACP sessions, and uploads.
 # Default: $HOME/.local/share/codeenv.
 # data_dir = "/home/codeenv/.local/share/codeenv"
 
@@ -25,8 +25,8 @@ listen = "127.0.0.1:7681"
 # Scrollback lines per terminal. Applied when the daemon starts.
 # scrollback = 5000
 
-# Admins may open a plain shell, run commands marked admin = true, add personal
-# commands, and keep a terminal private. Everyone else runs only the commands
+# Admins may open a plain shell, run commands marked admin = true,
+# and keep a terminal private. Everyone else runs only the commands
 # below, and their terminals are shared. Empty: everyone is an admin.
 # admins = ["you@example.com"]
 
@@ -66,16 +66,40 @@ audiences = ["REPLACE_WITH_ACCESS_AUD_TAG"]
 # and outlive their terminal. Off: they stay in memory.
 # keep = false
 
-# The commands users can run, not editable through the interface. A session
-# ends when its command exits. Add `admin = true` to restrict a command to
-# admins.
-[[buttons]]
-name = "htop"
-command = "htop"
-color = "#3fb950"
-# Working directory: absolute, ~/…, or relative to root.
-# Set agent = true for a coding agent (Claude Code): its terminal gets the
-# conversation view (see [chat]). Other commands have none.
-# agent = true
-# Without cwd, the command uses the folder selected in the explorer.
+# The commands users can run. A session ends when its command exits. Add
+# `admin = true` to restrict a command to admins. Commands are configured here;
+# the interface cannot add or edit them. Uncomment and adapt:
+# [[buttons]]
+# name = "Claude"
+# command = "claude-agent-acp"
+# mode = "acp"
+# color = "#58a6ff"
 # cwd = "~"
+#
+# The settings of a command:
+# mode = "chat" is for a coding agent (Claude Code): its terminal also gets
+# the conversation view (see [chat]). mode = "acp" opens an agent that speaks
+# the Agent Client Protocol as a conversation, without a terminal. The default,
+# "terminal", is a plain terminal.
+# mode = "chat"
+# Working directory: absolute, ~/…, or relative to root. Without cwd, the
+# command uses the folder selected in the explorer.
+# cwd = "~"
+# One line shown with the command on the home screen and in the new session
+# list.
+# description = "Claude Code in my projects"
+# By default a command can also run in any folder (right-click a folder in the
+# explorer). With anywhere = false it only runs in its cwd, which is then
+# required.
+# anywhere = false
+# For mode = "acp": the mode the agent is put in when the session starts and
+# stays in; nobody can change it. The name is the agent's own (for Claude,
+# "bypassPermissions", "plan", "acceptEdits", "auto" or "default"). If the agent
+# does not offer it, the agent's default applies. Without it, the person
+# chooses in the session.
+# acp_mode = "bypassPermissions"
+# For mode = "acp": the model and the effort a session starts with, by the
+# agent's value or by the name it shows. The person can change them afterwards.
+# One the agent does not offer is ignored.
+# acp_model = "gpt-6.1-sol"
+# acp_effort = "high"

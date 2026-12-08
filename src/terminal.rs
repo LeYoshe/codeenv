@@ -1,19 +1,19 @@
-//! WebSocket ↔ ptyd bridge for one browser view of a terminal.
+//! Channel ↔ ptyd bridge for one browser view of a terminal.
 //!
-//! Protocol: binary frames carry raw terminal bytes in both directions,
-//! untouched. Text frames carry JSON control messages:
+//! Messages of the channel (see `mux.rs`): binary frames carry raw terminal
+//! bytes in both directions, untouched. Text frames carry JSON control messages:
 //!   client → server  {"type":"resize","cols":N,"rows":N}
 //!   server → client  {"type":"exit"}   the program has exited
 
 use std::sync::Arc;
 
 use anyhow::{Result, bail};
-use axum::extract::ws::{Message, WebSocket};
-use futures_util::{SinkExt, StreamExt};
+use axum::extract::ws::Message;
 use serde::Deserialize;
 use tokio::sync::broadcast;
 
 use crate::App;
+use crate::mux::Channel;
 use crate::ptyd::{self, KIND_DATA, KIND_JSON, Request, Response};
 
 #[derive(Deserialize)]
@@ -29,27 +29,14 @@ enum End {
     Exited,
 }
 
-pub async fn serve(
-    app: Arc<App>,
-    user: String,
-    id: String,
-    mut ws: WebSocket,
-    cols: u16,
-    rows: u16,
-) {
+pub async fn serve(app: Arc<App>, user: String, id: String, mut ws: Channel, cols: u16, rows: u16) {
     match bridge(&app, &user, &id, &mut ws, cols, rows).await {
-        Ok(End::ClientClosed) => {
-            let _ = ws.close().await;
-        }
+        Ok(End::ClientClosed) => {}
         Ok(End::Exited) => {
             let _ = ws.send(Message::Text(r#"{"type":"exit"}"#.into())).await;
-            let _ = ws.close().await;
         }
         // ptyd unreachable or protocol error: the browser retries.
-        Err(e) => {
-            tracing::warn!("terminal {id}: {e:#}");
-            let _ = ws.close().await;
-        }
+        Err(e) => tracing::warn!("terminal {id}: {e:#}"),
     }
 }
 
@@ -57,7 +44,7 @@ async fn bridge(
     app: &App,
     user: &str,
     id: &str,
-    ws: &mut WebSocket,
+    ws: &mut Channel,
     cols: u16,
     rows: u16,
 ) -> Result<End> {
@@ -73,7 +60,7 @@ async fn bridge(
         return Ok(End::ClientClosed);
     }
     let (mut daemon_reader, mut daemon_writer) = stream.into_split();
-    let (mut browser_writer, mut browser_reader) = ws.split();
+    let (browser_writer, mut browser_reader) = ws.split();
     let to_browser = async {
         loop {
             match ptyd::read_frame(&mut daemon_reader).await? {

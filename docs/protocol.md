@@ -5,7 +5,8 @@ web server restarts. codeenv starts it automatically and communicates through
 the Unix socket `data_dir/ptyd.sock`.
 
 This document covers internal communication. To connect a browser or write a
-web client, see the [HTTP and WebSocket reference](api.md#terminals).
+web client, see the [HTTP and WebSocket reference](api.md#terminals) and the
+[WebSocket of a page](api.md#the-websocket).
 The implementation is in `src/ptyd.rs`, `src/pty.rs`, and `src/terminal.rs`.
 
 ## Message format
@@ -50,6 +51,8 @@ JSON requests have an `op` field:
 | `screen` | `id` | The text on its screen, in `screen`, one entry per row |
 | `attach` | `id`, `cols`, `rows` | Receive its state, then new output |
 | `resize` | `cols`, `rows` | Resize over an attached connection |
+| `pipe_send` | `id`, `message` | Send a JSON message to a pipe session's program |
+| `pipe_attach` | `id`, `from` | Receive a pipe session's log from byte `from`, then new records |
 
 Example creation request:
 
@@ -105,9 +108,48 @@ The client resets its display terminal before replaying the received state.
 A client that reads too slowly is disconnected. Reconnecting retrieves the
 current state. Disconnecting a client does not stop the shell.
 
-In the WebSocket bridge, each read must stay alive until the whole message
+In the bridge of a terminal channel, each read must stay alive until the whole message
 arrives. Cancelling a partial read when a key arrives would lose the position
 in the stream.
+
+## Pipe sessions
+
+`create` with `"acp": true` starts the command with pipes instead of a
+terminal, for an agent that speaks JSON messages, one per line (the Agent
+Client Protocol). `cols` and `rows` are ignored, and a command is required. The
+session appears in `list` with `acp` set, and `kill`, `rename` and `share` work
+on it. `input`, `screen`, `attach` and `resize` do not apply.
+
+The daemon relays and remembers. Each line the program prints, and each message
+sent with `pipe_send`, is appended to `<socket>.pipes/<id>.log` as one JSON
+record per line:
+
+| Record | Meaning |
+|---|---|
+| `{"d":"in","m":…}` | A line the program printed |
+| `{"d":"out","m":…}` | A message sent to it |
+| `{"d":"junk","text":"…"}` | A line that is not JSON |
+| `{"d":"exit","code":N,"stderr":"…"}` | The program ended, with the end of its error output |
+
+A session whose program ended on its own stays in `list` (its `command` is
+`ended`) with its log, until `kill` removes it. `pipe_attach` on it sends the
+log and closes; `pipe_send` fails. `kill` on a running session removes it once
+the program is gone. An upgrade does not carry ended sessions over.
+
+A message is logged before it is written, so the log shows a request before its
+answer. `pipe_attach` responds with `{"ok":true,"len":N}`, where `N` is the length
+of the log, then sends the log from byte `from` in binary frames, followed by
+new records as they are written. Frames can cut a record anywhere: the client
+joins them and counts bytes, and attaches again from the last complete record
+(or retains any partial record across reconnects). A client that attaches from
+0 gets the whole history, which is how the web server rebuilds a conversation
+after it restarts. The client has caught up with the log once it has received
+`len` bytes: what it reads after that is live. A client that reads too slowly
+is disconnected. After the `exit` record the stream ends. The session and its
+files remain until it is closed, unless it was already asked to stop.
+
+The program runs in its own process group. `kill` sends SIGTERM to the group,
+and SIGKILL after three seconds. The error output goes to `<id>.err`.
 
 ## Stop programs
 
@@ -144,8 +186,10 @@ even when both versions match.
    kernel's PTY buffer.
 2. It writes `ptyd.state` next to the socket (mode `0600`): for each terminal
    its id, owner, title, sharing, pid, size, PTY descriptor number, and the
-   screen with its scrollback, in the same form `attach` sends.
-3. It lets the PTY descriptors cross `exec` and calls `execv` on the new
+   screen with its scrollback, in the same form `attach` sends. For each pipe
+   session it saves the same attributes, the two pipe descriptor numbers, and
+   the length of its log; the log stays in its file.
+3. It lets the PTY and pipe descriptors cross `exec` and calls `execv` on the new
    binary with `--restore`. The pid stays the same, so the shells remain its
    children.
 4. The new daemon marks the descriptors close-on-exec again, rebuilds each

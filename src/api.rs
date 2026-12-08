@@ -13,8 +13,9 @@ use serde::{Deserialize, Serialize};
 use serde_json::json;
 
 use crate::App;
+use crate::acp;
 use crate::auth::{User, same_origin};
-use crate::config::Button;
+use crate::config::{Button, Mode};
 use crate::pty::NewTerminal;
 use crate::{chat, files, ports, ptyd, search, transfer};
 
@@ -38,7 +39,6 @@ pub fn routes() -> Router<Arc<App>> {
             "/api/fs/upload",
             axum::routing::put(fs_upload).delete(fs_upload_abort),
         )
-        .route("/api/fs/watch", get(fs_watch))
         .route("/api/fs/download", get(fs_download))
         .route("/api/fs/raw", get(fs_raw))
         .route("/api/search/text", get(search_text))
@@ -48,15 +48,13 @@ pub fn routes() -> Router<Arc<App>> {
             "/api/terminals/{id}",
             patch(update_terminal).delete(kill_terminal),
         )
-        .route("/api/terminals/{id}/ws", get(terminal_ws))
-        .route("/api/terminals/{id}/chat", get(chat_ws))
+        .route("/api/ws", get(live))
         .route("/api/terminals/{id}/media/{media}", get(chat_media))
         .route(
             "/api/terminals/{id}/upload",
             axum::routing::post(chat_upload)
                 .layer(axum::extract::DefaultBodyLimit::max(chat::view::MAX_UPLOAD)),
         )
-        .route("/api/buttons", axum::routing::put(set_buttons))
         .route("/api/ports", get(list_ports))
         // Harden every API response, then reject cross-site callers. Order:
         // headers is added last, so it is the outer layer and also covers the
@@ -118,12 +116,9 @@ struct UserInfo {
     root: String,
     home: String,
     shell: String,
-    /// The commands this user may run, shared by everyone.
+    /// The commands this user may run, from the configuration.
     global_buttons: Vec<Button>,
-    /// Personal commands. Only admins have them.
-    buttons: Vec<Button>,
-    /// Admins may open a plain shell, add commands and keep a terminal
-    /// private.
+    /// Admins may open a plain shell and keep a terminal private.
     admin: bool,
     /// Subdomain template for port forwarding, or null when it is disabled.
     port_host_template: Option<String>,
@@ -133,11 +128,6 @@ struct UserInfo {
 
 async fn me(State(app): State<Arc<App>>, Extension(user): Extension<User>) -> ApiResult<UserInfo> {
     let admin = app.is_admin(&user.email);
-    let buttons = if admin {
-        app.store.load(&user.email).await?.buttons
-    } else {
-        Vec::new()
-    };
     Ok(Json(UserInfo {
         email: user.email,
         name: app.name.clone(),
@@ -151,7 +141,6 @@ async fn me(State(app): State<Arc<App>>, Extension(user): Extension<User>) -> Ap
             .filter(|button| admin || !button.admin)
             .cloned()
             .collect(),
-        buttons,
         admin,
         port_host_template: app.host_template.as_ref().map(|t| t.template()),
         chat: app.chat.is_some(),
@@ -176,8 +165,13 @@ async fn fs_list(
     Ok(Json(listing))
 }
 
-async fn fs_watch(State(app): State<Arc<App>>, ws: WebSocketUpgrade) -> Response {
-    ws.on_upgrade(move |socket| crate::watch::serve(app, socket))
+/// The one WebSocket of a page: see `mux.rs`.
+async fn live(
+    State(app): State<Arc<App>>,
+    Extension(user): Extension<User>,
+    ws: WebSocketUpgrade,
+) -> Response {
+    ws.on_upgrade(move |socket| crate::mux::serve(app, user.email, socket))
 }
 
 async fn terminals(
@@ -200,29 +194,16 @@ struct CreateTerminal {
 }
 
 /// The command a user asked to run. Users never send command text: only a
-/// command from the configuration (or, for an admin, one of their own) runs.
+/// command from the configuration runs.
 async fn find_button(app: &App, user: &User, id: &str) -> Result<Button, ApiError> {
-    let admin = app.is_admin(&user.email);
-    let denied = || ApiError(StatusCode::FORBIDDEN, "this command is for admins".into());
-    if let Some(button) = app.config.buttons.iter().find(|button| button.id == id) {
-        return if admin || !button.admin {
-            Ok(button.clone())
-        } else {
-            Err(denied())
-        };
+    match app.config.buttons.iter().find(|button| button.id == id) {
+        Some(button) if app.is_admin(&user.email) || !button.admin => Ok(button.clone()),
+        Some(_) => Err(ApiError(
+            StatusCode::FORBIDDEN,
+            "this command is for admins".into(),
+        )),
+        None => Err(ApiError(StatusCode::NOT_FOUND, "no such command".into())),
     }
-    if admin
-        && let Some(button) = app
-            .store
-            .load(&user.email)
-            .await?
-            .buttons
-            .into_iter()
-            .find(|button| button.id == id)
-    {
-        return Ok(button);
-    }
-    Err(ApiError(StatusCode::NOT_FOUND, "no such command".into()))
 }
 
 /// Single-quoted for a POSIX shell.
@@ -235,7 +216,23 @@ async fn create_terminal(
     Extension(user): Extension<User>,
     Json(request): Json<CreateTerminal>,
 ) -> ApiResult<ptyd::TerminalInfo> {
-    let cwd = files::terminal_cwd(&app.root, &app.home, &request.cwd)
+    let button = match &request.button {
+        Some(id) => Some(find_button(&app, &user, id).await?),
+        None if app.is_admin(&user.email) => None,
+        None => {
+            return Err(ApiError(
+                StatusCode::FORBIDDEN,
+                "pick one of the commands".into(),
+            ));
+        }
+    };
+    // A command that does not run anywhere has its own folder: the one asked
+    // for is ignored, as the interface would not offer another.
+    let folder = match &button {
+        Some(button) if !button.anywhere => &button.cwd,
+        _ => &request.cwd,
+    };
+    let cwd = files::terminal_cwd(&app.root, &app.home, folder)
         .map_err(|e| bad_request(format!("{e:#}")))?;
     let title = if request.title.trim().is_empty() {
         cwd.file_name()
@@ -244,23 +241,21 @@ async fn create_terminal(
     } else {
         request.title
     };
-    let (command, agent) = match &request.button {
-        Some(id) => {
-            let button = find_button(&app, &user, id).await?;
-            // {name} stands for the session's name.
-            (
-                Some(button.command.replace("{name}", &shell_quote(&title))),
-                button.agent,
-            )
-        }
-        None if app.is_admin(&user.email) => (None, false),
-        None => {
-            return Err(ApiError(
-                StatusCode::FORBIDDEN,
-                "pick one of the commands".into(),
-            ));
-        }
+    // {name} stands for the session's name.
+    let (command, mode, wanted) = match &button {
+        Some(button) => (
+            Some(button.command.replace("{name}", &shell_quote(&title))),
+            button.mode,
+            acp::Wanted {
+                mode: button.acp_mode.clone(),
+                model: button.acp_model.clone(),
+                effort: button.acp_effort.clone(),
+            },
+        ),
+        None => (None, Mode::Terminal, acp::Wanted::default()),
     };
+    let agent = mode == Mode::Chat;
+    let acp = mode == Mode::Acp;
     // Keep the count and creation together across concurrent requests.
     static CREATE_LOCK: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
     let _creation = CREATE_LOCK.lock().await;
@@ -268,7 +263,7 @@ async fn create_terminal(
         return Err(ApiError(
             StatusCode::TOO_MANY_REQUESTS,
             format!(
-                "limit of {} terminals reached; close some before opening more",
+                "limit of {} sessions reached; end some before starting more",
                 app.config.max_terminals
             ),
         ));
@@ -290,9 +285,19 @@ async fn create_terminal(
             command: command.as_deref(),
             shared,
             agent: agent && app.chat.is_some(),
+            acp,
+            acp_mode: &wanted.mode,
+            acp_model: &wanted.model,
+            acp_effort: &wanted.effort,
+            button: button.as_ref().map_or("", |button| button.name.as_str()),
             env: chat_env,
         })
         .await?;
+    if acp {
+        // Follow the session from its first record: the opening exchange
+        // with the agent starts now.
+        app.acp.open(&id, &cwd.to_string_lossy(), wanted);
+    }
     let info = app
         .pty
         .get_visible(&user.email, &id)
@@ -361,52 +366,8 @@ async fn kill_terminal(
     Ok(Json(json!({})))
 }
 
-#[derive(Deserialize)]
-struct TerminalSize {
-    cols: Option<u16>,
-    rows: Option<u16>,
-}
-
-async fn terminal_ws(
-    State(app): State<Arc<App>>,
-    Extension(user): Extension<User>,
-    Path(id): Path<String>,
-    Query(query): Query<TerminalSize>,
-    ws: WebSocketUpgrade,
-) -> Result<Response, ApiError> {
-    app.pty
-        .get_visible(&user.email, &id)
-        .await?
-        .ok_or_else(not_found)?;
-    let (cols, rows) = (query.cols.unwrap_or(120), query.rows.unwrap_or(32));
-    Ok(
-        ws.on_upgrade(move |socket| {
-            crate::terminal::serve(app, user.email, id, socket, cols, rows)
-        }),
-    )
-}
-
-async fn set_buttons(
-    State(app): State<Arc<App>>,
-    Extension(user): Extension<User>,
-    Json(buttons): Json<Vec<Button>>,
-) -> ApiResult<Vec<Button>> {
-    if !app.is_admin(&user.email) {
-        return Err(ApiError(
-            StatusCode::FORBIDDEN,
-            "only admins can add commands".into(),
-        ));
-    }
-    let saved = app
-        .store
-        .set_buttons(&user.email, buttons)
-        .await
-        .map_err(|e| bad_request(format!("{e:#}")))?;
-    Ok(Json(saved))
-}
-
 #[derive(Serialize)]
-struct PortInfo {
+pub struct PortInfo {
     #[serde(flatten)]
     listener: ports::Listener,
     /// Public forwarding URL, or null when port forwarding is not configured.
@@ -429,7 +390,13 @@ async fn list_ports(
     State(app): State<Arc<App>>,
     Extension(user): Extension<User>,
 ) -> ApiResult<Vec<PortInfo>> {
-    let terminals = app.pty.list_visible(&user.email).await?;
+    Ok(Json(ports_for(&app, &user.email).await?))
+}
+
+/// The listening ports the configuration allows, with the terminals of `user`
+/// they were started from.
+pub async fn ports_for(app: &App, user: &str) -> anyhow::Result<Vec<PortInfo>> {
+    let terminals = app.pty.list_visible(user).await?;
     let mut ports: Vec<PortInfo> = tokio::task::spawn_blocking(move || {
         ports::listeners()
             .into_iter()
@@ -470,9 +437,8 @@ async fn list_ports(
             })
             .collect()
     })
-    .await
-    .map_err(|e| anyhow::anyhow!(e))?;
-    ports.retain(|port_info| crate::proxy::port_allowed(&app, port_info.listener.port));
+    .await?;
+    ports.retain(|port_info| crate::proxy::port_allowed(app, port_info.listener.port));
     for port_info in &mut ports {
         // A forwarding URL only exists when subdomain forwarding is configured.
         port_info.url = app
@@ -480,7 +446,7 @@ async fn list_ports(
             .as_ref()
             .map(|template| format!("https://{}/", template.host_for(port_info.listener.port)));
     }
-    Ok(Json(ports))
+    Ok(ports)
 }
 
 async fn fs_read(
@@ -671,38 +637,31 @@ async fn search_files(
     Ok(Json(hits))
 }
 
-async fn chat_ws(
-    State(app): State<Arc<App>>,
-    Extension(user): Extension<User>,
-    Path(id): Path<String>,
-    ws: WebSocketUpgrade,
-) -> Result<Response, ApiError> {
-    let terminal = visible_terminal(&app, &user, &id).await?;
-    if app.chat.is_none() || !terminal.agent {
-        return Err(ApiError(
-            StatusCode::NOT_FOUND,
-            "the conversation view is not enabled".into(),
-        ));
-    }
-    Ok(ws.on_upgrade(move |socket| chat::view::serve(app, user.email, id, socket)))
-}
-
 async fn chat_media(
     State(app): State<Arc<App>>,
     Extension(user): Extension<User>,
     Path((id, media)): Path<(String, String)>,
 ) -> Result<Response, ApiError> {
     let terminal = visible_terminal(&app, &user, &id).await?;
-    let (mime, bytes) = app
-        .chat
-        .as_ref()
-        .filter(|_| terminal.agent)
-        .filter(|chat| {
-            chat.conversation(&id)
-                .is_some_and(|conversation| conversation.contains_media(&media))
-        })
-        .and_then(|chat| chat.media.get(&media))
-        .ok_or_else(|| ApiError(StatusCode::NOT_FOUND, "picture not found".into()))?;
+    let found = if terminal.acp {
+        Some(&app.acp)
+            .filter(|acp| {
+                acp.open(&id, &terminal.cwd, acp::Wanted::from(&terminal))
+                    .contains_media(&media)
+            })
+            .and_then(|acp| acp.media().get(&media))
+    } else {
+        app.chat
+            .as_ref()
+            .filter(|_| terminal.agent)
+            .filter(|chat| {
+                chat.conversation(&id)
+                    .is_some_and(|conversation| conversation.contains_media(&media))
+            })
+            .and_then(|chat| chat.media.get(&media))
+    };
+    let (mime, bytes) =
+        found.ok_or_else(|| ApiError(StatusCode::NOT_FOUND, "picture not found".into()))?;
     Ok((
         [
             (header::CONTENT_TYPE, mime),
@@ -733,7 +692,7 @@ async fn chat_upload(
     body: axum::body::Bytes,
 ) -> ApiResult<serde_json::Value> {
     let terminal = visible_terminal(&app, &user, &id).await?;
-    if app.chat.is_none() || !terminal.agent {
+    if !terminal.acp && (app.chat.is_none() || !terminal.agent) {
         return Err(ApiError(
             StatusCode::NOT_FOUND,
             "the conversation view is not enabled for this terminal".into(),

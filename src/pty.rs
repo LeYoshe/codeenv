@@ -19,10 +19,20 @@ pub struct NewTerminal<'a> {
     pub shared: bool,
     /// A coding agent, which gets the conversation view.
     pub agent: bool,
+    /// An agent speaking ACP: it runs over pipes, without a terminal.
+    pub acp: bool,
+    /// The mode the agent is kept in, from the configuration. Empty: free.
+    pub acp_mode: &'a str,
+    /// The model and the effort an agent starts with, from the configuration.
+    pub acp_model: &'a str,
+    pub acp_effort: &'a str,
+    /// The name of the command, for the lists. Empty for a shell.
+    pub button: &'a str,
     /// Variables added to the terminal's environment.
     pub env: Vec<(String, String)>,
 }
 
+#[derive(Clone)]
 pub struct PtyClient {
     socket: PathBuf,
     shell: String,
@@ -167,6 +177,16 @@ impl PtyClient {
             .collect())
     }
 
+    /// Every terminal, whoever owns it. For the server's own bookkeeping, not
+    /// for a user's request.
+    pub async fn list_all(&self) -> Result<Vec<TerminalInfo>> {
+        Ok(self
+            .request(&Request::List)
+            .await?
+            .terminals
+            .unwrap_or_default())
+    }
+
     /// Terminals `user` may see and attach to: their own and shared ones.
     pub async fn list_visible(&self, user: &str) -> Result<Vec<TerminalInfo>> {
         let mut terminals: Vec<TerminalInfo> = self
@@ -218,10 +238,17 @@ impl PtyClient {
                 command: terminal.command.map(String::from),
                 shared: terminal.shared,
                 agent: terminal.agent,
+                acp: terminal.acp,
+                acp_mode: terminal.acp_mode.into(),
+                acp_model: terminal.acp_model.into(),
+                acp_effort: terminal.acp_effort.into(),
+                button: terminal.button.into(),
                 cols: 120,
                 rows: 32,
             }))
             .await?;
+        // The list of sessions changed: the pages showing it are told at once.
+        let _ = self.access_changes.send(());
         response.id.ok_or_else(|| anyhow!("ptyd returned no id"))
     }
 
@@ -249,8 +276,9 @@ impl PtyClient {
             id: id.into(),
             title: clean_title(title),
         })
-        .await
-        .map(|_| ())
+        .await?;
+        let _ = self.access_changes.send(());
+        Ok(())
     }
 
     pub async fn share(&self, id: &str, shared: bool) -> Result<()> {
@@ -267,6 +295,43 @@ impl PtyClient {
         self.request(&Request::Kill { id: id.into() }).await?;
         let _ = self.access_changes.send(());
         Ok(())
+    }
+
+    /// Sends one message to the program of a pipe session (an ACP agent).
+    pub async fn pipe_send(&self, id: &str, message: &serde_json::Value) -> Result<()> {
+        self.request(&Request::PipeSend {
+            id: id.into(),
+            message: message.clone(),
+        })
+        .await
+        .map(|_| ())
+    }
+
+    /// The log of a pipe session from byte `from`, then live records.
+    pub async fn pipe_attach(&self, id: &str, from: u64) -> Result<PipeLog> {
+        let mut stream = self.connect().await?;
+        ptyd::write_json(
+            &mut stream,
+            &Request::PipeAttach {
+                id: id.into(),
+                from,
+            },
+        )
+        .await?;
+        let (kind, payload) = ptyd::read_frame(&mut stream)
+            .await?
+            .ok_or_else(|| anyhow!("ptyd closed the connection"))?;
+        if kind != ptyd::KIND_JSON {
+            bail!("unexpected frame");
+        }
+        let response: Response = serde_json::from_slice(&payload)?;
+        if !response.ok {
+            bail!("{}", response.error.unwrap_or_default());
+        }
+        Ok(PipeLog {
+            stream,
+            len: response.len.unwrap_or(0),
+        })
     }
 
     /// Receives a message whenever who may see a terminal can have changed.
@@ -299,6 +364,13 @@ impl PtyClient {
         }
         Ok(stream)
     }
+}
+
+/// An attached pipe session: frames of log records follow, and the client has
+/// caught up with the log once it has received `len` bytes.
+pub struct PipeLog {
+    pub stream: UnixStream,
+    pub len: u64,
 }
 
 /// Whether a daemon speaks this codeenv's protocol and runs its version.

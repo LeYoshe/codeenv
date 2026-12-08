@@ -52,8 +52,8 @@ names. Optional settings are documented in
 [config.example.toml](../config.example.toml).
 
 By default, data is stored in `~/.local/share/codeenv` under the service
-account. This directory holds personal commands, the daemon socket, and its
-log. codeenv restricts access to this Unix account.
+account. This directory holds the daemon socket and its log, the logs of ACP sessions,
+and uploads. codeenv restricts access to this Unix account.
 
 ## Configure Cloudflare access
 
@@ -212,5 +212,4 @@ which closes its terminals. See
 [protocol versions](protocol.md#versions-and-updates). The
 [changelog](../CHANGELOG.md) lists what to do for a given version.
 
-Back up `data_dir/users` to preserve personal commands. Back up projects
-separately. Terminal state is held in memory and does not survive a VPS reboot.
+Back up the configuration and your projects separately. Terminal state is held in memory and does not survive a VPS reboot.

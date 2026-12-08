@@ -23,6 +23,9 @@
       <svg viewBox="0 0 24 24"><circle cx="11" cy="11" r="6"/><path d="M20 20l-4.5-4.5"/></svg>
       <span>Search…</span><kbd id="palette-kbd">Alt+Shift+P</kbd>
     </button>
+    <button class="icon-btn" id="help-btn" title="Where is everything? A short tour" aria-label="Help: tour of the page">
+      <svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><path d="M9.5 9.5a2.5 2.5 0 1 1 3.5 2.3c-.7.3-1 .9-1 1.7M12 17h.01"/></svg>
+    </button>
     <span id="user" title=""></span>
   </header>
 
@@ -67,9 +70,9 @@
 
       <section class="panel" id="panel-terms">
         <div class="panel-head">
-          <button class="panel-toggle" data-panel="terms"><svg class="chev" viewBox="0 0 24 24"><path d="M9 6l6 6-6 6"/></svg>Terminals <span class="count" id="terms-count"></span></button>
+          <button class="panel-toggle" data-panel="terms"><svg class="chev" viewBox="0 0 24 24"><path d="M9 6l6 6-6 6"/></svg>Sessions <span class="count" id="terms-count"></span></button>
           <div class="panel-actions">
-            <button class="icon-btn sm" id="terms-new" title="New terminal in the selected folder (Alt+Shift+T)"><svg viewBox="0 0 24 24"><path d="M12 5v14M5 12h14"/></svg></button>
+            <button class="icon-btn sm" id="terms-new" title="New session (Alt+Shift+T)"><svg viewBox="0 0 24 24"><path d="M12 5v14M5 12h14"/></svg></button>
           </div>
         </div>
         <div class="panel-body"><ul id="term-list" class="list"></ul></div>
@@ -99,14 +102,14 @@
       <hr>
       <button class="icon-btn" data-panel="files" title="Explorer"><svg viewBox="0 0 24 24"><path d="M3 7a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z"/></svg></button>
       <button class="icon-btn" data-panel="search" title="Search (Alt+Shift+F)"><svg viewBox="0 0 24 24"><circle cx="11" cy="11" r="6"/><path d="M20 20l-4.5-4.5"/></svg></button>
-      <button class="icon-btn" data-panel="terms" title="Terminals"><svg viewBox="0 0 24 24"><path d="M5 7l5 5-5 5M12 18h7"/></svg></button>
+      <button class="icon-btn" data-panel="terms" title="Sessions"><svg viewBox="0 0 24 24"><path d="M5 7l5 5-5 5M12 18h7"/></svg></button>
       <button class="icon-btn" data-panel="ports" title="Ports"><svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><path d="M3 12h18M12 3a14 14 0 0 1 0 18M12 3a14 14 0 0 0 0 18"/></svg></button>
     </nav>
 
     <section id="workspace">
       <nav id="tabbar">
         <div id="tabs" role="tablist"></div>
-        <button class="icon-btn" id="tab-new" title="New terminal (Alt+Shift+T)"><svg viewBox="0 0 24 24"><path d="M12 5v14M5 12h14"/></svg></button>
+        <button class="icon-btn" id="tab-new" title="New session (Alt+Shift+T)"><svg viewBox="0 0 24 24"><path d="M12 5v14M5 12h14"/></svg></button>
         <span class="spacer"></span>
         <button class="icon-btn" id="kbd-lock" title="Fullscreen keyboard: send all keys, including Ctrl+W / Ctrl+T / Ctrl+N, to the terminal (hold Escape to exit)"><svg viewBox="0 0 24 24"><rect x="2" y="6" width="20" height="12" rx="2"/><path d="M6 10h.01M10 10h.01M14 10h.01M18 10h.01M8 14h8"/></svg></button>
       </nav>
@@ -115,22 +118,32 @@
         <div class="empty-inner">
           <div class="empty-mark">&gt;_</div>
           <h1 id="empty-title">codeenv</h1>
-          <p class="muted">Open a terminal in an explorer folder, or run a command from the top bar.</p>
-          <div class="empty-actions">
-            <button class="primary-btn" id="empty-new">New terminal</button>
-            <button class="ghost-btn" id="empty-palette">Command palette</button>
+          <p class="muted">Nothing is open. Start a session from a command, go back to one that is running, or open a file.</p>
+          <div class="home-grid">
+            <section class="home-card wide" id="home-commands">
+              <h2>Commands</h2>
+              <p class="muted">Each command starts a session in its own folder. Commands that can run anywhere also appear when you right-click a folder in the explorer.</p>
+              <div class="cmd-cards" id="home-command-list"></div>
+            </section>
           </div>
-          <p class="muted small">Shortcuts work outside terminal and editor views. The keyboard button enables fullscreen to pass through keys reserved by the browser.</p>
-          <dl class="shortcuts">
-            <dt><kbd>Alt+Shift+T</kbd></dt><dd>New terminal (selected folder)</dd>
-            <dt><kbd>Alt+Shift+P</kbd></dt><dd>Palette: terminals, commands, ports</dd>
-            <dt><kbd>Alt+Shift+W</kbd></dt><dd>Close tab</dd>
-            <dt><kbd>Alt+Shift+←/→</kbd></dt><dd>Previous / next tab</dd>
-            <dt><kbd>Alt+Shift+1…9</kbd></dt><dd>Go to tab n</dd>
-            <dt><kbd>Alt+Shift+E</kbd></dt><dd>Focus explorer</dd>
-            <dt><kbd>Alt+Shift+F</kbd></dt><dd>Search files</dd>
-            <dt><kbd>Alt+Shift+B</kbd></dt><dd>Toggle sidebar</dd>
-          </dl>
+          <div class="empty-actions">
+            <button class="primary-btn" id="home-tour">Take the tour</button>
+            <button class="ghost-btn" id="empty-palette">Search and actions</button>
+          </div>
+          <details class="shortcuts-box">
+            <summary>Keyboard shortcuts</summary>
+            <p class="muted small">Shortcuts work outside terminal and editor views. The keyboard button enables fullscreen to pass through keys reserved by the browser.</p>
+            <dl class="shortcuts">
+              <dt><kbd>Alt+Shift+T</kbd></dt><dd>New session (choose a command)</dd>
+              <dt><kbd>Alt+Shift+P</kbd></dt><dd>Palette: sessions, commands, ports</dd>
+              <dt><kbd>Alt+Shift+W</kbd></dt><dd>Close tab</dd>
+              <dt><kbd>Alt+Shift+←/→</kbd></dt><dd>Previous / next tab</dd>
+              <dt><kbd>Alt+Shift+1…9</kbd></dt><dd>Go to tab n</dd>
+              <dt><kbd>Alt+Shift+E</kbd></dt><dd>Focus explorer</dd>
+              <dt><kbd>Alt+Shift+F</kbd></dt><dd>Search files</dd>
+              <dt><kbd>Alt+Shift+B</kbd></dt><dd>Toggle sidebar</dd>
+            </dl>
+          </details>
         </div>
       </div>
       <div id="mobile-keys" hidden>
@@ -151,35 +164,11 @@
 
 <div id="ctxmenu" hidden role="menu"></div>
 
-<dialog id="button-dialog">
-  <form method="dialog" id="button-form">
-    <h2 id="button-dialog-title">New command</h2>
-    <label>Name<input name="name" required maxlength="40" placeholder="e.g. Dev server"></label>
-    <label>Command<textarea name="command" required rows="3" spellcheck="false" placeholder="e.g. npm run dev"></textarea>
-      <small class="muted"><code>{name}</code> becomes the name you give when it starts, e.g. <code>claude --name {name}</code>.</small>
-    </label>
-    <label>Folder
-      <input name="cwd" spellcheck="false" placeholder="empty = selected explorer folder">
-      <small class="muted">Absolute, <code>~/…</code>, or relative to the root.</small>
-    </label>
-    <label class="check"><input type="checkbox" name="agent"> Coding agent (Claude Code)
-      <small class="muted">Shows the conversation view next to the terminal.</small>
-    </label>
-    <fieldset class="colors"><legend>Color</legend></fieldset>
-    <div class="dialog-actions">
-      <button type="button" class="danger-btn" id="button-delete">Delete</button>
-      <span class="spacer"></span>
-      <button type="button" class="ghost-btn" value="cancel" id="button-cancel">Cancel</button>
-      <button type="submit" class="primary-btn" value="save">Save</button>
-    </div>
-  </form>
-</dialog>
-
 <dialog id="session-dialog">
   <form method="dialog" id="session-form">
-    <h2>New terminal</h2>
+    <h2>New session</h2>
     <section id="session-resume" hidden>
-      <div class="dialog-label">Resume a terminal that is already running</div>
+      <div class="dialog-label">Resume a session that is already running</div>
       <ul id="session-resume-list" class="list"></ul>
       <div class="dialog-label">Or start a new one</div>
     </section>
@@ -189,6 +178,31 @@
       <span class="spacer"></span>
       <button type="button" class="ghost-btn" id="session-cancel">Cancel</button>
       <button type="submit" class="primary-btn">Create</button>
+    </div>
+  </form>
+</dialog>
+
+<dialog id="choose-dialog">
+  <form method="dialog" id="choose-form">
+    <h2>New session</h2>
+    <p class="muted" id="choose-where"></p>
+    <div id="choose-list" class="cmd-cards"></div>
+    <div class="dialog-actions">
+      <span class="spacer"></span>
+      <button type="button" class="ghost-btn" id="choose-cancel">Cancel</button>
+    </div>
+  </form>
+</dialog>
+
+<dialog id="close-dialog">
+  <form method="dialog" id="close-form">
+    <h2 id="close-title">Close this session?</h2>
+    <p id="close-text"></p>
+    <div class="dialog-actions">
+      <button type="button" class="ghost-btn" id="close-cancel">Cancel</button>
+      <span class="spacer"></span>
+      <button type="button" class="primary-btn choice" id="close-hide">Minimize</button>
+      <button type="button" class="danger-btn choice" id="close-end">End session</button>
     </div>
   </form>
 </dialog>
@@ -206,6 +220,7 @@
 <script src="/assets/vendor/addon-web-links.js"></script>
 <script src="/assets/vendor/addon-unicode11.js"></script>
 <script src="/assets/vendor/addon-webgl.js"></script>
+<script src="/assets/mux.js"></script>
 <script src="/assets/chat.js"></script>
 <script src="/assets/app.js"></script>
 </body>

@@ -1,16 +1,18 @@
+mod acp;
 mod api;
 mod assets;
 mod auth;
 mod chat;
 mod config;
 mod files;
+mod mux;
 mod ports;
 mod procinfo;
 mod proxy;
 mod pty;
 mod ptyd;
+mod ptyd_pipe;
 mod search;
-mod store;
 mod terminal;
 mod transfer;
 mod watch;
@@ -72,7 +74,6 @@ pub struct App {
     pub config: Config,
     pub auth: Auth,
     pub pty: pty::PtyClient,
-    pub store: store::Store,
     /// Canonical explorer root.
     pub root: PathBuf,
     pub home: PathBuf,
@@ -83,12 +84,13 @@ pub struct App {
     pub data_dir: PathBuf,
     /// The experimental conversation view, when enabled.
     pub chat: Option<Arc<chat::Chat>>,
+    /// Agents that speak ACP: their conversations.
+    pub acp: Arc<acp::Acp>,
 }
 
 impl App {
     /// Whether `email` is an admin: may open a shell, run admin commands,
-    /// add personal commands and keep a terminal private. With no admins
-    /// configured, everyone is one.
+    /// and keep a terminal private. With no admins configured, everyone is one.
     pub fn is_admin(&self, email: &str) -> bool {
         self.config.admins.is_empty()
             || self
@@ -222,9 +224,10 @@ async fn main() -> Result<()> {
         None
     };
 
+    let pty = pty::PtyClient::start(&data_dir, shell, config.scrollback).await?;
     let app = Arc::new(App {
-        pty: pty::PtyClient::start(&data_dir, shell, config.scrollback).await?,
-        store: store::Store::new(&data_dir)?,
+        acp: acp::Acp::new(pty.clone()),
+        pty,
         host_template: config
             .ports
             .host_template
@@ -243,6 +246,24 @@ async fn main() -> Result<()> {
     });
 
     let router = router(app.clone());
+
+    // Sessions the daemon kept through a restart of this process.
+    if let Err(e) = app.acp.resume().await {
+        tracing::warn!("resuming ACP sessions: {e:#}");
+    }
+    {
+        let app = app.clone();
+        tokio::spawn(async move {
+            let mut tick = tokio::time::interval(std::time::Duration::from_secs(30));
+            loop {
+                tick.tick().await;
+                let candidates = app.acp.candidates();
+                if let Ok(live) = app.pty.live_ids().await {
+                    app.acp.release_ended(&candidates, &live);
+                }
+            }
+        });
+    }
 
     if let Some(chat) = app.chat.clone() {
         let app = app.clone();

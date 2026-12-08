@@ -13,7 +13,8 @@ pub struct Config {
     pub name: Option<String>,
     /// Root of the file explorer (defaults to $HOME).
     pub root: Option<PathBuf>,
-    /// Where per-user data (buttons, …) is stored.
+    /// Where the daemon's socket, the logs of ACP sessions, uploads and saved
+    /// conversations are kept.
     pub data_dir: Option<PathBuf>,
     /// Shell started in new terminals (defaults to $SHELL, then /bin/bash).
     pub shell: Option<String>,
@@ -138,14 +139,85 @@ pub struct Button {
     pub cwd: String,
     #[serde(default)]
     pub color: String,
-    /// Only admins see and run it. Without this, every user can. Ignored on
-    /// personal buttons, which only admins have.
+    /// Only admins see and run it. Without this, every user can.
     #[serde(default)]
     pub admin: bool,
-    /// The command is a coding agent (Claude Code): its terminal gets the
-    /// conversation view, when enabled. Without this, there is no chat view.
+    /// What the command opens: a terminal, a terminal with the conversation
+    /// view, or an agent that speaks ACP.
     #[serde(default)]
+    pub mode: Mode,
+    /// The name `mode = "chat"` had in 0.3.0. Still read, never written.
+    #[serde(default, skip_serializing)]
     pub agent: bool,
+    /// One line on what the command does, shown with it in the lists.
+    #[serde(default)]
+    pub description: String,
+    /// Whether it can run in any folder of the explorer. Without it, it only
+    /// runs in its own `cwd`.
+    #[serde(default = "yes")]
+    pub anywhere: bool,
+    /// For `mode = "acp"`: the mode the agent is put in when the session
+    /// starts, and stays in. The name is the agent's own (for Claude,
+    /// `bypassPermissions`). If the agent does not offer it, the agent's own
+    /// default applies. Empty: the person chooses.
+    #[serde(default)]
+    pub acp_mode: String,
+    /// For `mode = "acp"`: the model the agent starts the session with, by its
+    /// value or its name in the agent's list (for Codex, `gpt-5.4`). The person
+    /// may choose another afterwards. One the agent does not offer is ignored.
+    #[serde(default)]
+    pub acp_model: String,
+    /// For `mode = "acp"`: the effort (reasoning level) the session starts
+    /// with, as the model is.
+    #[serde(default)]
+    pub acp_effort: String,
+}
+
+fn yes() -> bool {
+    true
+}
+
+/// What a command opens.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Mode {
+    /// A terminal, nothing else.
+    #[default]
+    Terminal,
+    /// A terminal that also has the experimental conversation view, drawn
+    /// from the traffic of a coding agent (Claude Code) with the model.
+    Chat,
+    /// A coding agent that speaks the Agent Client Protocol. It has no
+    /// terminal: the conversation is the session.
+    Acp,
+}
+
+impl Button {
+    /// Checks the fields and folds the old `agent` flag into `mode`.
+    pub fn normalize(&mut self) -> Result<()> {
+        self.name = self.name.trim().to_string();
+        if self.name.is_empty() || self.command.trim().is_empty() {
+            bail!("name and command are required");
+        }
+        self.description = self.description.trim().to_string();
+        self.acp_mode = self.acp_mode.trim().to_string();
+        if !self.anywhere && self.cwd.trim().is_empty() {
+            bail!("a command that does not run anywhere needs a `cwd`");
+        }
+        self.acp_model = self.acp_model.trim().to_string();
+        self.acp_effort = self.acp_effort.trim().to_string();
+        let acp_only = [&self.acp_mode, &self.acp_model, &self.acp_effort];
+        if self.mode != Mode::Acp && acp_only.iter().any(|setting| !setting.is_empty()) {
+            bail!("`acp_mode`, `acp_model` and `acp_effort` only apply to `mode = \"acp\"`");
+        }
+        if std::mem::take(&mut self.agent) {
+            if self.mode == Mode::Acp {
+                bail!("`agent` and `mode = \"acp\"` cannot be combined");
+            }
+            self.mode = Mode::Chat;
+        }
+        Ok(())
+    }
 }
 
 fn default_listen() -> String {
@@ -183,9 +255,9 @@ impl Config {
             }
         }
         for (i, button) in config.buttons.iter_mut().enumerate() {
-            if button.name.trim().is_empty() || button.command.trim().is_empty() {
-                bail!("buttons[{i}]: name and command are required");
-            }
+            button
+                .normalize()
+                .with_context(|| format!("buttons[{i}]"))?;
             if button.id.is_empty() {
                 button.id = format!("global-{i}");
             }
@@ -278,6 +350,50 @@ impl HostTemplate {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn button(extra: &str) -> Result<Button> {
+        let mut button: Button =
+            toml::from_str(&format!("name = \"a\"\ncommand = \"b\"\n{extra}")).unwrap();
+        button.normalize()?;
+        Ok(button)
+    }
+
+    #[test]
+    fn a_command_opens_as_a_terminal_unless_told_otherwise() {
+        assert_eq!(button("").unwrap().mode, Mode::Terminal);
+        assert_eq!(button("mode = \"chat\"").unwrap().mode, Mode::Chat);
+        assert_eq!(button("mode = \"acp\"").unwrap().mode, Mode::Acp);
+        assert!(toml::from_str::<Button>("name=\"a\"\ncommand=\"b\"\nmode=\"x\"").is_err());
+    }
+
+    #[test]
+    fn the_old_agent_flag_means_chat_and_is_not_written_back() {
+        let old = button("agent = true").unwrap();
+        assert_eq!(old.mode, Mode::Chat);
+        let written = serde_json::to_value(&old).unwrap();
+        assert!(written.get("agent").is_none());
+        assert_eq!(written["mode"], "chat");
+        assert!(button("agent = true\nmode = \"acp\"").is_err());
+    }
+
+    #[test]
+    fn a_command_runs_anywhere_unless_it_has_one_folder() {
+        assert!(button("").unwrap().anywhere);
+        let fixed = button("anywhere = false\ncwd = \"~/work\"").unwrap();
+        assert!(!fixed.anywhere);
+        // With nowhere to run, it could not start.
+        assert!(button("anywhere = false").is_err());
+    }
+
+    #[test]
+    fn the_mode_of_an_agent_only_applies_to_an_acp_command() {
+        let button_with = |extra: &str| button(extra);
+        let fixed = button_with("mode = \"acp\"\nacp_mode = \"  bypassPermissions \"").unwrap();
+        assert_eq!(fixed.acp_mode, "bypassPermissions");
+        assert_eq!(button_with("mode = \"acp\"").unwrap().acp_mode, "");
+        assert!(button_with("acp_mode = \"plan\"").is_err());
+        assert!(button_with("mode = \"chat\"\nacp_mode = \"plan\"").is_err());
+    }
 
     #[test]
     fn host_template() {

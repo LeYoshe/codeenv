@@ -43,11 +43,11 @@ See the [API reference](api.md) for a complete example.
 
 ## A terminal is missing or unresponsive
 
-Closing the browser or restarting codeenv leaves terminals running. Closing
-a terminal tab **inside codeenv** stops it. Rebooting the VPS or stopping the
+Closing the browser or restarting codeenv leaves terminals running. Closing a
+session tab offers to minimize it or end it. Rebooting the VPS or stopping the
 daemon also closes terminals.
 
-Check the terminal panel: the tab may simply be hidden. Then check that the
+Check the Sessions panel: the tab may simply be hidden. Then check that the
 service uses the right `data_dir` and retains `KillMode=process`:
 
 ```sh
@@ -187,4 +187,5 @@ sudo systemctl start codeenv
 
 Choose the PID whose `--socket` argument matches your `data_dir`, especially
 if several instances run on the machine. Do not delete `data_dir` to fix a
-connection problem: it also holds personal commands.
+connection problem: it also holds the daemon's socket and the logs of ACP
+sessions.

@@ -1,0 +1,511 @@
+//! Conversations with agents that speak the Agent Client Protocol.
+//!
+//! The agent runs as a pipe session of the daemon (`ptyd_pipe`), which keeps
+//! the log of every message. `state` turns that log into the conversation. A
+//! session here only follows the log and sends what the conversation owes the
+//! agent, so it can be rebuilt at any time: after a restart of codeenv it
+//! attaches from the start of the log and replays it.
+//!
+//! The session has no terminal. The agent uses its own tools; this client
+//! offers it nothing (no file access, no terminals).
+
+use std::collections::HashMap;
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{Arc, Mutex};
+use std::time::Duration;
+
+use anyhow::Result;
+use serde_json::Value;
+use tokio::sync::watch;
+
+use crate::chat::model::Media;
+use crate::pty::PtyClient;
+use crate::ptyd::{KIND_DATA, read_frame};
+use state::{Phase, State};
+
+pub mod state;
+pub mod view;
+
+/// The sessions of this process, and the pictures seen in them.
+pub struct Acp {
+    pty: PtyClient,
+    media: Media,
+    sessions: Mutex<HashMap<String, Arc<Session>>>,
+}
+
+/// What the configuration asks of a session: the mode the agent is kept in,
+/// and the model and effort it starts with. Empty: the person chooses.
+#[derive(Debug, Clone, Default)]
+pub struct Wanted {
+    pub mode: String,
+    pub model: String,
+    pub effort: String,
+}
+
+impl From<&crate::ptyd::TerminalInfo> for Wanted {
+    fn from(terminal: &crate::ptyd::TerminalInfo) -> Self {
+        Self {
+            mode: terminal.acp_mode.clone(),
+            model: terminal.acp_model.clone(),
+            effort: terminal.acp_effort.clone(),
+        }
+    }
+}
+
+pub struct Session {
+    id: String,
+    cwd: String,
+    wanted: Wanted,
+    pty: PtyClient,
+    state: Mutex<State>,
+    /// Counts the times the state was rebuilt from the whole log, so a view
+    /// does not take the revisions of the new state for those it has seen.
+    generation: AtomicU64,
+    /// The state's version, sent after each change: views wake up and read it.
+    changed: watch::Sender<u64>,
+    /// A failed send may have changed state without reaching the log.
+    replay: tokio::sync::Notify,
+}
+
+impl Acp {
+    pub fn new(pty: PtyClient) -> Arc<Self> {
+        Arc::new(Self {
+            pty,
+            media: Media::new(None),
+            sessions: Mutex::new(HashMap::new()),
+        })
+    }
+
+    pub fn media(&self) -> &Media {
+        &self.media
+    }
+
+    /// The session of terminal `id`, following its log from now on.
+    pub fn open(self: &Arc<Self>, id: &str, cwd: &str, wanted: Wanted) -> Arc<Session> {
+        let mut sessions = self.sessions.lock().unwrap();
+        if let Some(session) = sessions.get(id) {
+            return session.clone();
+        }
+        let session = Arc::new(Session {
+            id: id.into(),
+            cwd: cwd.into(),
+            wanted,
+            pty: self.pty.clone(),
+            state: Mutex::new(State::default()),
+            generation: AtomicU64::new(0),
+            changed: watch::channel(0).0,
+            replay: tokio::sync::Notify::new(),
+        });
+        sessions.insert(id.into(), session.clone());
+        tokio::spawn(follow(self.clone(), session.clone()));
+        session
+    }
+
+    /// Takes up the sessions the daemon already has, after a restart.
+    pub async fn resume(self: &Arc<Self>) -> Result<()> {
+        for terminal in self.pty.list_all().await? {
+            if terminal.acp {
+                self.open(&terminal.id, &terminal.cwd, Wanted::from(&terminal));
+            }
+        }
+        Ok(())
+    }
+
+    /// Drops the sessions of ended terminals once no view uses them.
+    /// Candidates are captured before asking the daemon, so a session created
+    /// meanwhile cannot be removed on an older list.
+    pub fn candidates(&self) -> Vec<String> {
+        self.sessions.lock().unwrap().keys().cloned().collect()
+    }
+
+    pub fn release_ended(&self, candidates: &[String], live: &[String]) {
+        self.sessions.lock().unwrap().retain(|id, session| {
+            !candidates.contains(id) || live.contains(id) || Arc::strong_count(session) > 2
+        });
+    }
+}
+
+impl Session {
+    /// The conversation, read under the lock.
+    pub fn read<T>(&self, read: impl FnOnce(&State) -> T) -> T {
+        read(&self.state.lock().unwrap())
+    }
+
+    pub fn generation(&self) -> u64 {
+        self.generation.load(Ordering::SeqCst)
+    }
+
+    pub fn subscribe(&self) -> watch::Receiver<u64> {
+        self.changed.subscribe()
+    }
+
+    pub fn contains_media(&self, media: &str) -> bool {
+        self.read(|state| state.contains_media(media))
+    }
+
+    async fn send(&self, messages: Vec<Value>) -> Result<()> {
+        for message in &messages {
+            if let Err(error) = self.pty.pipe_send(&self.id, message).await {
+                self.replay.notify_one();
+                return Err(error);
+            }
+        }
+        Ok(())
+    }
+
+    /// A message of the person, as content blocks.
+    pub async fn prompt(&self, blocks: Vec<Value>) -> Result<()> {
+        let message = self.state.lock().unwrap().prompt(blocks);
+        match message {
+            Some(message) => self.send(vec![message]).await,
+            None => anyhow::bail!("The agent is not ready yet"),
+        }
+    }
+
+    pub async fn choose(&self, index: usize) -> Result<()> {
+        let messages = self.state.lock().unwrap().choose(index);
+        match messages {
+            Some(messages) => self.answered(messages).await,
+            None => anyhow::bail!("There is nothing to choose"),
+        }
+    }
+
+    /// An answer the person wrote where a question offers `Other`.
+    pub async fn other(&self, index: usize, text: &str) -> Result<()> {
+        let messages = self.state.lock().unwrap().other(index, text);
+        match messages {
+            Some(messages) => self.answered(messages).await,
+            None => anyhow::bail!("There is no question to answer in words"),
+        }
+    }
+
+    pub async fn submit(&self) -> Result<()> {
+        let messages = self.state.lock().unwrap().submit();
+        match messages {
+            Some(messages) => self.answered(messages).await,
+            None => anyhow::bail!("There is nothing to submit"),
+        }
+    }
+
+    /// What a choice changed: the views see it at once, the agent hears of it
+    /// when the whole answer is ready.
+    async fn answered(&self, messages: Vec<Value>) -> Result<()> {
+        let version = self.state.lock().unwrap().version;
+        let _ = self.changed.send(version);
+        self.send(messages).await
+    }
+
+    /// The person chose a value for a setting of the session (model, effort).
+    pub async fn set_option(&self, id: &str, value: &str) -> Result<()> {
+        let message = {
+            let mut state = self.state.lock().unwrap();
+            if self.mode_is_fixed()
+                && state
+                    .config
+                    .iter()
+                    .any(|option| option.id == id && option.category == "mode")
+            {
+                anyhow::bail!("The mode of this session is set by the configuration");
+            }
+            state.set_config(id, value)
+        };
+        match message {
+            Some(message) => self.send(vec![message]).await,
+            None => anyhow::bail!("This session has no setting {id:?} with the value {value:?}"),
+        }
+    }
+
+    /// The person stops a terminal that works in the background.
+    pub async fn cancel_terminal(&self, id: &str) -> Result<()> {
+        let message = self.state.lock().unwrap().cancel_terminal(id);
+        match message {
+            Some(message) => self.send(vec![message]).await,
+            None => anyhow::bail!("That command cannot be stopped"),
+        }
+    }
+
+    /// The person stops a helper that the agent lets them stop.
+    pub async fn cancel_helper(&self, id: &str) -> Result<()> {
+        let message = self.state.lock().unwrap().cancel_helper(id);
+        match message {
+            Some(message) => self.send(vec![message]).await,
+            None => anyhow::bail!("That agent cannot be stopped"),
+        }
+    }
+
+    /// Whether the person may not change the mode of the session.
+    pub fn mode_is_fixed(&self) -> bool {
+        !self.wanted.mode.is_empty()
+    }
+
+    pub async fn set_mode(&self, mode: &str) -> Result<()> {
+        if self.mode_is_fixed() {
+            anyhow::bail!("The mode of this session is set by the configuration");
+        }
+        let message = self.state.lock().unwrap().set_mode(mode);
+        match message {
+            Some(message) => self.send(vec![message]).await,
+            None => anyhow::bail!("This session has no mode {mode:?}"),
+        }
+    }
+
+    pub async fn interrupt(&self) -> Result<()> {
+        let messages = self.state.lock().unwrap().interrupt();
+        self.send(messages).await
+    }
+}
+
+/// Follows the log of the session until its program ends.
+async fn follow(acp: Arc<Acp>, session: Arc<Session>) {
+    let mut offset = 0;
+    let mut wait = Duration::from_millis(200);
+    loop {
+        match read_log(&acp, &session, &mut offset).await {
+            Ok(Flow::Ended) => return,
+            // The daemon replaced itself, or a slow read was cut: attach again
+            // from where we are.
+            Ok(Flow::Cut) => wait = Duration::from_millis(200),
+            Err(e) => {
+                if format!("{e:#}").contains("no such terminal") {
+                    // It ended while nobody was reading.
+                    let mut state = session.state.lock().unwrap();
+                    state.apply(&serde_json::json!({"d": "exit"}), acp.media());
+                    let _ = session.changed.send(state.version);
+                    return;
+                }
+                tracing::warn!("acp {}: {e:#}", session.id);
+                wait = (wait * 2).min(Duration::from_secs(5));
+                // The state may be ahead of the log (a message taken but not
+                // sent). Read the whole log again, which is always right.
+                offset = 0;
+                let mut state = session.state.lock().unwrap();
+                *state = State::default();
+                session.generation.fetch_add(1, Ordering::SeqCst);
+                let _ = session.changed.send(0);
+            }
+        }
+        tokio::time::sleep(wait).await;
+    }
+}
+
+enum Flow {
+    Ended,
+    Cut,
+}
+
+async fn read_log(acp: &Acp, session: &Session, offset: &mut u64) -> Result<Flow> {
+    let mut log = session.pty.pipe_attach(&session.id, *offset).await?;
+    let mut pending: Vec<u8> = Vec::new();
+    // The conversation owes the agent nothing while the log is still being
+    // replayed: what it owed is in the log.
+    if *offset >= log.len {
+        drive(session).await?;
+    }
+    loop {
+        let frame = tokio::select! {
+            frame = read_frame(&mut log.stream) => frame?,
+            _ = session.replay.notified() => anyhow::bail!("rebuilding after a failed send"),
+        };
+        let Some((kind, data)) = frame else { break };
+
+        if kind != KIND_DATA {
+            continue;
+        }
+        pending.extend_from_slice(&data);
+        let mut ended = false;
+        {
+            let mut state = session.state.lock().unwrap();
+            while let Some(end) = pending.iter().position(|byte| *byte == b'\n') {
+                let line: Vec<u8> = pending.drain(..=end).collect();
+                // Reattach at the last complete record if the stream closes
+                // during a record split across several frames.
+                *offset += line.len() as u64;
+                match serde_json::from_slice::<Value>(&line) {
+                    Ok(record) => {
+                        state.apply(&record, acp.media());
+                        ended |= state.phase == Phase::Ended;
+                    }
+                    Err(e) => tracing::warn!("acp {}: bad log record: {e}", session.id),
+                }
+            }
+            let _ = session.changed.send(state.version);
+        }
+        if ended {
+            return Ok(Flow::Ended);
+        }
+        if *offset >= log.len {
+            drive(session).await?;
+        }
+    }
+    Ok(Flow::Cut)
+}
+
+/// Sends what the conversation owes the agent.
+async fn drive(session: &Session) -> Result<()> {
+    let due = {
+        let mut state = session.state.lock().unwrap();
+        let mut due = state.take_due(
+            &session.cwd,
+            env!("CARGO_PKG_VERSION"),
+            &session.wanted.mode,
+        );
+        due.extend(state.take_defaults(&session.wanted.model, &session.wanted.effort));
+        due
+    };
+    session.send(due).await
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::ptyd::{KIND_JSON, Response, write_frame, write_json};
+
+    #[tokio::test]
+    async fn a_failed_send_rebuilds_the_conversation_without_a_phantom_prompt() {
+        let path = std::env::temp_dir().join(format!("ce-replay-{}.sock", rand::random::<u64>()));
+        let listener = tokio::net::UnixListener::bind(&path).unwrap();
+        let server = tokio::spawn(async move {
+            let records = [
+                serde_json::json!({"d":"out","m":{"id":1,"method":"initialize"}}),
+                serde_json::json!({"d":"in","m":{"id":1,"result":{"protocolVersion":2}}}),
+                serde_json::json!({"d":"out","m":{"id":2,"method":"session/new"}}),
+                serde_json::json!({"d":"in","m":{"id":2,"result":{"sessionId":"s1"}}}),
+            ];
+            let log = records
+                .iter()
+                .map(|record| format!("{record}\n"))
+                .collect::<String>();
+            let mut attached = Vec::new();
+            loop {
+                let (mut stream, _) = listener.accept().await.unwrap();
+                let (_, bytes) = read_frame(&mut stream).await.unwrap().unwrap();
+                let request: Value = serde_json::from_slice(&bytes).unwrap();
+                if request["op"] == "pipe_attach" {
+                    assert_eq!(request["from"], 0);
+                    write_json(
+                        &mut stream,
+                        &Response {
+                            ok: true,
+                            len: Some(log.len() as u64),
+                            ..Default::default()
+                        },
+                    )
+                    .await
+                    .unwrap();
+                    write_frame(&mut stream, KIND_DATA, log.as_bytes())
+                        .await
+                        .unwrap();
+                    attached.push(stream);
+                } else {
+                    assert_eq!(request["op"], "pipe_send");
+                    write_json(
+                        &mut stream,
+                        &Response {
+                            ok: false,
+                            error: Some("send refused".into()),
+                            ..Default::default()
+                        },
+                    )
+                    .await
+                    .unwrap();
+                }
+            }
+        });
+        let pty = PtyClient::for_test(path.clone());
+        let acp = Acp::new(pty.clone());
+        let session = Arc::new(Session {
+            id: "test".into(),
+            cwd: "/".into(),
+            wanted: Wanted::default(),
+            pty,
+            state: Mutex::new(State::default()),
+            generation: AtomicU64::new(0),
+            changed: watch::channel(0).0,
+            replay: tokio::sync::Notify::new(),
+        });
+        let following = tokio::spawn(follow(acp, session.clone()));
+        tokio::time::timeout(Duration::from_secs(3), async {
+            while session.read(|state| state.phase) != Phase::Ready {
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+            assert!(
+                session
+                    .prompt(vec![serde_json::json!({"type":"text","text":"hello"})])
+                    .await
+                    .is_err()
+            );
+            while session.generation() == 0 || session.read(|state| state.phase) != Phase::Ready {
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+            session.read(|state| {
+                assert!(!state.working());
+                assert!(state.turns.is_empty());
+            });
+        })
+        .await
+        .unwrap();
+        following.abort();
+        server.abort();
+        std::fs::remove_file(path).unwrap();
+    }
+
+    #[tokio::test]
+    async fn a_cut_in_a_record_replays_it_from_its_start() {
+        let path = std::env::temp_dir().join(format!("ce-log-{}.sock", rand::random::<u64>()));
+        let listener = tokio::net::UnixListener::bind(&path).unwrap();
+        let pty = PtyClient::for_test(path.clone());
+        let acp = Acp::new(pty.clone());
+        let session = Session {
+            id: "test".into(),
+            cwd: "/".into(),
+            wanted: Wanted::default(),
+            pty,
+            state: Mutex::new(State::default()),
+            generation: AtomicU64::new(0),
+            changed: watch::channel(0).0,
+            replay: tokio::sync::Notify::new(),
+        };
+        let server = tokio::spawn(async move {
+            let record = b"{\"d\":\"exit\",\"code\":0}\n";
+            for cut in [true, false] {
+                let (mut stream, _) = listener.accept().await.unwrap();
+                let (kind, request) = read_frame(&mut stream).await.unwrap().unwrap();
+                assert_eq!(kind, KIND_JSON);
+                assert_eq!(
+                    serde_json::from_slice::<Value>(&request).unwrap()["from"],
+                    0
+                );
+                write_json(
+                    &mut stream,
+                    &Response {
+                        ok: true,
+                        len: Some(record.len() as u64),
+                        ..Default::default()
+                    },
+                )
+                .await
+                .unwrap();
+                write_frame(
+                    &mut stream,
+                    KIND_DATA,
+                    if cut { &record[..10] } else { record },
+                )
+                .await
+                .unwrap();
+            }
+        });
+        let mut offset = 0;
+        assert!(matches!(
+            read_log(&acp, &session, &mut offset).await.unwrap(),
+            Flow::Cut
+        ));
+        assert_eq!(offset, 0);
+        assert!(matches!(
+            read_log(&acp, &session, &mut offset).await.unwrap(),
+            Flow::Ended
+        ));
+        assert_eq!(session.read(|s| s.phase), Phase::Ended);
+        server.await.unwrap();
+        std::fs::remove_file(path).unwrap();
+    }
+}

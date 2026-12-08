@@ -4,6 +4,109 @@ What changed in each version, and what to do when upgrading. The documents in
 `docs/` describe the current version only; anything that depends on a
 particular version belongs here.
 
+## 0.4.0 - 2026-12-08
+
+### Upgrading
+
+- A page now keeps one WebSocket, `GET /api/ws`, with numbered channels for
+  terminals, conversations, folder changes, and the lists of sessions and
+  ports. The routes `GET /api/terminals/{id}/ws`, `GET /api/terminals/{id}/chat`
+  and `GET /api/fs/watch` are removed. A script that used them must open a
+  channel on `/api/ws` instead: see [docs/api.md](docs/api.md#the-websocket).
+  The page no longer polls the lists of sessions and ports; `GET /api/terminals`
+  and `GET /api/ports` remain.
+- The daemon protocol is now 6. A running daemon of protocol 2 to 5 (so the one
+  of 0.3.0) replaces itself and keeps its terminals; the state file it passes on
+  is version 2.
+- Commands are configuration only. Personal commands are gone: the page no
+  longer adds, edits or shows them, `PUT /api/buttons` and the `buttons` field
+  of `/api/me` are removed, and the files in `data_dir/users` are no longer
+  read (delete them, or move the commands they hold to `config.toml`).
+- A command now has a `mode`: `terminal` (the default), `chat` or `acp`.
+  `agent = true` still works and means `mode = "chat"`. 0.3.0 rejects `mode`:
+  to go back to it, remove `mode` from the commands of `config.toml`.
+- ACP sessions need an adapter on the machine that speaks ACP protocol 2;
+  codeenv does not ship one, and does not follow protocol 1. Use Claude's
+  adapter 0.115 or later and, for Codex, `@agentclientprotocol/codex-acp`. For
+  Claude Code, install
+  [`@agentclientprotocol/claude-agent-acp`](https://github.com/agentclientprotocol/claude-agent-acp)
+  and pin its version. See [docs/acp.md](docs/acp.md).
+
+### Added
+
+- One WebSocket per page for everything live: the page used to open a
+  WebSocket for each terminal, conversation and the file watcher, and to ask
+  the server for the lists of sessions and ports every few seconds. The server
+  now pushes the lists when they change. See
+  [docs/api.md](docs/api.md#the-websocket).
+- A command opens as a terminal, a terminal with the conversation view, or an
+  ACP session, chosen by `mode` in `[[buttons]]`.
+- ACP sessions (experimental): an agent that speaks the Agent Client Protocol
+  runs as a conversation without a terminal. The daemon keeps the agent and a
+  log of its messages, so the agent and its conversation survive restarts of
+  codeenv and of the daemon. The page shows:
+  - permission requests, with the plan or the diff the agent attaches;
+  - the agent's questions, as cards to answer with a click or in words;
+  - helper agents (sub-agents) under the call that started them, with their
+    report as its result; those that work in the background are also listed
+    under the conversation, with a Stop button, and not in the text
+    while they work (their call comes back in the text, with their report,
+    once they are done);
+  - the work that goes on in the background: the commands, with
+    their output, and the helpers, each with a Stop button when the agent
+    allows it, and an exact Working state given by the agent;
+  - the folder the agent was started in, discreetly at the top;
+  - the model and the effort, as lists, when the agent offers them (Claude and
+    Codex do);
+  - an agent's errors with their reason, not just "Internal error";
+  - the session's mode, the context used and the cost.
+  A session whose agent stopped stays, with its conversation, until it is
+  closed.
+- An ACP agent that asks for a login before opening a session (Codex) gets it
+  from the environment of its command (`CODEX_API_KEY`, `OPENAI_API_KEY`): see
+  [docs/acp.md](docs/acp.md#logging-in-to-the-agent).
+- `acp_model` and `acp_effort` on a command start its ACP sessions with a
+  model and an effort, which the person can change afterwards.
+- `acp_mode` on a command keeps its ACP sessions in a mode (for Claude,
+  `bypassPermissions`): it is asked when the session starts and the selector
+  is locked. The names of modes belong to each agent.
+- Closing the tab of a session asks whether to minimize it (it keeps running
+  and stays in the Sessions list) or to end it, for everyone. The Terminals
+  panel is now called Sessions, and "New terminal" is "New session": a command
+  can open more than a terminal.
+- `anywhere = false` on a command keeps it in its own `cwd`: the server ignores
+  any other folder, and it no longer appears in the menu of a folder. Commands
+  can have a `description`.
+- With nothing open, the main area shows the commands as cards (their
+  description, never the command line). The first visit of a browser starts a
+  guided tour of the page, with bubbles that point at the commands, files,
+  sessions, ports and tabs; it can be skipped, and the **?** button of the top
+  bar starts it again. "New" (the `+` and `Alt+Shift+T`) asks which command to
+  start.
+- The right-click menu of a folder lists the commands that can run there and
+  no longer has "Open terminal here".
+- The tab of a session shows the command that started it under its name.
+- An ACP session that is starting, or that cannot start (a login is missing,
+  for example), says so in the middle of the conversation instead of showing
+  an empty page with a small line of text below.
+- The text of conversations (the conversation view too) is larger by default,
+  and **A−** / **A+** change its size. The browser keeps the choice.
+- `tools/browser/acp.cjs` checks the ACP page with a stand-in agent, in Chrome
+  or, with `BROWSER=webkit`, in Safari's engine.
+
+### Fixed
+
+- A terminal daemon that replaced itself could, rarely, leave at once without a
+  word, because it took its lock a few milliseconds before the previous image
+  let go of it, and the terminals were then gone. It now waits for the lock when
+  it replaces another daemon, and says so if it never gets it.
+- The tab strip no longer shows a vertical scrollbar on systems that always
+  display scrollbars.
+- Renaming a session no longer ends by itself a few seconds later, and the
+  lists of sessions and ports are drawn again only when they changed, so a
+  click that began just before a refresh is not lost and a button armed to
+  confirm stays armed.
+
 ## 0.3.0 - 2026-11-27
 
 ### Upgrading

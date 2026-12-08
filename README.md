@@ -21,9 +21,9 @@ includes the web interface.
 - **Transfers**: drag and drop files and folders to upload them, download
   folders as ZIP archives, and preview images and PDFs.
 - **Commands**: buttons that run a command in a new terminal. A session ends
-  with its command: quitting the program closes the terminal. Users can run
-  only the configured commands; admins can also open a plain shell and add
-  their own. `{name}` in a command becomes the name given at launch, for
+  with its command: quitting the program closes the terminal. Commands are set
+  in the configuration, and users can run only those; admins can also open a
+  plain shell. `{name}` in a command becomes the name given at launch, for
   example `claude --name {name}`.
 - **Port forwarding**: access local servers through separate subdomains,
   including WebSockets. Terminal links to `localhost` use forwarding when
@@ -31,13 +31,17 @@ includes the web interface.
 - **Conversation view** (experimental, off by default): shows what a coding
   agent says and does as a chat, with its questions, pictures, and
   permission prompts, next to the terminal. See [docs/chat.md](docs/chat.md).
+- **ACP sessions** (experimental): an agent that speaks the Agent Client Protocol
+  version 2 (the Claude and Codex adapters) runs as a conversation without a
+  terminal, kept by the daemon across restarts. It shows permissions,
+  questions, sub-agents and background commands (each can be stopped), and
+  lists for the model and the effort. See [docs/acp.md](docs/acp.md).
 - **Mobile**: a collapsible sidebar and extra terminal keys.
 
 Terminals are shared: every user sees them by name and can attach to, rename,
 or end them. Users listed in `admins` can also keep a terminal private, open a
-shell, run commands marked `admin = true`, and save personal commands. Closing
-a tab only hides it; the terminal runs until someone ends it from the list or
-its command exits. All users share the service's Unix account.
+shell and run commands marked `admin = true`. Closing
+a tab offers to minimize or end the session; minimizing leaves it running. All users share the service's Unix account.
 
 ## Installation
 
@@ -67,15 +71,19 @@ Click a file to open it; double-click to focus the editor. Double-click a
 folder to open a terminal. Drag a file from the explorer into a terminal to
 insert its path.
 
-Closing a **terminal tab inside codeenv** keeps its process running, as does
-closing the browser tab. Reopen it from the terminal panel, or use **End
-terminal** there to stop it.
+Closing the tab of a session asks what you want: **Minimize** hides the tab
+and the session keeps running (as it does when you close the browser tab);
+reopen it from the Sessions panel. **End session** stops it, for everyone who
+has access to it. With nothing open, the main area shows the commands as
+cards. The first visit of a browser starts a guided tour of the page, with
+bubbles that point at the commands, files, sessions, ports and tabs; it can be
+skipped, and the **?** button in the top bar starts it again.
 
 | Shortcut | Action |
 |---|---|
-| `Alt+Shift+T` | New terminal in the selected folder (users who are not admins pick a command) |
+| `Alt+Shift+T` | New session: pick a command |
 | `Alt+Shift+P` or `⌘K` on Mac | Command palette and file search |
-| `Alt+Shift+W` | Close the tab |
+| `Alt+Shift+W` | Close the tab (asks whether to minimize or end a session) |
 | `Alt+Shift+←/→` or `Alt+Shift+1…9` | Switch tabs |
 | `Alt+Shift+F` | Search file contents |
 | `Alt+Shift+E` | Focus the explorer |
@@ -124,10 +132,10 @@ is built separately: run `npm ci && npm run build` in `tools/codemirror/`.
 |---|---|
 | `src/main.rs`, `config.rs` | Startup and configuration |
 | `src/auth.rs`, `api.rs`, `assets.rs` | Authentication, API, and web assets |
-| `src/ptyd.rs`, `pty.rs`, `terminal.rs` | Terminal daemon, client, and WebSocket bridge |
+| `src/ptyd.rs`, `pty.rs`, `terminal.rs` | Terminal daemon, client, and terminal bridge |
+| `src/mux.rs`, `watch.rs` | The page's one WebSocket (channels), and folder changes |
 | `src/files.rs`, `transfer.rs`, `search.rs` | Files, transfers, and search |
 | `src/proxy.rs`, `ports.rs`, `procinfo.rs` | Port forwarding and process information |
-| `src/store.rs` | Personal commands stored as JSON |
 | `src/chat/` | Experimental conversation view: gateway, agent adapters, common format |
 | `web/` | Interface; third-party libraries are in `web/vendor/` |
 

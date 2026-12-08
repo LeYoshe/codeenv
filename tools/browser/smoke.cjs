@@ -9,6 +9,7 @@ const { chromium } = require('playwright');
 const binary = process.env.CODEENV_BINARY || path.resolve(__dirname, '../../target/debug/codeenv');
 const version = execFileSync(binary, ['--version'], { encoding: 'utf8' }).trim().split(' ').at(-1);
 const protocol = Number(require('node:fs').readFileSync(path.resolve(__dirname, '../../src/ptyd.rs'), 'utf8').match(/pub const PROTOCOL: u32 = (\d+)/)[1]);
+const quiet = require('./quiet.cjs');
 const sleep = ms => new Promise(r => setTimeout(r, ms));
 const children = [];
 let browser, mock;
@@ -92,13 +93,12 @@ const json = obj => frame(1, JSON.stringify(obj));
   let server = start(['-c', config]);
   await ready(url, server);
   browser = await chromium.launch({ executablePath: process.env.CHROME_PATH, headless: true });
-  const page = await browser.newPage();
+  const page = await quiet(browser);
   const errors = [];
   page.on('pageerror', e => errors.push(e.message));
   await page.goto(url);
   const output = await page.evaluate(async () => new Promise((resolve, reject) => {
-    const ws = new WebSocket(`ws://${location.host}/api/terminals/test/ws`);
-    ws.binaryType = 'arraybuffer';
+    const ws = mux.channel('terminal', { id: 'test', cols: 80, rows: 24 });
     const deadline = setTimeout(() => reject(new Error('fragmented frame lost')), 5000);
     let timer;
     ws.onopen = () => { timer = setInterval(() => ws.send(new Uint8Array([97])), 10); };
@@ -119,12 +119,12 @@ const json = obj => frame(1, JSON.stringify(obj));
   }
   server = start(['-c', config]); await ready(url, server);
   await require('./chat-check.cjs')(browser, url);
-  const ui = await browser.newPage();
+  const ui = await quiet(browser);
   ui.on('pageerror', e => errors.push(e.message));
   await ui.goto(url);
   assert.equal(await ui.locator('html').getAttribute('lang'), 'en');
   assert.equal(await ui.locator('#buttons').getAttribute('aria-label'), 'Commands');
-  assert.equal(await ui.locator('#empty-new').textContent(), 'New terminal');
+  assert.equal(await ui.locator('#home-commands h2').textContent(), 'Commands');
   const missingTerminal = await ui.evaluate(async () => {
     const response = await fetch('/api/terminals/missing', { method: 'DELETE' });
     return { status: response.status, body: await response.json() };
@@ -176,8 +176,7 @@ const json = obj => frame(1, JSON.stringify(obj));
   await ui.keyboard.type("printf 'CODEENV_SMOKE\\n'");
   await ui.locator('.view.active .xterm-helper-textarea').press('Enter');
   await ui.evaluate(async id => new Promise((resolve, reject) => {
-    const ws = new WebSocket(`ws://${location.host}/api/terminals/${id}/ws`);
-    ws.binaryType = 'arraybuffer';
+    const ws = mux.channel('terminal', { id, cols: 80, rows: 24 });
     let output = '';
     const timeout = setTimeout(() => { ws.close(); reject(new Error('snapshot missing expected output')); }, 5000);
     ws.onmessage = e => {
@@ -190,8 +189,7 @@ const json = obj => frame(1, JSON.stringify(obj));
   await ui.reload();
   await ui.locator('.tab.active:not(.connecting)').waitFor();
   await ui.evaluate(async id => new Promise((resolve, reject) => {
-    const ws = new WebSocket(`ws://${location.host}/api/terminals/${id}/ws`);
-    ws.binaryType = 'arraybuffer';
+    const ws = mux.channel('terminal', { id, cols: 80, rows: 24 });
     let output = '';
     const timeout = setTimeout(() => { ws.close(); reject(new Error('snapshot missing expected output')); }, 5000);
     ws.onmessage = e => {
@@ -200,6 +198,28 @@ const json = obj => frame(1, JSON.stringify(obj));
     };
   }), term.id);
   console.log('PASS shell and screen survive a web-server restart');
+
+  // Replacing ptyd ends its streams, but the terminal's tab and shell survive.
+  const upgraded = start(['ptyd-upgrade', '--socket', path.join(data, 'ptyd.sock')]);
+  await new Promise((resolve, reject) => upgraded.once('exit', code => code === 0 ? resolve() : reject(new Error(upgraded.log))));
+  await sleep(1500);
+  assert.equal(await ui.locator('.tab.active .t-title').textContent(), 'Smoke');
+  await ui.locator('.tab.active:not(.connecting)').waitFor();
+  await ui.locator('.view.active .xterm-helper-textarea').focus();
+  await ui.keyboard.type("printf '%s%s\\n' AFTER_ UPGRADE");
+  await ui.locator('.view.active .xterm-helper-textarea').press('Enter');
+  await ui.evaluate(async id => new Promise((resolve, reject) => {
+    const channel = mux.channel('terminal', { id });
+    let output = '';
+    const timeout = setTimeout(() => { channel.close(); reject(new Error('shell did not answer after upgrade')); }, 5000);
+    channel.onmessage = event => {
+      if (typeof event.data !== 'string') output += new TextDecoder().decode(event.data);
+      if (output.includes('AFTER_UPGRADE')) { clearTimeout(timeout); channel.close(); resolve(); }
+    };
+  }), term.id);
+  console.log('PASS terminal tab reconnects after a daemon upgrade');
+  await require('./layout-check.cjs')(browser, url);
+
 
   const checks = await ui.evaluate(async () => {
     const send = async (method, route, body) => {

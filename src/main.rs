@@ -130,7 +130,7 @@ async fn main() -> Result<()> {
                 .unwrap_or_else(|_| "codeenv=info".into()),
         )
         .init();
-    rustls::crypto::ring::default_provider()
+    rustls::crypto::aws_lc_rs::default_provider()
         .install_default()
         .map_err(|_| anyhow::anyhow!("installing rustls crypto provider"))?;
 

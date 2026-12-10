@@ -279,7 +279,7 @@ fn is_same_origin(headers: &HeaderMap) -> bool {
 
 #[cfg(test)]
 pub(crate) async fn test_auth() -> Auth {
-    rustls::crypto::ring::default_provider()
+    rustls::crypto::aws_lc_rs::default_provider()
         .install_default()
         .ok();
     let verifier = AccessVerifier::new("tests", vec!["codeenv-tests".into()]).unwrap();
@@ -320,7 +320,7 @@ mod tests {
 
     #[tokio::test]
     async fn access_jwt() {
-        rustls::crypto::ring::default_provider()
+        rustls::crypto::aws_lc_rs::default_provider()
             .install_default()
             .ok();
         let verifier = AccessVerifier::new("myteam", vec!["aud1".into(), "aud2".into()]).unwrap();

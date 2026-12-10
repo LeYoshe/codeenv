@@ -4,6 +4,14 @@ What changed in each version, and what to do when upgrading. The documents in
 `docs/` describe the current version only; anything that depends on a
 particular version belongs here.
 
+## Unreleased
+
+### Changed
+
+- TLS now uses `aws-lc-rs` instead of `ring`, which rustls 0.23.48 deprecates for
+  lacking post-quantum key exchange. `aws-lc-rs` was already built for the
+  JWT checks, so no new dependency is added.
+
 ## 0.5.0 - 2026-12-10
 
 ### Upgrading

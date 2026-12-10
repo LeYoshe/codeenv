@@ -32,7 +32,7 @@ impl Drop for Server {
 impl Server {
     async fn start(dir: &Path, port: u16) -> Server {
         // Normally installed at startup, before the first HTTP client is built.
-        let _ = rustls::crypto::ring::default_provider().install_default();
+        let _ = rustls::crypto::aws_lc_rs::default_provider().install_default();
         let agent = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/support/acp_agent.py");
         let config = dir.join("config.toml");
         std::fs::write(

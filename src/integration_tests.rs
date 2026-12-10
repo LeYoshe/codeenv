@@ -1230,3 +1230,38 @@ async fn the_ports_are_pushed_when_the_channel_opens() {
             .all(|port| port["port"].is_u64() && port.get("url").is_some())
     );
 }
+
+#[tokio::test]
+async fn session_lists_do_not_expose_agent_credentials() {
+    let workspace = Workspace::new();
+    let mut info = terminal("aaaaaaaaaaaa", "alice@example.com", true);
+    info["acp_mcp"] = json!("MCP_SECRET");
+    info["acp_providers"] = json!("PROVIDER_SECRET");
+    let _daemon = FakeDaemon::start(&workspace, vec![info]);
+    let app = app(&workspace).await;
+    // The server still needs the settings when it resumes the agent.
+    let internal = app.pty.list_all().await.unwrap();
+    assert_eq!(internal[0].acp_mcp, "MCP_SECRET");
+    assert_eq!(internal[0].acp_providers, "PROVIDER_SECRET");
+    let server = Server::start(router(app)).await;
+    let response: Value = request(&server, reqwest::Method::GET, "/api/terminals")
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert!(response[0].get("acp_mcp").is_none(), "{response}");
+    assert!(response[0].get("acp_providers").is_none(), "{response}");
+    let mut mux = mux_connect(&server).await;
+    mux.open_ok(1, "sessions", json!({})).await;
+    let response = mux.message(1).await;
+    assert!(
+        response["terminals"][0].get("acp_mcp").is_none(),
+        "{response}"
+    );
+    assert!(
+        response["terminals"][0].get("acp_providers").is_none(),
+        "{response}"
+    );
+}

@@ -114,9 +114,10 @@ agent allows it.
 - The questions the agent asks with its question tool, as cards in the
   conversation: pick an option, tick several, or write an answer. The agent
   sends them as a form (`elicitation/create`), which codeenv shows one
-  question at a time and returns whole. Other forms (text fields, links to
-  open) are cancelled. If codeenv restarts while a question waits, the answers
-  given so far are asked again.
+  question at a time and returns whole. Unsupported form fields, such as
+  unrestricted text fields, are cancelled. URL requests are handled separately
+  for sign-in (see below). If codeenv restarts while a question waits, the
+  answers given so far are asked again.
 - Helper agents (sub-agents). A helper is a session of its own, announced by
   the agent (`subagent_update`), with its instructions and its report as
   messages between the sessions. The page keeps it under a call in the
@@ -318,7 +319,7 @@ What a session does, by where it comes from. The protocol is the one of
 
 ## Limits
 
-- codeenv offers the agent nothing in return but forms for its questions: no
+- codeenv offers the agent forms and web links for its questions and sign-in: no
   file access and no terminals of its own. The agent uses its own tools, with the permissions of the
   service's Unix account, like any program started here.
 - A session has no terminal. A command that exists only in an agent's text

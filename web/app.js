@@ -1124,6 +1124,7 @@
     const resumable = state.terms.filter((terminal) => !state.views.has(terminal.id) && (terminal.button || "") === (button?.name || ""));
     $("#session-resume").hidden = !resumable.length;
     let result = null;
+    let active = true;
     const finish = (value) => {
       result = value;
       dialog.close();
@@ -1141,6 +1142,7 @@
     const submitButton = form.querySelector(".primary-btn");
     let picked = null; // { id, title, held, held_by }
     let listed = false;
+    earlierList.replaceChildren();
     const refresh = () => {
       const browsing = !pane.hidden;
       startNew.setAttribute("aria-checked", String(!browsing));
@@ -1170,14 +1172,16 @@
         listed = true;
         earlierList.replaceChildren(element("li", { class: "loading" }, element("span", { class: "spin" }), "Looking for earlier conversations…"));
         api("GET", `/api/acp/sessions?${new URLSearchParams({ command: button.id, cwd })}`).then((found) => {
-          if (!dialog.open) return;
+          if (!active || !dialog.open) return;
+          if (found.error) throw new Error(found.error);
           earlierList.replaceChildren(...(found.sessions.length
             ? found.sessions.map((conversation) => earlierItem(conversation, conversation.title || "Untitled", [agoText(conversation.updated_at), conversation.held ? "open now" : ""].filter(Boolean).join(" · ")))
             : [element("li", { class: "loading" }, "No earlier conversation in this folder.")]));
           refresh();
-        }).catch(() => {
+        }).catch((error) => {
+          if (!active || !dialog.open) return;
           listed = false;
-          earlierList.replaceChildren(element("li", { class: "loading" }, "The list could not be read."));
+          earlierList.replaceChildren(element("li", { class: "loading" }, `The list could not be read: ${error.message}`));
         });
       }
     };
@@ -1213,7 +1217,7 @@
     };
     $("#session-cancel").onclick = () => dialog.close();
     return new Promise((resolve) => {
-      dialog.addEventListener("close", () => resolve(result), { once: true });
+      dialog.addEventListener("close", () => { active = false; resolve(result); }, { once: true });
       dialog.showModal();
       label.focus();
       label.select();
@@ -3159,6 +3163,7 @@
       document.body.classList.toggle("tabs-folded", folded);
       $("#tabs-fold").setAttribute("aria-expanded", String(!folded));
       $("#tabs-fold").title = folded ? "Show the tabs" : "Hide the tabs";
+      $("#tabs-fold").setAttribute("aria-label", $("#tabs-fold").title);
       store.set("tabsFolded", folded);
     };
     $("#tabs-fold").onclick = () => foldTabs(!document.body.classList.contains("tabs-folded"));

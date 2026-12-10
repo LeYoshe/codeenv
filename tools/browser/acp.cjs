@@ -61,6 +61,7 @@ async function waitFor(check, child, what) {
 
   // SCROLLBARS=1 keeps the scrollbars that some systems always show.
   browser = await engine.launch({ executablePath: process.env.BROWSER ? undefined : process.env.CHROME_PATH, headless: true, ignoreDefaultArgs: process.env.SCROLLBARS ? ['--hide-scrollbars'] : undefined });
+  await require('./acp-ui.cjs')(browser, url);
   const page = await quiet(browser, { viewport: { width: 1280, height: 800 } });
   // Counts the WebSockets the page opens: it must keep one.
   await page.context().addInitScript(() => {
@@ -737,6 +738,28 @@ async function waitFor(check, child, what) {
   await box.press('Escape');
   assert.equal(await page.locator('.view.active .chat-slash').isHidden(), true);
   await box.fill('');
+  // A slow listing from a closed dialog must not overwrite the next command's list.
+  let oldListing;
+  let listingCount = 0;
+  await page.route('**/api/acp/sessions?*', async route => {
+    if (++listingCount === 1) { oldListing = route; return; }
+    await route.fulfill({ json: { sessions: [{ id: 'current', title: 'Current command', updated_at: '', held: false }], error: null } });
+  });
+  await startCommand(page, 'Fake agent');
+  await page.locator('#session-start-earlier').click();
+  for (let attempt = 0; !oldListing && attempt < 100; attempt++) await pause(20);
+  assert.ok(oldListing, 'the first listing was requested');
+  await page.locator('#session-cancel').click();
+  await startCommand(page, 'Pinned agent');
+  await page.locator('#session-start-earlier').click();
+  await page.locator('#session-earlier-list .title', { hasText: 'Current command' }).waitFor();
+  await oldListing.fulfill({ json: { sessions: [{ id: 'stale', title: 'Previous command', updated_at: '', held: false }], error: null } });
+  await pause(150);
+  assert.deepEqual(await page.locator('#session-earlier-list .title').allTextContents(), ['Current command']);
+  await page.locator('#session-earlier-list li[role=radio]').click();
+  assert.equal(await page.locator('#session-form .primary-btn').isEnabled(), true);
+  await page.locator('#session-cancel').click();
+  await page.unroute('**/api/acp/sessions?*');
   // Starting from an earlier conversation of the agent: listed in the dialog,
   // taken up with its history, and copied when a session here already holds it.
   await startCommand(page, 'Fake agent');

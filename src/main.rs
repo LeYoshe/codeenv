@@ -81,7 +81,6 @@ pub struct App {
     pub proxy: proxy::HttpClient,
     pub own_port: u16,
     pub data_dir: PathBuf,
-    /// The experimental conversation view, when enabled.
     /// Agents that speak ACP: their conversations.
     pub acp: Arc<acp::Acp>,
 }

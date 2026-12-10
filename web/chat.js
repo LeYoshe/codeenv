@@ -72,9 +72,9 @@
     const feed = element("div", { class: "chat-feed", role: "log", "aria-live": "polite" });
     // The status line: what the agent does, and on the right the cost and the two
     // quiet buttons for the background work (kept in place, so a click is not lost).
-    const taskButton = (kind, label, icon) => element("button", { type: "button", class: `chat-taskbutton kind-${kind}`, hidden: true, "data-kind": kind, "aria-expanded": "false", title: label, "aria-label": label, onclick: () => toggleKind(kind) });
-    const historyButton = taskButton("agent", "Helper agents: what works and what ended", "agent");
-    const commandsButton = taskButton("terminal", "Commands that go on in the background", "shell");
+    const taskButton = (kind, label) => element("button", { type: "button", class: `chat-taskbutton kind-${kind}`, hidden: true, "data-kind": kind, "aria-expanded": "false", title: label, "aria-label": label, onclick: () => toggleKind(kind) });
+    const historyButton = taskButton("agent", "Helper agents: what works and what ended");
+    const commandsButton = taskButton("terminal", "Commands that go on in the background");
     const statusText = element("span", { class: "chat-status-text" });
     const usageSpan = element("span", { class: "chat-usage", hidden: true, title: "Context used, what the last answer read (↑) and wrote (↓), and the cost, as the agent reports them" });
     const status = element("div", { class: "chat-status" }, statusText, element("span", { class: "chat-statusright" }, usageSpan, historyButton, commandsButton));
@@ -922,10 +922,7 @@
         if (conversation.notice) nodes.push(element("div", { class: "chat-empty error" }, svg("warn"), element("p", { class: "chat-empty-notice" }, conversation.notice)));
         else if (!conversation.ready) nodes.push(element("div", { class: "chat-empty" }, spinner(), element("p", {}, "Starting the agent…")));
         else nodes.push(element("div", { class: "chat-empty" }, svg("chat"), element("p", {}, "Write a message to start.")));
-      } else if (!nodes.length) {
-        nodes.push(element("div", { class: "chat-empty" }, svg("chat"),
-          element("p", {}, "No conversation yet."),
-          element("p", { class: "muted" }, "Start an agent in this terminal (for example claude) and write to it here. Agents started before the view was enabled are not connected to it.")));
+
       }
       const restore = preserveControls(feed);
       reconcile(feed, nodes);

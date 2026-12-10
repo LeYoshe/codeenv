@@ -136,6 +136,9 @@ async function waitFor(check, child) {
   assert.deepEqual(errors, []);
   const edited = await fs.readFile(serverFile, 'utf8');
   assert(edited.includes('"""Return a friendly greeting for name."""'), 'the demo must actually edit the file');
+  const testOutput = await demo.locator('.chat-feed .step', { hasText: 'python3 -m unittest -v' }).locator('pre.out').textContent();
+  assert.match(testOutput, /Ran 2 tests/);
+  assert.match(testOutput, /\bOK\b/);
   const video = demo.video();
   await recording.close();
   await video.saveAs(path.join(media, 'demo.webm'));

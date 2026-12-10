@@ -271,9 +271,8 @@ pub struct AuthStatus {
     pub account: String,
 }
 
-/// A way to log in to the agent. Only the ones that read the environment of
-/// the agent's own process can be tried by this client: the others need a
-/// person with a browser or the agent's own tools.
+/// A way to log in to the agent: environment methods are tried automatically,
+/// and agent methods are offered to the person.
 #[derive(Debug, Clone, PartialEq)]
 struct AuthMethod {
     id: String,
@@ -946,7 +945,9 @@ impl State {
             },
             Sent::Provider => match failure {
                 None => {
-                    if !self.sent.values().any(|kind| *kind == Sent::Provider) {
+                    if self.phase == Phase::Configuring
+                        && !self.sent.values().any(|kind| *kind == Sent::Provider)
+                    {
                         self.phase = Phase::NeedSession;
                     }
                 }
@@ -1267,7 +1268,9 @@ impl State {
                     "providers/set" => {
                         self.sent.insert(number, Sent::Provider);
                         self.providers_sent = true;
-                        self.phase = Phase::Configuring;
+                        if self.phase != Phase::Failed {
+                            self.phase = Phase::Configuring;
+                        }
                     }
                     // The person signing in, in a session that is open.
                     "auth/login"
@@ -1639,8 +1642,8 @@ impl State {
                 self.phase = Phase::Initializing;
                 due.push(json!({
                     "jsonrpc": "2.0", "id": id, "method": "initialize",
-                    // Nothing is offered but forms, for the questions the agent
-                    // asks: it uses its own tools.
+                    // Forms and links for questions and sign-in; the agent uses
+                    // its own tools.
                     "params": {
                         "protocolVersion": 2,
                         "info": {"name": "codeenv", "version": version},
@@ -1801,7 +1804,7 @@ impl State {
         let id = self.allocate(Sent::Login);
         let mut params = json!({"methodId": method});
         if let Some(secret) = secret {
-            // The key is the agent's to keep: it is not stored here.
+            // The daemon logs this request, including the key, in its private log.
             params["_meta"] = json!({ method: {"apiKey": secret} });
         }
         Some(json!({
@@ -1823,7 +1826,8 @@ impl State {
     /// Whether the agent says it is signed out, or cannot start before the
     /// person signs in.
     pub fn signed_out(&self) -> bool {
-        self.phase == Phase::SignedOut || self.auth.as_ref().is_some_and(|auth| !auth.signed_in)
+        matches!(self.phase, Phase::SignedOut | Phase::Authenticating)
+            || self.auth.as_ref().is_some_and(|auth| !auth.signed_in)
     }
 
     /// The ways to sign in offered to the person, when the agent says it is not.
@@ -1849,8 +1853,7 @@ impl State {
     /// The person picked option `index` of the permission menu.
     pub fn choose(&mut self, index: usize) -> Option<Vec<Value>> {
         if let Some(form) = self.elicitation.as_mut().filter(|form| !form.answered) {
-            let replies = form.choose(index);
-            return replies;
+            return form.choose(index);
         }
         let permission = self.permission.as_mut().filter(|p| !p.answered)?;
         let option = permission.options.get(index)?;
@@ -2320,6 +2323,34 @@ mod tests {
         assert!(state.notice.unwrap().contains("Unknown provider"));
     }
 
+    #[test]
+    fn a_provider_failure_is_not_cleared_by_another_providers_success() {
+        for interleaved in [false, true] {
+            let (mut state, media) = initialized(&Opening::New);
+            state.providers_supported = true;
+            state.providers = vec![
+                json!({"providerId":"first"}),
+                json!({"providerId":"second"}),
+            ];
+            let due = state.take_due("/work", "1", "", &Opening::New);
+            state.apply(&out(due[0].clone()), &media);
+            if !interleaved {
+                state.apply(&out(due[1].clone()), &media);
+            }
+            state.apply(
+                &incoming(json!({"id":due[0]["id"],"error":{"code":-32602,"message":"Refused"}})),
+                &media,
+            );
+            // The first refusal can precede the second outgoing request in the log.
+            if interleaved {
+                state.apply(&out(due[1].clone()), &media);
+            }
+            state.apply(&incoming(json!({"id":due[1]["id"],"result":{}})), &media);
+            assert_eq!(state.phase, Phase::Failed);
+            assert!(state.take_due("/work", "1", "", &Opening::New).is_empty());
+        }
+    }
+
     /// A page the agent asks the person to open, as Codex does for a sign-in.
     fn page_request() -> Value {
         json!({"jsonrpc":"2.0","id":0,"method":"elicitation/create","params":{
@@ -2522,6 +2553,35 @@ mod tests {
         );
         assert_eq!(state.phase, Phase::NeedSession);
         assert!(state.login_error.is_none());
+    }
+
+    #[test]
+    fn a_failed_login_before_opening_can_be_retried_without_an_auth_status() {
+        let (mut state, media) = initialized(&Opening::New);
+        state.auth_methods = vec![AuthMethod::parse(
+            &json!({"methodId":"device", "type":"agent", "name":"Device code"}),
+        )];
+        let opening = state.take_due("/work", "1", "", &Opening::New);
+        state.apply(&out(opening[0].clone()), &media);
+        state.apply(&incoming(json!({"id":opening[0]["id"],"error":{"code":-32000,"message":"Authentication required"}})), &media);
+        let login = state.login("device", None).unwrap();
+        state.apply(&out(login.clone()), &media);
+        assert_eq!(state.phase, Phase::Authenticating);
+        assert_eq!(
+            state.login_methods().len(),
+            1,
+            "a new code can be requested while waiting"
+        );
+        state.apply(
+            &incoming(json!({"id":login["id"],"error":{"code":-32603,"message":"Code expired"}})),
+            &media,
+        );
+        assert_eq!(state.phase, Phase::SignedOut);
+        assert_eq!(state.login_error.as_deref(), Some("Code expired"));
+        let retry = state.login("device", None).unwrap();
+        state.apply(&out(retry.clone()), &media);
+        state.apply(&incoming(json!({"id":retry["id"],"result":{}})), &media);
+        assert_eq!(state.phase, Phase::NeedSession);
     }
 
     #[test]
@@ -3134,7 +3194,7 @@ mod tests {
     }
 
     #[test]
-    fn the_client_offers_forms_and_nothing_else() {
+    fn the_client_offers_forms_and_links_but_no_tools() {
         let mut state = State::default();
         let due = state.take_due("/work", "1", "", &Opening::New);
         assert_eq!(

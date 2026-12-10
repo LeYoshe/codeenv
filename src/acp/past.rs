@@ -30,26 +30,76 @@ pub struct Past {
 /// The conversations of the agent that `command` starts, in `cwd`, the latest
 /// first. An agent that keeps none, or that does not speak protocol 2, gives
 /// an error: the person starts a new conversation then.
-pub async fn list(command: &str, cwd: &Path, version: &str) -> Result<Vec<Past>> {
-    tokio::time::timeout(TIMEOUT, ask(command, cwd, version))
+pub async fn list(
+    shell: &str,
+    command: &str,
+    cwd: &Path,
+    user: &str,
+    version: &str,
+) -> Result<Vec<Past>> {
+    tokio::time::timeout(TIMEOUT, ask(shell, command, cwd, user, version))
         .await
         .context("the agent did not answer in time")?
 }
 
-async fn ask(command: &str, cwd: &Path, version: &str) -> Result<Vec<Past>> {
-    let mut child: Child = Command::new("sh")
-        .arg("-c")
-        .arg(command)
-        .current_dir(cwd)
-        .stdin(Stdio::piped())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::null())
-        // The process ends with the question, whatever the way out.
-        .kill_on_drop(true)
-        .spawn()
-        .context("the agent did not start")?;
-    let mut input = child.stdin.take().context("no input")?;
-    let mut output = BufReader::new(child.stdout.take().context("no output")?).lines();
+/// Keep the process unreaped until its group has been stopped, including when
+/// a timeout drops the request future. Killing only the shell leaves agents
+/// and their helpers running.
+struct ListingProcess(Child);
+
+impl Drop for ListingProcess {
+    fn drop(&mut self) {
+        if let Some(pid) = self.0.id() {
+            // SAFETY: this child started its own process group and has not been reaped.
+            unsafe {
+                libc::kill(-(pid as libc::pid_t), libc::SIGKILL);
+            }
+        }
+    }
+}
+
+async fn ask(
+    shell: &str,
+    command: &str,
+    cwd: &Path,
+    user: &str,
+    version: &str,
+) -> Result<Vec<Past>> {
+    // Match pipe sessions: the configured shell loads its startup files, but
+    // service credentials are not inherited by a user-started command.
+    let mut process = Command::new(shell);
+    process.env_clear();
+    for (key, value) in std::env::vars_os() {
+        if key
+            .to_str()
+            .is_some_and(|key| crate::ptyd::ENV_ALLOW.contains(&key) || key.starts_with("LC_"))
+        {
+            process.env(key, value);
+        }
+    }
+    process
+        .env("TERM", "xterm-256color")
+        .env("COLORTERM", "truecolor")
+        .env("CODEENV", "1")
+        .env("CODEENV_USER", user);
+    let mut child = ListingProcess(
+        process
+            .args(["-l", "-i", "-c"])
+            // Disable job control after startup files, so pipelines and helpers
+            // stay in the group that the listing cleans up.
+            .arg(format!("set +m\n{command}"))
+            .current_dir(cwd)
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::null())
+            // The process ends with the question, whatever the way out.
+            .process_group(0)
+            .kill_on_drop(true)
+            .spawn()
+            .context("the agent did not start")?,
+    );
+    let mut input = child.0.stdin.take().context("no input")?;
+    let mut output = BufReader::new(child.0.stdout.take().context("no output")?).lines();
 
     let initialized = call(
         &mut input,
@@ -157,6 +207,86 @@ async fn call(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test]
+    async fn listing_stops_the_commands_children() {
+        for cancelled in [false, true] {
+            let dir = std::env::temp_dir().join(format!("ce-past-child-{}", rand::random::<u64>()));
+            std::fs::create_dir(&dir).unwrap();
+            let command = format!(
+                r#"(while :; do echo tick >> heartbeat; sleep 0.02; done) &
+                echo $! > child.pid
+                read request
+                {}
+                wait"#,
+                if cancelled {
+                    ":"
+                } else {
+                    r#"printf '%s\n' '{"id":1,"result":{"protocolVersion":1}}'"#
+                }
+            );
+            let result = tokio::time::timeout(
+                Duration::from_millis(300),
+                list("/bin/sh", &command, &dir, "test@example.com", "1"),
+            )
+            .await;
+            if cancelled {
+                assert!(result.is_err());
+            } else {
+                assert!(result.unwrap().is_err());
+            }
+            tokio::time::sleep(Duration::from_millis(100)).await;
+            let length = || {
+                std::fs::metadata(dir.join("heartbeat"))
+                    .map(|m| m.len())
+                    .unwrap_or(0)
+            };
+            let before = length();
+            tokio::time::sleep(Duration::from_millis(150)).await;
+            let after = length();
+            if after != before {
+                let pid: i32 = std::fs::read_to_string(dir.join("child.pid"))
+                    .unwrap()
+                    .trim()
+                    .parse()
+                    .unwrap();
+                // SAFETY: this test's still-running child wrote this pid.
+                unsafe {
+                    libc::kill(pid, libc::SIGKILL);
+                }
+            }
+            let _ = std::fs::remove_dir_all(dir);
+            assert_eq!(
+                before, after,
+                "the agent's child kept running after the listing ended"
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn listing_uses_the_configured_shell_and_session_environment() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = std::env::temp_dir().join(format!("ce-past-shell-{}", rand::random::<u64>()));
+        std::fs::create_dir(&dir).unwrap();
+        let shell = dir.join("shell");
+        std::fs::write(&shell, "#!/bin/sh\nprintf '%s\n' \"$1\" \"$2\" > shell-args\nexport LISTING_SHELL=1\nexec /bin/sh \"$@\"\n").unwrap();
+        std::fs::set_permissions(&shell, std::fs::Permissions::from_mode(0o700)).unwrap();
+        let command = r#"test "$LISTING_SHELL:$CODEENV:$CODEENV_USER" = '1:1:reader@example.com' || exit 1
+            read request
+            printf '%s\n' '{"id":1,"result":{"protocolVersion":2,"capabilities":{}}}'"#;
+        let result = list(
+            shell.to_str().unwrap(),
+            command,
+            &dir,
+            "reader@example.com",
+            "1",
+        )
+        .await;
+        let args = std::fs::read_to_string(dir.join("shell-args")).unwrap();
+        let _ = std::fs::remove_dir_all(dir);
+        assert_eq!(result.unwrap(), Vec::new());
+        assert_eq!(args, "-l\n-i\n");
+    }
 
     #[test]
     fn only_the_conversations_of_the_folder_are_kept() {

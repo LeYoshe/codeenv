@@ -47,10 +47,10 @@ in `tools/codemirror/`.
   follows the log, so its state must stay a function of the log. Only
   protocol 2 is followed (`src/acp/state/v2.rs`); keep what is specific to an
   adapter (Claude's `SendMessage` relay, its usage metas) named as such. Keep the
-  client's capabilities to forms for the agent's questions (no file access, no
-  terminals for the agent) unless a feature needs more and checks paths like
-  the explorer does. The
-  command comes from the configuration, as for any session. An incompatible
+  client's capabilities to forms and web links for questions and sign-in (no
+  file access, no terminals for the agent) unless a feature needs more and
+  checks paths like the explorer does. The command comes from the
+  configuration, as for any session. An incompatible
   change of the log format or of the pipe requests needs a new `PROTOCOL`.
   The list of earlier conversations (`src/acp/past.rs`) starts the command of the
   configuration for a moment, so it takes the same access checks as starting a

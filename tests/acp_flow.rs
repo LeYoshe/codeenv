@@ -56,6 +56,7 @@ impl Server {
         let child = Command::new(env!("CARGO_BIN_EXE_codeenv"))
             .arg("-c")
             .arg(&config)
+            .env("CODEENV_TEST_SERVICE_SECRET", "not-for-the-agent")
             .stdin(Stdio::null())
             .stdout(Stdio::null())
             .stderr(Stdio::null())
@@ -934,6 +935,8 @@ async fn an_earlier_conversation_is_listed_taken_up_and_copied_when_it_is_held()
     )
     .await;
     assert!(status.is_success(), "{created}");
+    assert!(created.get("acp_mcp").is_none());
+    assert!(created.get("acp_providers").is_none());
     let id = created["id"].as_str().unwrap().to_string();
     let mut chat = server.chat(&id).await;
     chat.until("the history and a ready agent", |chat| {
@@ -1021,4 +1024,18 @@ async fn an_earlier_conversation_is_listed_taken_up_and_copied_when_it_is_held()
     drop(server);
     stop_daemon(&dir);
     let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[tokio::test]
+async fn concurrent_resumes_only_create_one_session() {
+    let dir = temporary("acp-resume-race");
+    let server = Server::start(&dir, free_port()).await;
+    let body = json!({"button":"global-0", "resume":{"session":"past-1"}});
+    let (a, b) = tokio::join!(create(&server, body.clone()), create(&server, body));
+    let mut statuses = [a.0.as_u16(), b.0.as_u16()];
+    statuses.sort();
+    drop(server);
+    stop_daemon(&dir);
+    let _ = std::fs::remove_dir_all(&dir);
+    assert_eq!(statuses, [200, 409]);
 }

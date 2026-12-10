@@ -175,8 +175,15 @@ async fn live(
 async fn terminals(
     State(app): State<Arc<App>>,
     Extension(user): Extension<User>,
-) -> ApiResult<Vec<ptyd::TerminalInfo>> {
-    Ok(Json(app.pty.list_visible(&user.email).await?))
+) -> ApiResult<Vec<serde_json::Value>> {
+    Ok(Json(
+        app.pty
+            .list_visible(&user.email)
+            .await?
+            .iter()
+            .map(ptyd::TerminalInfo::public_info)
+            .collect(),
+    ))
 }
 
 #[derive(Deserialize)]
@@ -228,7 +235,14 @@ async fn past_sessions(
         .await
         .map_err(|e| bad_request(e.to_string()))?;
     let command = button.command.replace("{name}", &shell_quote("session"));
-    let asked = acp::past::list(&command, &cwd, env!("CARGO_PKG_VERSION")).await;
+    let asked = acp::past::list(
+        app.pty.shell(),
+        &command,
+        &cwd,
+        &user.email,
+        env!("CARGO_PKG_VERSION"),
+    )
+    .await;
     let (found, error) = match asked {
         Ok(found) => (found, None),
         Err(e) => (Vec::new(), Some(format!("{e:#}"))),
@@ -301,7 +315,7 @@ async fn create_terminal(
     State(app): State<Arc<App>>,
     Extension(user): Extension<User>,
     Json(request): Json<CreateTerminal>,
-) -> ApiResult<ptyd::TerminalInfo> {
+) -> ApiResult<serde_json::Value> {
     let button = match &request.button {
         Some(id) => Some(find_button(&app, &user, id).await?),
         None if app.is_admin(&user.email) => None,
@@ -351,6 +365,10 @@ async fn create_terminal(
         ),
         None => (None, Mode::Terminal, acp::Wanted::default()),
     };
+    // Checking a held conversation and registering its new session must be
+    // atomic, as must checking the session count and creating a session.
+    static CREATE_LOCK: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+    let _creation = CREATE_LOCK.lock().await;
     let acp = mode == Mode::Acp;
     // An earlier conversation of the agent: taken up, or copied when another
     // session here holds it (two sessions would write to the same one).
@@ -379,9 +397,6 @@ async fn create_terminal(
     let acp_open = wanted.open.encode();
     let acp_mcp = serde_json::to_string(&wanted.mcp).unwrap_or_default();
     let acp_providers = serde_json::to_string(&wanted.providers).unwrap_or_default();
-    // Keep the count and creation together across concurrent requests.
-    static CREATE_LOCK: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
-    let _creation = CREATE_LOCK.lock().await;
     if app.pty.count_owned(&user.email).await? >= app.config.max_terminals {
         return Err(ApiError(
             StatusCode::TOO_MANY_REQUESTS,
@@ -421,7 +436,7 @@ async fn create_terminal(
         .get_visible(&user.email, &id)
         .await?
         .ok_or_else(not_found)?;
-    Ok(Json(info))
+    Ok(Json(info.public_info()))
 }
 
 #[derive(Deserialize)]

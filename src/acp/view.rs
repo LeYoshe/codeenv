@@ -1,8 +1,6 @@
 //! One browser's view of an ACP session.
 //!
-//! The same messages as the conversation view of a terminal
-//! (`chat/view.rs`), so the browser draws both alike, plus `usage` and
-//! `title`:
+//! Messages exchanged with the browser:
 //!   server → client  {"t":"state", turns, draft, working, model, notice, menu, usage, commands, title, …}
 //!                    {"t":"turns","turns":[…]}   the conversation changed
 //!                    {"t":"draft","parts":[…]}   the answer being written

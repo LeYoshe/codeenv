@@ -35,14 +35,14 @@ def say(text, message_id):
         time.sleep(0.06)
 
 
-def tool(name, kind, title, raw_input, output):
+def tool(name, kind, title, raw_input, output, error=False):
     global count
     count += 1
     base = {"sessionUpdate": "tool_call_update", "toolCallId": "t%d" % count, "name": name,
             "title": title, "kind": kind, "rawInput": raw_input}
     update({**base, "status": "in_progress"})
     time.sleep(0.8)
-    update({**base, "status": "completed", "rawOutput": output})
+    update({**base, "status": "failed" if error else "completed", "rawOutput": output})
 
 
 def work(path):
@@ -57,10 +57,12 @@ def work(path):
         target.write(text.replace(old, new, 1))
     tool("Edit", "edit", path, {"file_path": path, "old_string": old, "new_string": new}, "The file was updated.")
     say("Done. Running the tests to be sure. ", "m3")
-    command = "python3 -m unittest -v 2>&1 | tail -5"
-    done = subprocess.run(command, shell=True, capture_output=True, text=True, cwd=folder)
-    tool("Bash", "execute", command, {"command": command}, done.stdout + done.stderr)
-    say("`greeting()` now has a docstring, and both tests pass.", "m4")
+    command = "python3 -m unittest -v"
+    done = subprocess.run([sys.executable, "-m", "unittest", "-v"], capture_output=True, text=True, cwd=folder)
+    output = done.stdout + done.stderr
+    passed = done.returncode == 0 and "Ran 2 tests" in output
+    tool("Bash", "execute", command, {"command": command}, output, error=not passed)
+    say("`greeting()` now has a docstring, and both tests pass." if passed else "The tests did not pass; inspect their output.", "m4")
 
 
 for line in sys.stdin:

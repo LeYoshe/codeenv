@@ -176,6 +176,18 @@ pub struct TerminalInfo {
     pub button: String,
 }
 
+impl TerminalInfo {
+    /// Browser metadata excludes settings that can contain credentials. The
+    /// daemon's serialization keeps them so sessions survive server restarts.
+    pub fn public_info(&self) -> serde_json::Value {
+        let mut info = serde_json::to_value(self).expect("terminal metadata serializes");
+        let fields = info.as_object_mut().unwrap();
+        fields.remove("acp_mcp");
+        fields.remove("acp_providers");
+        info
+    }
+}
+
 #[derive(Debug, Default, Serialize, Deserialize)]
 pub struct Response {
     pub ok: bool,

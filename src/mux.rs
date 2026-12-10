@@ -415,7 +415,11 @@ async fn sessions(app: Arc<App>, user: String, mut channel: Channel) {
     loop {
         match app.pty.list_visible(&user).await {
             Ok(list) => {
-                let text = json!({"terminals": list}).to_string();
+                let public: Vec<_> = list
+                    .iter()
+                    .map(crate::ptyd::TerminalInfo::public_info)
+                    .collect();
+                let text = json!({"terminals": public}).to_string();
                 if text != last {
                     if channel
                         .send(Message::Text(text.clone().into()))

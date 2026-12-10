@@ -252,6 +252,12 @@ for line in sys.stdin:
              "input": {"type": "text", "hint": "[reconnect]"}},
             {"type": "command", "name": "compact", "description": "Summarize the conversation."}]})
     elif method == "session/list":
+        if os.environ.get("CODEENV_TEST_SERVICE_SECRET"):
+            fail(ident, -32603, "Service credentials reached the listing process")
+            continue
+        if os.environ.get("CODEENV_USER") != "dev@example.com" and os.environ.get("CODEENV_USER") != "test@example.com":
+            fail(ident, -32603, "The listing is missing its session environment")
+            continue
         # The conversations the agent keeps, one of another folder among them.
         cwd = message["params"].get("cwd", "")
         reply(ident, {"sessions": [

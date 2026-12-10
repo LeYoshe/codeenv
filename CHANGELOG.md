@@ -236,7 +236,7 @@ particular version belongs here.
   `ANTHROPIC_BASE_URL` set to a gateway on loopback; terminals that already
   run are not connected. `chat.keep` writes conversations to
   `data_dir/conversations`; by default they stay in memory. See
-  [docs/chat.md](docs/chat.md). It shows sub-agents under their call, slash
+  `docs/chat.md` (available in the 0.4.0 source). It shows sub-agents under their call, slash
   commands and compactions as events, every form of question Claude Code asks,
   and accepts files of any type (up to 100 MiB).
 

@@ -35,9 +35,6 @@ pub struct Config {
     pub auth: AuthConfig,
     #[serde(default)]
     pub ports: PortsConfig,
-    /// Experimental conversation view.
-    #[serde(default)]
-    pub chat: ChatConfig,
     /// The commands users can run. Only admins can also open a plain shell
     /// or add their own.
     #[serde(default)]
@@ -85,47 +82,6 @@ impl Default for PortsConfig {
     }
 }
 
-/// The conversation view shows what a coding agent says and does as a chat.
-/// It needs the agent's API traffic, so new terminals point the agent at a
-/// local gateway that relays the requests unchanged.
-#[derive(Debug, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct ChatConfig {
-    /// Starts the gateway and offers the view. Off by default.
-    #[serde(default)]
-    pub enabled: bool,
-    /// Writes conversations to `data_dir/conversations`, so they survive a
-    /// restart of codeenv and are kept after their terminal ends. Off by
-    /// default: conversations then live in memory only.
-    #[serde(default)]
-    pub keep: bool,
-    /// Where the gateway listens. Loopback only; the port is chosen at start
-    /// when it is 0.
-    #[serde(default = "default_gateway_listen")]
-    pub listen: String,
-    /// Where requests are relayed, for a corporate proxy or a test.
-    #[serde(default = "default_anthropic_upstream")]
-    pub anthropic_upstream: String,
-}
-
-impl Default for ChatConfig {
-    fn default() -> Self {
-        Self {
-            enabled: false,
-            keep: false,
-            listen: default_gateway_listen(),
-            anthropic_upstream: default_anthropic_upstream(),
-        }
-    }
-}
-
-fn default_gateway_listen() -> String {
-    "127.0.0.1:0".into()
-}
-fn default_anthropic_upstream() -> String {
-    "https://api.anthropic.com".into()
-}
-
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Button {
@@ -142,13 +98,9 @@ pub struct Button {
     /// Only admins see and run it. Without this, every user can.
     #[serde(default)]
     pub admin: bool,
-    /// What the command opens: a terminal, a terminal with the conversation
-    /// view, or an agent that speaks ACP.
+    /// What the command opens: a terminal, or an agent that speaks ACP.
     #[serde(default)]
     pub mode: Mode,
-    /// The name `mode = "chat"` had in 0.3.0. Still read, never written.
-    #[serde(default, skip_serializing)]
-    pub agent: bool,
     /// One line on what the command does, shown with it in the lists.
     #[serde(default)]
     pub description: String,
@@ -171,6 +123,116 @@ pub struct Button {
     /// with, as the model is.
     #[serde(default)]
     pub acp_effort: String,
+    /// For `mode = "acp"`: MCP servers given to every session of the command.
+    /// Never sent to the browser: they may hold tokens.
+    #[serde(default, skip_serializing)]
+    pub mcp: Vec<McpServer>,
+    /// For `mode = "acp"`: where the agent sends its model requests (a gateway
+    /// of the company, say), set before each session opens. Never sent to the
+    /// browser: the headers may hold keys.
+    #[serde(default, skip_serializing)]
+    pub providers: Vec<Provider>,
+}
+
+/// One provider of the agent, as `providers/list` names it (`main` for
+/// Claude, `openai` for Codex).
+#[derive(Debug, Clone, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Provider {
+    pub id: String,
+    /// `anthropic`, `openai`, `azure`, `vertex` or `bedrock`: one the agent
+    /// lists as supported for it.
+    pub api_type: String,
+    pub base_url: String,
+    #[serde(default)]
+    pub headers: std::collections::BTreeMap<String, String>,
+}
+
+impl Provider {
+    fn check(&self) -> Result<()> {
+        if self.id.trim().is_empty() || self.api_type.trim().is_empty() {
+            bail!("a provider needs an `id` and an `api_type`");
+        }
+        if !(self.base_url.starts_with("https://") || self.base_url.starts_with("http://")) {
+            bail!("provider `{}`: `base_url` must be http or https", self.id);
+        }
+        Ok(())
+    }
+
+    /// The params of `providers/set`.
+    pub fn to_acp(&self) -> serde_json::Value {
+        serde_json::json!({"providerId": self.id, "apiType": self.api_type,
+            "baseUrl": self.base_url, "headers": self.headers})
+    }
+}
+
+/// An MCP server for an agent: a program it starts (`command`) or one it
+/// reaches by `url`.
+#[derive(Debug, Clone, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct McpServer {
+    pub name: String,
+    /// An absolute path: the agent starts it with its own working directory.
+    #[serde(default)]
+    pub command: String,
+    #[serde(default)]
+    pub args: Vec<String>,
+    #[serde(default)]
+    pub env: std::collections::BTreeMap<String, String>,
+    #[serde(default)]
+    pub url: String,
+    #[serde(default)]
+    pub headers: std::collections::BTreeMap<String, String>,
+}
+
+impl McpServer {
+    fn check(&self) -> Result<()> {
+        if self.name.trim().is_empty() {
+            bail!("an MCP server needs a `name`");
+        }
+        match (self.command.is_empty(), self.url.is_empty()) {
+            (false, true) => {
+                if !Path::new(&self.command).is_absolute() {
+                    bail!(
+                        "MCP server `{}`: `command` must be an absolute path",
+                        self.name
+                    );
+                }
+                if !self.headers.is_empty() {
+                    bail!("MCP server `{}`: `headers` go with `url`", self.name);
+                }
+            }
+            (true, false) => {
+                if !(self.url.starts_with("https://") || self.url.starts_with("http://")) {
+                    bail!("MCP server `{}`: `url` must be http or https", self.name);
+                }
+                if !self.args.is_empty() || !self.env.is_empty() {
+                    bail!(
+                        "MCP server `{}`: `args` and `env` go with `command`",
+                        self.name
+                    );
+                }
+            }
+            _ => bail!("MCP server `{}`: give either `command` or `url`", self.name),
+        }
+        Ok(())
+    }
+
+    /// The server as the protocol describes it.
+    pub fn to_acp(&self) -> serde_json::Value {
+        let pairs = |map: &std::collections::BTreeMap<String, String>| {
+            map.iter()
+                .map(|(name, value)| serde_json::json!({"name": name, "value": value}))
+                .collect::<Vec<_>>()
+        };
+        if self.command.is_empty() {
+            serde_json::json!({"type": "http", "name": self.name, "url": self.url,
+                "headers": pairs(&self.headers)})
+        } else {
+            serde_json::json!({"type": "stdio", "name": self.name, "command": self.command,
+                "args": self.args, "env": pairs(&self.env)})
+        }
+    }
 }
 
 fn yes() -> bool {
@@ -184,16 +246,13 @@ pub enum Mode {
     /// A terminal, nothing else.
     #[default]
     Terminal,
-    /// A terminal that also has the experimental conversation view, drawn
-    /// from the traffic of a coding agent (Claude Code) with the model.
-    Chat,
     /// A coding agent that speaks the Agent Client Protocol. It has no
     /// terminal: the conversation is the session.
     Acp,
 }
 
 impl Button {
-    /// Checks the fields and folds the old `agent` flag into `mode`.
+    /// Checks the fields.
     pub fn normalize(&mut self) -> Result<()> {
         self.name = self.name.trim().to_string();
         if self.name.is_empty() || self.command.trim().is_empty() {
@@ -210,11 +269,22 @@ impl Button {
         if self.mode != Mode::Acp && acp_only.iter().any(|setting| !setting.is_empty()) {
             bail!("`acp_mode`, `acp_model` and `acp_effort` only apply to `mode = \"acp\"`");
         }
-        if std::mem::take(&mut self.agent) {
-            if self.mode == Mode::Acp {
-                bail!("`agent` and `mode = \"acp\"` cannot be combined");
+        if self.mode != Mode::Acp && !(self.mcp.is_empty() && self.providers.is_empty()) {
+            bail!("`mcp` and `providers` only apply to `mode = \"acp\"`");
+        }
+        let mut ids = std::collections::HashSet::new();
+        for provider in &self.providers {
+            provider.check()?;
+            if !ids.insert(provider.id.as_str()) {
+                bail!("two providers are named `{}`", provider.id);
             }
-            self.mode = Mode::Chat;
+        }
+        let mut names = std::collections::HashSet::new();
+        for server in &self.mcp {
+            server.check()?;
+            if !names.insert(server.name.as_str()) {
+                bail!("two MCP servers are named `{}`", server.name);
+            }
         }
         Ok(())
     }
@@ -359,21 +429,61 @@ mod tests {
     }
 
     #[test]
-    fn a_command_opens_as_a_terminal_unless_told_otherwise() {
-        assert_eq!(button("").unwrap().mode, Mode::Terminal);
-        assert_eq!(button("mode = \"chat\"").unwrap().mode, Mode::Chat);
-        assert_eq!(button("mode = \"acp\"").unwrap().mode, Mode::Acp);
-        assert!(toml::from_str::<Button>("name=\"a\"\ncommand=\"b\"\nmode=\"x\"").is_err());
+    fn mcp_servers_are_checked_and_written_as_the_protocol_has_them() {
+        let ok = button(
+            "mode = \"acp\"\n[[mcp]]\nname = \"files\"\ncommand = \"/bin/files\"\nargs = [\"-v\"]\nenv = { K = \"v\" }\n\
+             [[mcp]]\nname = \"web\"\nurl = \"https://x.test/mcp\"\nheaders = { Authorization = \"Bearer t\" }\n",
+        )
+        .unwrap();
+        assert_eq!(
+            ok.mcp[0].to_acp(),
+            serde_json::json!({"type":"stdio","name":"files","command":"/bin/files",
+                "args":["-v"],"env":[{"name":"K","value":"v"}]})
+        );
+        assert_eq!(ok.mcp[1].to_acp()["headers"][0]["value"], "Bearer t");
+        for wrong in [
+            "mode = \"acp\"\n[[mcp]]\nname = \"a\"\ncommand = \"relative\"\n",
+            "mode = \"acp\"\n[[mcp]]\nname = \"a\"\n",
+            "mode = \"acp\"\n[[mcp]]\nname = \"a\"\ncommand = \"/x\"\nurl = \"https://x\"\n",
+            "mode = \"acp\"\n[[mcp]]\nname = \"a\"\nurl = \"ftp://x\"\n",
+            "mode = \"acp\"\n[[mcp]]\nname = \"a\"\nurl = \"https://x\"\n[[mcp]]\nname = \"a\"\nurl = \"https://y\"\n",
+            "[[mcp]]\nname = \"a\"\nurl = \"https://x\"\n",
+        ] {
+            assert!(button(wrong).is_err(), "{wrong}");
+        }
+        // They hold tokens: the page never receives them.
+        assert!(!serde_json::to_string(&ok).unwrap().contains("Bearer"));
     }
 
     #[test]
-    fn the_old_agent_flag_means_chat_and_is_not_written_back() {
-        let old = button("agent = true").unwrap();
-        assert_eq!(old.mode, Mode::Chat);
-        let written = serde_json::to_value(&old).unwrap();
-        assert!(written.get("agent").is_none());
-        assert_eq!(written["mode"], "chat");
-        assert!(button("agent = true\nmode = \"acp\"").is_err());
+    fn providers_are_checked_and_never_sent_to_the_page() {
+        let ok = button(
+            "mode = \"acp\"\n[[providers]]\nid = \"main\"\napi_type = \"anthropic\"\nbase_url = \"https://g.test/v1\"\nheaders = { Authorization = \"Bearer t\" }\n",
+        )
+        .unwrap();
+        assert_eq!(
+            ok.providers[0].to_acp()["headers"]["Authorization"],
+            "Bearer t"
+        );
+        assert!(!serde_json::to_string(&ok).unwrap().contains("Bearer"));
+        for wrong in [
+            "mode = \"acp\"\n[[providers]]\nid = \"main\"\napi_type = \"anthropic\"\nbase_url = \"g.test\"\n",
+            "[[providers]]\nid = \"main\"\napi_type = \"anthropic\"\nbase_url = \"https://g.test\"\n",
+        ] {
+            assert!(button(wrong).is_err(), "{wrong}");
+        }
+    }
+
+    #[test]
+    fn a_command_opens_as_a_terminal_unless_told_otherwise() {
+        assert_eq!(button("").unwrap().mode, Mode::Terminal);
+        // The conversation view of a terminal (`mode = "chat"`) is gone.
+        for old in ["mode = \"chat\"", "agent = true"] {
+            let text = format!("name = \"a\"\ncommand = \"b\"\n{old}");
+            assert!(toml::from_str::<Button>(&text).is_err(), "{old}");
+        }
+        assert_eq!(button("mode = \"acp\"").unwrap().mode, Mode::Acp);
+        assert!(toml::from_str::<Button>("name=\"a\"\ncommand=\"b\"\nmode=\"x\"").is_err());
     }
 
     #[test]
@@ -392,7 +502,6 @@ mod tests {
         assert_eq!(fixed.acp_mode, "bypassPermissions");
         assert_eq!(button_with("mode = \"acp\"").unwrap().acp_mode, "");
         assert!(button_with("acp_mode = \"plan\"").is_err());
-        assert!(button_with("mode = \"chat\"\nacp_mode = \"plan\"").is_err());
     }
 
     #[test]

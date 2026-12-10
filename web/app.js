@@ -286,24 +286,11 @@
         onDblClick: (title) => startRename(this.id, title),
         onContextMenu: (e) => showTermMenu(e.clientX, e.clientY, this.id),
       });
-      // Experimental conversation view, offered when the server enables it.
-      this.chat = state.me?.chat && this.info()?.agent
-        ? CodeenvChat.mount({
-            container: this.el,
-            id,
-            element,
-            toast,
-            onMode: (mode) => {
-              if (mode === "terminal") requestAnimationFrame(() => (this.fitNow(), state.active === id && this.term.focus()));
-            },
-          })
-        : null;
       this.connect();
     }
 
     focus() {
-      if (this.chat?.visible) this.chat.focus();
-      else this.term.focus();
+      this.term.focus();
     }
 
     info() {
@@ -453,7 +440,6 @@
     }
 
     dispose() {
-      this.chat?.destroy();
       this.closed = true;
       clearTimeout(this.retryTimer);
       this.ws?.close();
@@ -480,7 +466,7 @@
       // Where the agent was started: it cannot change that, and it is what its
       // relative paths mean.
       const cwd = this.info()?.cwd;
-      this.chat = CodeenvChat.mount({ container: this.el, id, element, toast, acp: true, cwd: cwd ? prettyPath(cwd) : "", cwdTitle: cwd ? `The agent was started in ${cwd}` : "" });
+      this.chat = CodeenvChat.mount({ container: this.el, id, element, toast, cwd: cwd ? prettyPath(cwd) : "", cwdTitle: cwd ? `The agent was started in ${cwd}` : "" });
     }
 
     info() {
@@ -940,6 +926,7 @@
     );
     view.titleEl = titleEl;
     view.subEl = subEl;
+    paintSession(tab, view.info?.());
     return tab;
   }
 
@@ -1088,14 +1075,14 @@
    *  command. */
   async function newTerminal(cwd = currentDir(), button = null, title = "") {
     if (!button && !state.me.admin) return startSession(cwd);
-    const choice = await askSession({ cwd, title });
+    const choice = await askSession({ cwd, title, button });
     if (!choice) return;
     if (choice.resume) {
       openTab(choice.resume);
       return;
     }
     try {
-      const terminal = await api("POST", "/api/terminals", { cwd, button: button?.id, title: choice.title, shared: choice.shared });
+      const terminal = await api("POST", "/api/terminals", { cwd, button: button?.id, title: choice.title, shared: choice.shared, resume: choice.earlier || undefined });
       // The server may have pushed the list with it already.
       if (!state.terms.some((known) => known.id === terminal.id)) state.terms.push(terminal);
       openTab(terminal.id);
@@ -1105,33 +1092,114 @@
     }
   }
 
-  /** Resolves to `{ resume: id }`, `{ title, shared }`, or null when cancelled. */
-  function askSession({ cwd, title }) {
+  /** "2 h ago", "yesterday", or the date: when the agent last touched a conversation. */
+  function agoText(iso) {
+    const time = Date.parse(iso);
+    if (Number.isNaN(time)) return "";
+    const minutes = Math.round((Date.now() - time) / 60000);
+    if (minutes < 1) return "just now";
+    if (minutes < 60) return `${minutes} min ago`;
+    if (minutes < 60 * 24) return `${Math.round(minutes / 60)} h ago`;
+    if (minutes < 60 * 48) return "yesterday";
+    return new Date(time).toLocaleDateString(undefined, { day: "numeric", month: "short", year: minutes > 60 * 24 * 300 ? "numeric" : undefined });
+  }
+
+  /** Resolves to `{ resume: id }`, `{ title, shared, earlier }` (`earlier` names a
+   *  conversation of the agent to take up or copy), or null when cancelled. */
+  function askSession({ cwd, title, button = null }) {
     const dialog = $("#session-dialog");
     const form = $("#session-form");
     const label = form.elements.label;
     // The name is left empty on purpose: a terminal is named when it is created.
     label.value = "";
-    label.placeholder = title || basename(cwd) || "e.g. Slides";
+    const placeholder = title || basename(cwd) || "e.g. Slides";
+    label.placeholder = placeholder;
     const sharedBox = form.elements.shared;
     sharedBox.checked = store.get("shareNew", true);
     // Where private terminals are not allowed, everything is shared.
     sharedBox.closest("label").hidden = !state.me.admin;
     // Terminals this browser has no tab for: hidden ones, and shared ones
     // started by someone else.
-    const resumable = state.terms.filter((terminal) => !state.views.has(terminal.id));
+    // Only those of the kind being started: a Claude one for Claude, a shell for a shell.
+    const resumable = state.terms.filter((terminal) => !state.views.has(terminal.id) && (terminal.button || "") === (button?.name || ""));
     $("#session-resume").hidden = !resumable.length;
     let result = null;
     const finish = (value) => {
       result = value;
       dialog.close();
     };
+    // An agent keeps its earlier conversations: start from one, or from nothing.
+    // The choice is a fixed row; the list opens only when asked, so the dialog
+    // does not change size when the agent answers.
+    const earlier = $("#session-earlier");
+    const pane = $("#session-earlier-pane");
+    const earlierList = $("#session-earlier-list");
+    const earlierNote = $("#session-earlier-note");
+    const forkBox = $("#session-fork");
+    const startNew = $("#session-start-new");
+    const startEarlier = $("#session-start-earlier");
+    const submitButton = form.querySelector(".primary-btn");
+    let picked = null; // { id, title, held, held_by }
+    let listed = false;
+    const refresh = () => {
+      const browsing = !pane.hidden;
+      startNew.setAttribute("aria-checked", String(!browsing));
+      startEarlier.setAttribute("aria-checked", String(browsing));
+      for (const item of earlierList.querySelectorAll("[data-id]")) item.setAttribute("aria-checked", String(item.dataset.id === picked?.id));
+      // One that a session here already holds is always copied: two would write to it.
+      forkBox.disabled = !!picked?.held;
+      if (picked?.held) forkBox.checked = true;
+      $("#session-fork-row").hidden = !picked;
+      submitButton.textContent = !browsing ? "Create" : !picked ? "Choose one" : forkBox.checked ? "Fork" : "Resume";
+      submitButton.disabled = browsing && !picked;
+      // A conversation brings its own name; a new one needs one.
+      label.required = !browsing;
+      label.placeholder = browsing && picked?.title ? picked.title : placeholder;
+      earlierNote.hidden = !picked?.held;
+      earlierNote.textContent = picked?.held ? `Open in ${picked.held_by ? `"${picked.held_by}"` : "another session"}: it cannot be taken up twice.` : "";
+    };
+    const pick = (conversation) => {
+      picked = conversation;
+      refresh();
+    };
+    const browse = (open) => {
+      pane.hidden = !open;
+      if (!open) picked = null;
+      refresh();
+      if (open && !listed) {
+        listed = true;
+        earlierList.replaceChildren(element("li", { class: "loading" }, element("span", { class: "spin" }), "Looking for earlier conversations…"));
+        api("GET", `/api/acp/sessions?${new URLSearchParams({ command: button.id, cwd })}`).then((found) => {
+          if (!dialog.open) return;
+          earlierList.replaceChildren(...(found.sessions.length
+            ? found.sessions.map((conversation) => earlierItem(conversation, conversation.title || "Untitled", [agoText(conversation.updated_at), conversation.held ? "open now" : ""].filter(Boolean).join(" · ")))
+            : [element("li", { class: "loading" }, "No earlier conversation in this folder.")]));
+          refresh();
+        }).catch(() => {
+          listed = false;
+          earlierList.replaceChildren(element("li", { class: "loading" }, "The list could not be read."));
+        });
+      }
+    };
+    const earlierItem = (conversation, main, sub) => {
+      const choose = () => pick(conversation);
+      return element("li", { role: "radio", tabindex: "0", "data-id": conversation.id, "aria-checked": "false", onclick: choose, onkeydown: (e) => { if (e.key === " " || e.key === "Enter") { e.preventDefault(); e.stopPropagation(); choose(); } } },
+        element("span", { class: "radio" }),
+        element("span", { class: "main" }, element("span", { class: "title" }, main), sub ? element("span", { class: "sub" }, sub) : null));
+    };
+    startNew.onclick = () => browse(false);
+    startEarlier.onclick = () => browse(true);
+    forkBox.onchange = refresh;
+    forkBox.checked = false;
+    pane.hidden = true;
+    earlier.hidden = button?.mode !== "acp";
+    refresh();
     $("#session-resume-list").replaceChildren(
       ...resumable.map((terminal) =>
         element(
           "li",
           { title: terminal.cwd, onclick: () => finish({ resume: terminal.id }) },
-          element("span", { class: `status-dot ${terminal.clients > 0 ? "attached" : ""}` }),
+          element("span", { class: `status-dot ${terminal.clients > 0 ? "attached" : ""}`, style: sessionColor(terminal) }),
           element("span", { class: "main" }, element("span", { class: "title" }, terminal.title), element("span", { class: "sub" }, terminalSubtitle(terminal))),
           terminal.shared ? element("span", { class: "badge shared" }, "shared") : null,
         ),
@@ -1141,7 +1209,7 @@
       e.preventDefault();
       const shared = !state.me.admin || sharedBox.checked;
       if (state.me.admin) store.set("shareNew", shared);
-      finish({ title: label.value.trim(), shared });
+      finish({ title: label.value.trim() || (picked ? `${picked.title || "Conversation"}${forkBox.checked ? " (copy)" : ""}` : ""), shared, earlier: picked ? { session: picked.id, fork: forkBox.checked } : null });
     };
     $("#session-cancel").onclick = () => dialog.close();
     return new Promise((resolve) => {
@@ -1157,7 +1225,8 @@
   }
 
   function terminalSubtitle(terminal) {
-    const where = prettyPath(terminal.cwd);
+    // The kind of session (the command that started it), then where it runs.
+    const where = `${terminal.button || "Shell"} · ${prettyPath(terminal.cwd)}`;
     return isMine(terminal) ? where : `${terminal.owner.split("@")[0]} · ${where}`;
   }
 
@@ -1221,6 +1290,19 @@
     } catch (e) {}
   }
 
+  /** The dot of a session wears the color of the command that started it,
+   *  as the command's pill at the top does. */
+  function commandColor(terminal) {
+    const button = terminal?.button && allButtons().find((candidate) => candidate.name === terminal.button);
+    return button ? button.color || COLORS[0] : "";
+  }
+  const sessionColor = (terminal) => (commandColor(terminal) ? { "--c": commandColor(terminal) } : {});
+  function paintSession(node, terminal) {
+    const color = commandColor(terminal);
+    if (color) node.style.setProperty("--c", color);
+    else node.style.removeProperty("--c");
+  }
+
   /** The list of sessions, from a request or pushed by the server. */
   function applyTerms(terms) {
     state.terms = terms;
@@ -1231,6 +1313,7 @@
     for (const terminal of state.terms) {
       const view = state.views.get(terminal.id);
       view?.setTitle(terminal.title);
+      if (view?.tab) paintSession(view.tab, terminal);
       if (view?.subEl) {
         view.subEl.textContent = commandName(terminal);
         view.subEl.hidden = !view.subEl.textContent;
@@ -1270,7 +1353,8 @@
     ul.replaceChildren(
       ...state.terms.map((terminal) => {
         const canShare = isMine(terminal) && state.me.admin;
-        const busy = terminal.command && !SHELLS.has(terminal.command);
+        // A conversation has no program to show: its kind is in the line below the name.
+        const busy = !terminal.acp && terminal.command && !SHELLS.has(terminal.command);
         const title = element("span", { class: "title" }, terminal.title);
         const killBtn = element("button", {
           class: "icon-btn sm",
@@ -1292,7 +1376,7 @@
               showTermMenu(e.clientX, e.clientY, terminal.id);
             },
           },
-          element("span", { class: `status-dot ${terminal.clients > 0 ? "attached" : ""}` }),
+          element("span", { class: `status-dot ${terminal.clients > 0 ? "attached" : ""}`, style: sessionColor(terminal) }),
           element("span", { class: "main" }, title, element("span", { class: "sub" }, terminalSubtitle(terminal))),
           busy ? element("span", { class: "badge busy" }, terminal.command) : null,
           terminal.shared ? element("span", { class: "badge shared" }, "shared") : null,
@@ -1866,7 +1950,6 @@
    *  command line itself is not shown: it says little to most people. */
   const MODE_SUMMARY = {
     terminal: "Opens a terminal",
-    chat: "A coding agent in a terminal, with a conversation view",
     acp: "A conversation with a coding agent",
   };
 
@@ -1921,43 +2004,19 @@
 
   function renderButtons() {
     renderHome();
-    const wrap = $("#buttons");
-    const buttons = allButtons();
-    wrap.replaceChildren(
-      ...buttons.map((button) =>
-        element(
-          "button",
-          {
-            class: "cmd-btn",
-            style: { "--c": button.color || COLORS[0] },
-            title: `${button.description ? `${button.description}\n\n` : ""}${button.command}\n\nFolder: ${button.cwd || "selected folder"}${runsAnywhere(button) ? "\nShift+click: run in selected folder" : ""}\nRight-click: options`,
-            onclick: (e) => runButton(button, e.shiftKey && runsAnywhere(button) ? currentDir() : undefined),
-            oncontextmenu: (e) => {
-              e.preventDefault();
-              showMenu(e.clientX, e.clientY, [
-                { label: "Run", icon: "play", run: () => runButton(button) },
-                runsAnywhere(button) && { label: `Run in ${basename(currentDir())}/`, icon: "play", run: () => runButton(button, currentDir()) },
-              ]);
-            },
-          },
-          element("span", { class: "dot" }),
-          button.name,
-        ),
-      ),
-    );
   }
 
   // ------------------------------------------------------------------ tour
   /** A short walk through the page: what each part is for. It starts the
    *  first time, can be skipped, and the help button starts it again. */
   const TOUR = [
-    { target: "#buttons", title: "Commands", text: "Start a session here. Each command opens in its own folder, and the + at the end of the tabs asks which one to start." },
+    { target: "#tab-new", title: "New session", text: "Start a session here. The commands each open in their own folder, and a folder of the explorer offers them with a right-click." },
     { target: "#panel-files", title: "Files", text: "Click a file to open it, double-click to edit it. Right-click a folder to run a command in it. Drop files or folders here to upload them." },
     { target: "#panel-terms", title: "Sessions", text: "Every session you can reach. They keep running when you close their tab or leave the page: click one to come back." },
     { target: "#panel-ports", title: "Ports", text: "Servers started from a session show up here. Click one to open it in a new tab." },
     { target: "#tabbar", title: "Tabs", text: "What is open now. Closing the tab of a session asks whether to minimize it (it keeps running) or to end it." },
-    { target: "#open-palette", title: "Search", text: "Find files, sessions, commands and ports, and run actions, from one box." },
-    { target: "#help-btn", title: "Come back any time", text: "This button starts the tour again." },
+    { target: "#open-palette, #rail-palette", title: "Search", text: "Find files, sessions, commands and ports, and run actions, from one box." },
+    { target: "#help-btn, #rail-help", title: "Come back any time", text: "This button starts the tour again." },
   ];
 
   let tour = null;
@@ -1977,15 +2036,14 @@
     document.body.append(overlay);
     // The steps whose part of the page is not there (a hidden sidebar on a
     // small screen) are left out.
-    const visible = (step) => {
-      const box = document.querySelector(step.target)?.getBoundingClientRect();
-      return box && box.width > 0 && box.height > 0;
-    };
+    // A step may name several places (the sidebar, or the rail when it is folded).
+    const find = (step) => [...document.querySelectorAll(step.target)].find((node) => node.getBoundingClientRect().width > 0);
+    const visible = (step) => !!find(step);
     const steps = TOUR.filter(visible);
     let at = 0;
     const place = () => {
       const step = steps[at];
-      const box = document.querySelector(step.target).getBoundingClientRect();
+      const box = find(step).getBoundingClientRect();
       const pad = 6;
       Object.assign(spot.style, { left: `${box.left - pad}px`, top: `${box.top - pad}px`, width: `${box.width + 2 * pad}px`, height: `${box.height + 2 * pad}px` });
       title.textContent = step.title;
@@ -2922,6 +2980,8 @@
         window.scrollTo(0, 0);
       };
       viewport.addEventListener("resize", fit);
+      // Focusing a field pans the visual viewport over the page: bring it back.
+      viewport.addEventListener("scroll", () => { if (viewport.offsetTop > 0 || viewport.pageTop > 0) window.scrollTo(0, 0); });
       fit();
     }
     // iOS Safari never fires contextmenu on a long press; Android does. Open
@@ -3094,7 +3154,18 @@
     }).observe($("#views"));
 
     $("#toggle-sidebar").onclick = toggleSidebar;
+    // On a narrow screen the tabs can be folded to a thin strip, and only by this button.
+    const foldTabs = (folded) => {
+      document.body.classList.toggle("tabs-folded", folded);
+      $("#tabs-fold").setAttribute("aria-expanded", String(!folded));
+      $("#tabs-fold").title = folded ? "Show the tabs" : "Hide the tabs";
+      store.set("tabsFolded", folded);
+    };
+    $("#tabs-fold").onclick = () => foldTabs(!document.body.classList.contains("tabs-folded"));
+    foldTabs(store.get("tabsFolded", false));
     $("#open-palette").onclick = openPalette;
+    $("#rail-palette").onclick = openPalette;
+    $("#rail-help").onclick = () => startTour();
     $("#empty-palette").onclick = openPalette;
     $("#tab-new").onclick = () => startSession();
     $("#terms-new").onclick = () => startSession();
@@ -3152,7 +3223,7 @@
       openPort($("#port-input").value.trim());
     });
     $("#tree").addEventListener("keydown", treeKeydown);
-    $("#palette-kbd").textContent = isMac ? "⌘K" : "Alt+Shift+P";
+    $("#open-palette").title = $("#rail-palette").title = `Search and actions (${isMac ? "⌘K" : "Alt+Shift+P"})`;
 
     $("#palette").addEventListener("mousedown", (e) => e.target.id === "palette" && closePalette());
     $("#palette-input").addEventListener("input", () => {

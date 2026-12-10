@@ -877,14 +877,147 @@ async fn a_command_in_the_background_can_be_stopped() {
     assert_eq!(chat.terminals[0]["command"], "sleep 60");
     chat.say(json!({"t": "cancel_terminal", "id": "term1"}))
         .await;
-    // The agent no longer lists it, so it leaves the list.
+    // The agent no longer lists it: it is not running, and stays known as ended.
     chat.until("the command stopped", |chat| {
         chat.terminals
             .as_array()
-            .is_some_and(|list| list.is_empty())
+            .is_some_and(|list| list.len() == 1 && list[0]["listed"] == false)
+    })
+    .await;
+    assert_eq!(chat.terminals[0]["running"], false);
+    drop(chat);
+    drop(server);
+    stop_daemon(&dir);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// What a request for a new session answers, status and body.
+async fn create(server: &Server, body: Value) -> (reqwest::StatusCode, Value) {
+    let response = reqwest::Client::new()
+        .post(format!("http://{}/api/terminals", server.host()))
+        .header("origin", format!("http://{}", server.host()))
+        .json(&body)
+        .send()
+        .await
+        .unwrap();
+    let status = response.status();
+    (status, response.json().await.unwrap_or(Value::Null))
+}
+
+#[tokio::test]
+async fn an_earlier_conversation_is_listed_taken_up_and_copied_when_it_is_held() {
+    let dir = temporary("acp-past");
+    let port = free_port();
+    let server = Server::start(&dir, port).await;
+
+    // The agent keeps two conversations here (and one of another folder, which
+    // is not listed), the latest first.
+    let listed = server
+        .get("/api/acp/sessions?command=global-0&cwd=")
+        .await
+        .unwrap();
+    assert_eq!(listed["error"], Value::Null, "{listed}");
+    let ids: Vec<&str> = listed["sessions"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|session| session["id"].as_str().unwrap())
+        .collect();
+    assert_eq!(ids, ["past-1", "past-2"]);
+    assert_eq!(listed["sessions"][0]["title"], "Earlier work");
+    assert_eq!(listed["sessions"][0]["held"], false);
+
+    // Taken up: the history comes back, and the session is ready.
+    let (status, created) = create(
+        &server,
+        json!({"button": "global-0", "title": "Taken up", "resume": {"session": "past-1"}}),
+    )
+    .await;
+    assert!(status.is_success(), "{created}");
+    let id = created["id"].as_str().unwrap().to_string();
+    let mut chat = server.chat(&id).await;
+    chat.until("the history and a ready agent", |chat| {
+        chat.ready && chat.texts().contains("Earlier answer")
+    })
+    .await;
+    assert!(chat.texts().contains("Earlier question|Earlier answer"));
+    assert_eq!(chat.turns.len(), 2, "{}", chat.texts());
+    // It goes on: a message is sent to the same conversation.
+    chat.say(json!({"t": "send", "text": "and then?", "files": []}))
+        .await;
+    chat.until("a permission menu", |chat| !chat.menu.is_null())
+        .await;
+    chat.say(json!({"t": "choose", "index": 0})).await;
+    chat.until("an answer", |chat| {
+        chat.texts().contains("You said: and then?")
     })
     .await;
     drop(chat);
+
+    // Held by that session now: listed as such, and not to be taken up twice.
+    let listed = server
+        .get("/api/acp/sessions?command=global-0&cwd=")
+        .await
+        .unwrap();
+    assert_eq!(listed["sessions"][0]["held"], true);
+    assert_eq!(listed["sessions"][0]["held_by"], "Taken up");
+    assert_eq!(listed["sessions"][1]["held"], false);
+    let (status, refused) = create(
+        &server,
+        json!({"button": "global-0", "title": "Again", "resume": {"session": "past-1"}}),
+    )
+    .await;
+    assert_eq!(status, reqwest::StatusCode::CONFLICT, "{refused}");
+
+    // Copied instead: the history is there, in a conversation of its own.
+    let (status, created) = create(
+        &server,
+        json!({"button": "global-0", "title": "Copy",
+               "resume": {"session": "past-1", "fork": true}}),
+    )
+    .await;
+    assert!(status.is_success(), "{created}");
+    let mut chat = server.chat(created["id"].as_str().unwrap()).await;
+    chat.until("the copied history", |chat| {
+        chat.ready && chat.texts().contains("Earlier answer")
+    })
+    .await;
+    assert_eq!(chat.turns.len(), 2, "{}", chat.texts());
+    drop(chat);
+
+    // A conversation the agent does not have: the session says so.
+    let (status, created) = create(
+        &server,
+        json!({"button": "global-0", "title": "Gone", "resume": {"session": "missing-1"}}),
+    )
+    .await;
+    assert!(status.is_success(), "{created}");
+    let mut chat = server.chat(created["id"].as_str().unwrap()).await;
+    chat.until("a notice", |chat| !chat.notice.is_null()).await;
+    assert!(
+        chat.notice
+            .as_str()
+            .unwrap()
+            .contains("could not be resumed"),
+        "{}",
+        chat.notice
+    );
+    drop(chat);
+
+    // Only a session with an agent takes up a conversation, and only one the
+    // agent named.
+    let (status, _) = create(
+        &server,
+        json!({"title": "Shell", "resume": {"session": "past-1"}}),
+    )
+    .await;
+    assert!(status.is_client_error());
+    let (status, _) = create(
+        &server,
+        json!({"button": "global-0", "resume": {"session": "not an id!"}}),
+    )
+    .await;
+    assert_eq!(status, reqwest::StatusCode::BAD_REQUEST);
     drop(server);
     stop_daemon(&dir);
     let _ = std::fs::remove_dir_all(&dir);

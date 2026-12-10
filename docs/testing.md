@@ -24,14 +24,13 @@ The browser suite runs against the release binary on Linux AMD64. It checks
 terminal reconnection, editor interactions, transfers, search, and selected
 error states. See [browser checks](../tools/browser/README.md).
 
-The browser suite also checks that the chat keeps unsent text while disconnected,
+The browser suite also checks that the conversation page keeps unsent text while disconnected,
 retains expanded tools during streaming, handles file drops without forwarding
 them to the terminal, and keeps other attachments when a removed upload fails.
 
 It also opens an ACP session with a stand-in agent and checks the permission
 menu, questions, helper agents, cancellation of background work, and
 the size of the text.
-The gateway integration tests check image membership and sharing revocation.
 WebSocket tests (`src/integration_tests.rs`, with the client in
 `tests/support/mux_client.rs`) cover the channels of the page's WebSocket:
 opening, closing and reusing a number, the limit of 64, refusals and their

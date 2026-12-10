@@ -93,6 +93,14 @@ impl State {
     /// in the background.
     fn state_update(&mut self, update: &Value) {
         self.background = update["background"].as_array().cloned().unwrap_or_default();
+        for entry in &self.background {
+            if entry["type"] == "terminal"
+                && let Some(id) = entry["terminalId"].as_str()
+                && !self.terminal_history.iter().any(|known| known == id)
+            {
+                self.terminal_history.push(id.to_string());
+            }
+        }
         self.sync_background_helpers();
         match str_of(update, "state") {
             "running" => {
@@ -320,13 +328,14 @@ impl State {
                 json!({"description": "", "prompt": ""}),
             ));
             let version = self.version;
+            let background = self
+                .background
+                .iter()
+                .any(|entry| entry["type"] == "subagent" && entry["sessionId"] == id);
             self.helpers.insert(
                 id.to_string(),
                 Helper {
-                    background: self
-                        .background
-                        .iter()
-                        .any(|entry| entry["type"] == "subagent" && entry["sessionId"] == id),
+                    background,
                     working: true,
                     rev: version,
                     ..Helper::default()
@@ -520,41 +529,59 @@ impl State {
 
     // --------------------------------------------------- background tasks
 
-    /// The terminals the agent lists as working in the background, as the
-    /// page shows them.
+    /// The terminals the agent has listed as working in the background, as the
+    /// page shows them: the ones that work (`listed`), then, up to a limit,
+    /// the ones that have ended, which the page keeps in a list of their own.
     pub fn background_terminals(&self) -> Vec<Value> {
-        self.background
+        const KEPT_FINISHED: usize = 20;
+        let mut shown: Vec<Value> =
+            self.terminal_history
+                .iter()
+                .filter_map(|id| {
+                    let terminal = self.terminals.get(id)?;
+                    let listed = self.background.iter().any(|entry| {
+                        entry["type"] == "terminal" && entry["terminalId"] == id.as_str()
+                    });
+                    let text = terminal.text();
+                    let tail: String = text
+                        .chars()
+                        .rev()
+                        .take(2000)
+                        .collect::<Vec<_>>()
+                        .into_iter()
+                        .rev()
+                        .collect();
+                    // The call that runs in it, which the page leaves out of the text
+                    // while the command is listed.
+                    let tool = self
+                        .tool_terminals
+                        .iter()
+                        .find(|(_, terminal)| terminal.as_str() == id)
+                        .map(|(tool, _)| tool.clone());
+                    Some(json!({
+                        "id": id,
+                        "tool": tool,
+                        "command": terminal.command,
+                        "listed": listed,
+                        "running": listed && !terminal.exited,
+                        "cancelable": terminal.cancelable,
+                        "output": tail,
+                    }))
+                })
+                .collect();
+        // The oldest ended ones go first.
+        let mut ended = shown
             .iter()
-            .filter(|entry| entry["type"] == "terminal")
-            .filter_map(|entry| {
-                let id = entry["terminalId"].as_str()?;
-                let terminal = self.terminals.get(id)?;
-                let text = terminal.text();
-                let tail: String = text
-                    .chars()
-                    .rev()
-                    .take(2000)
-                    .collect::<Vec<_>>()
-                    .into_iter()
-                    .rev()
-                    .collect();
-                // The call that runs in it, which the page leaves out of the text
-                // while the command is listed.
-                let tool = self
-                    .tool_terminals
-                    .iter()
-                    .find(|(_, terminal)| terminal.as_str() == id)
-                    .map(|(tool, _)| tool.clone());
-                Some(json!({
-                    "id": id,
-                    "tool": tool,
-                    "command": terminal.command,
-                    "running": !terminal.exited,
-                    "cancelable": terminal.cancelable,
-                    "output": tail,
-                }))
-            })
-            .collect()
+            .filter(|entry| entry["running"] == false)
+            .count();
+        shown.retain(|entry| {
+            if entry["running"] == false && ended > KEPT_FINISHED {
+                ended -= 1;
+                return false;
+            }
+            true
+        });
+        shown
     }
 
     /// The person stops a terminal that works in the background.
@@ -562,7 +589,7 @@ impl State {
         let terminal = self
             .terminals
             .get(id)
-            .filter(|terminal| terminal.cancelable)?;
+            .filter(|terminal| terminal.cancelable && !terminal.exited)?;
         let session = terminal.session.clone();
         let request = self.allocate(Sent::Other);
         Some(json!({

@@ -61,6 +61,10 @@ pub struct Pipe {
     /// The model and the effort the configuration starts the agent with.
     acp_model: String,
     acp_effort: String,
+    /// How the session opens (`resume:<id>`, `fork:<id>`, or empty for a new one).
+    acp_open: String,
+    acp_mcp: String,
+    acp_providers: String,
     /// The name of the command that started it.
     button: String,
     title: Mutex<String>,
@@ -234,6 +238,9 @@ pub fn create(request: CreateRequest) -> Result<String> {
         acp_mode: request.acp_mode,
         acp_model: request.acp_model,
         acp_effort: request.acp_effort,
+        acp_open: request.acp_open,
+        acp_mcp: request.acp_mcp,
+        acp_providers: request.acp_providers,
         button: request.button,
         title: Mutex::new(request.title),
         shared: AtomicBool::new(request.shared),
@@ -283,11 +290,13 @@ impl Pipe {
             activity: self.activity.load(Ordering::Relaxed),
             pid: self.pid,
             shared: self.shared.load(Ordering::Relaxed),
-            agent: false,
             acp: true,
             acp_mode: self.acp_mode.clone(),
             acp_model: self.acp_model.clone(),
             acp_effort: self.acp_effort.clone(),
+            acp_open: self.acp_open.clone(),
+            acp_mcp: self.acp_mcp.clone(),
+            acp_providers: self.acp_providers.clone(),
             button: self.button.clone(),
         }
     }
@@ -537,6 +546,12 @@ pub struct SavedPipe {
     #[serde(default)]
     acp_effort: String,
     #[serde(default)]
+    acp_open: String,
+    #[serde(default)]
+    acp_mcp: String,
+    #[serde(default)]
+    acp_providers: String,
+    #[serde(default)]
     button: String,
     title: String,
     shared: bool,
@@ -591,6 +606,9 @@ pub fn freeze() -> Result<Vec<SavedPipe>> {
                 acp_mode: pipe.acp_mode.clone(),
                 acp_model: pipe.acp_model.clone(),
                 acp_effort: pipe.acp_effort.clone(),
+                acp_open: pipe.acp_open.clone(),
+                acp_mcp: pipe.acp_mcp.clone(),
+                acp_providers: pipe.acp_providers.clone(),
                 button: pipe.button.clone(),
                 title: pipe.title.lock().unwrap().clone(),
                 shared: pipe.shared.load(Ordering::Relaxed),
@@ -674,6 +692,9 @@ fn adopt(saved: SavedPipe) -> Result<()> {
         acp_mode: saved.acp_mode,
         acp_model: saved.acp_model,
         acp_effort: saved.acp_effort,
+        acp_open: saved.acp_open,
+        acp_mcp: saved.acp_mcp,
+        acp_providers: saved.acp_providers,
         button: saved.button,
         title: Mutex::new(saved.title),
         shared: AtomicBool::new(saved.shared),
@@ -722,6 +743,9 @@ mod tests {
             acp_mode: String::new(),
             acp_model: String::new(),
             acp_effort: String::new(),
+            acp_open: String::new(),
+            acp_mcp: String::new(),
+            acp_providers: String::new(),
             button: String::new(),
             title: Mutex::new("test".into()),
             shared: AtomicBool::new(false),

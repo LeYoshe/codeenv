@@ -21,7 +21,7 @@ use tokio::net::{UnixListener, UnixStream};
 use tokio::sync::mpsc;
 
 /// Bumped on any incompatible change of the messages below.
-pub const PROTOCOL: u32 = 6;
+pub const PROTOCOL: u32 = 8;
 
 /// The first protocol whose daemon can replace itself with a newer binary
 /// (`upgrade`). Older daemons have to be stopped, which ends their terminals.
@@ -36,7 +36,7 @@ const MAX_FRAME: usize = 16 << 20;
 pub enum Request {
     Hello,
     List,
-    Create(CreateRequest),
+    Create(Box<CreateRequest>),
     Kill {
         id: String,
     },
@@ -99,9 +99,6 @@ pub struct CreateRequest {
     pub command: Option<String>,
     #[serde(default)]
     pub shared: bool,
-    /// The command is a coding agent: the terminal gets the conversation view.
-    #[serde(default)]
-    pub agent: bool,
     /// The command speaks over pipes, not a terminal (ACP). `cols` and `rows`
     /// are ignored.
     #[serde(default)]
@@ -115,6 +112,16 @@ pub struct CreateRequest {
     pub acp_model: String,
     #[serde(default)]
     pub acp_effort: String,
+    /// How an agent session opens: empty for a new one, `resume:<id>` or
+    /// `fork:<id>` for an earlier conversation of the agent.
+    #[serde(default)]
+    pub acp_open: String,
+    /// The MCP servers of the session, as a JSON array in the form of the protocol.
+    #[serde(default)]
+    pub acp_mcp: String,
+    /// The provider settings of the session (`providers/set` params), a JSON array.
+    #[serde(default)]
+    pub acp_providers: String,
     /// The name of the command that started it, for the lists.
     #[serde(default)]
     pub button: String,
@@ -143,9 +150,6 @@ pub struct TerminalInfo {
     /// Visible to, and attachable by, every user.
     #[serde(default)]
     pub shared: bool,
-    /// Runs a coding agent, so it has the conversation view.
-    #[serde(default)]
-    pub agent: bool,
     /// A pipe session: an agent speaking ACP, without a terminal.
     #[serde(default)]
     pub acp: bool,
@@ -157,6 +161,15 @@ pub struct TerminalInfo {
     pub acp_model: String,
     #[serde(default)]
     pub acp_effort: String,
+    /// How an agent session opens: empty for a new one, `resume:<id>` or
+    /// `fork:<id>` for an earlier conversation of the agent.
+    #[serde(default)]
+    pub acp_open: String,
+    /// The MCP servers of the session, as a JSON array in the form of the protocol.
+    #[serde(default)]
+    pub acp_mcp: String,
+    #[serde(default)]
+    pub acp_providers: String,
     /// The name of the command that started it. Empty for a shell, and for a
     /// session started before this was kept.
     #[serde(default)]
@@ -270,7 +283,6 @@ struct Session {
     button: String,
     title: Mutex<String>,
     shared: AtomicBool,
-    agent: bool,
     created: u64,
     /// The PTY master. Kept as a plain descriptor so that it can be passed
     /// to the next daemon across `exec`.
@@ -457,9 +469,9 @@ async fn handle(
             }
         }
         Request::Create(request) => match if request.acp {
-            ptyd_pipe::create(request)
+            ptyd_pipe::create(*request)
         } else {
-            create(&sessions, request, scrollback)
+            create(&sessions, *request, scrollback)
         } {
             Ok(id) => Response {
                 id: Some(id),
@@ -663,7 +675,6 @@ fn create(sessions: &Sessions, request: CreateRequest, scrollback: usize) -> Res
         button: request.button,
         title: Mutex::new(request.title),
         shared: AtomicBool::new(request.shared),
-        agent: request.agent,
         created: now(),
         pid,
         master,
@@ -834,11 +845,13 @@ fn terminal_info(session: &Session) -> TerminalInfo {
         activity: session.activity.load(Ordering::Relaxed),
         pid: session.pid.unwrap_or(0),
         shared: session.shared.load(Ordering::Relaxed),
-        agent: session.agent,
         acp: false,
         acp_mode: String::new(),
         acp_model: String::new(),
         acp_effort: String::new(),
+        acp_open: String::new(),
+        acp_mcp: String::new(),
+        acp_providers: String::new(),
         button: session.button.clone(),
     }
 }
@@ -1019,8 +1032,6 @@ struct SavedSession {
     button: String,
     title: String,
     shared: bool,
-    #[serde(default)]
-    agent: bool,
     created: u64,
     activity: u64,
     pid: Option<u32>,
@@ -1150,7 +1161,6 @@ fn restore(path: &Path, sessions: &Sessions, scrollback: usize) -> Result<usize>
             button: saved.button,
             title: Mutex::new(saved.title),
             shared: AtomicBool::new(saved.shared),
-            agent: saved.agent,
             created: saved.created,
             master,
             writer: Mutex::new(writer),
@@ -1195,7 +1205,6 @@ fn prepare_upgrade(sessions: &Sessions, state_path: &Path) -> Result<Vec<Arc<Ses
                     button: session.button.clone(),
                     title: session.title.lock().unwrap().clone(),
                     shared: session.shared.load(Ordering::Relaxed),
-                    agent: session.agent,
                     created: session.created,
                     activity: session.activity.load(Ordering::Relaxed),
                     pid: session.pid,

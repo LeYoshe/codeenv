@@ -41,8 +41,7 @@ Returns the user, interface settings, and configured commands:
   "shell": "/bin/bash",
   "global_buttons": [],
   "admin": true,
-  "port_host_template": "p{port}-vps1.example.com",
-  "chat": false
+  "port_host_template": "p{port}-vps1.example.com"
 }
 ```
 
@@ -51,8 +50,7 @@ hostname. The interface shows it in the header.
 `admin` tells whether the user is an admin: they may open a shell, run admin
 commands, and keep a terminal private. `global_buttons` lists the commands of
 the configuration that the user may run.
-`port_host_template` is `null` when port forwarding is disabled. `chat` tells
-whether the [conversation view](chat.md) is enabled.
+`port_host_template` is `null` when port forwarding is disabled.
 
 ## Files
 
@@ -159,13 +157,18 @@ positions to highlight.
 | Request | Body or parameters | Result |
 |---|---|---|
 | `GET /api/terminals` | — | The user's terminals and every shared terminal |
-| `POST /api/terminals` | `{"title":"...","cwd":"...","button":"id","shared":false}`; all fields optional | Created terminal |
+| `POST /api/terminals` | `{"title":"...","cwd":"...","button":"id","shared":false,"resume":{"session":"...","fork":false}}`; all fields optional | Created terminal |
+| `GET /api/acp/sessions` | `command=<id of an ACP command>`, `cwd=<folder>` | `{"sessions":[{"id","title","updated_at","held","held_by"}],"error":null}`: the earlier conversations of the agent in that folder, the latest first |
 | `PATCH /api/terminals/{id}` | `{"title":"...","shared":true}`; both fields optional | `{}` |
 | `DELETE /api/terminals/{id}` | — | `{}`; requests terminal shutdown |
 
+`resume` starts an ACP session from an earlier conversation, as listed by
+`GET /api/acp/sessions`: `session` is the agent's own id, and with `fork` a copy
+is made instead. A conversation that a session here already holds can only be
+copied (`409` otherwise). It is refused for a command that does not speak ACP.
+
 A terminal has `id`, `title`, `owner`, `created`, `cwd`, `command`, `clients`,
-`activity`, `pid`, `shared`, `agent` (the terminal runs a coding agent, so it
-has the [conversation view](chat.md)), `acp` (an [ACP session](acp.md):
+`activity`, `pid`, `shared`, `acp` (an [ACP session](acp.md):
 there is no terminal, so the page opens a `chat` channel instead of a
 `terminal` one), and
 `acp_mode` (the mode the command keeps the session in, empty if none), and
@@ -203,10 +206,8 @@ See the [daemon protocol](protocol.md) for internal communication.
 
 ## Conversation view
 
-These routes require `chat.enabled` and a terminal marked as an agent; see [Conversation view](chat.md)
-for the messages. An [ACP session](acp.md) uses the same routes without
-`chat.enabled`. They follow the terminal's visibility: a user who cannot see
-a terminal gets 404. The conversation itself is the `chat` channel of the
+These routes are for an [ACP session](acp.md). They follow the terminal's
+visibility: a user who cannot see a terminal gets 404. The conversation itself is the `chat` channel of the
 [WebSocket](#the-websocket).
 
 | Route | Purpose |
@@ -263,7 +264,7 @@ Text frames hold one JSON object.
   The channel also ends with this when the session stops being visible
   (sharing removed, session ended).
 - `forbidden`: the session exists but does not have this view (a `chat`
-  channel on a terminal that has no conversation view).
+  channel on a terminal, which has no conversation).
 - `ended`: the view ended on its own. This can happen during a daemon
   upgrade while the program keeps running; only a terminal's `exit` message
   confirms that its process ended.
@@ -290,7 +291,7 @@ incoming queue; if it stops reading and fills that queue, it closes with
 | `kind` | `open` fields | What it carries |
 |---|---|---|
 | `terminal` | `id`, `cols`, `rows` (default 120 × 32) | A terminal |
-| `chat` | `id` | The conversation of a terminal or of an ACP session |
+| `chat` | `id` | The conversation of an ACP session |
 | `fs` | — | Folder changes. One per connection |
 | `sessions` | — | The list of sessions |
 | `ports` | — | The list of listening ports |
@@ -302,10 +303,9 @@ resize. The server sends `{"ch":N,"m":{"type":"exit"}}` when the program
 exits, then `closed` with `ended`. Closing the channel leaves the terminal
 running.
 
-**`chat`**: the messages of the [conversation view](chat.md) or of the
-[ACP session](acp.md) (`{"t":…}`), the same in both directions as their
-reference gives them. The channel opens an ACP view when the terminal is an
-ACP session, the conversation view of a terminal otherwise.
+**`chat`**: the messages of the [ACP session](acp.md) (`{"t":…}`), in both
+directions as its reference gives them. A terminal has no conversation: the
+channel is refused with `forbidden`.
 
 **`fs`**: the client sends the complete list of folders each time it changes:
 

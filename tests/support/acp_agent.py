@@ -2,10 +2,11 @@
 over stdin and stdout and asks for permission before it "runs" a tool. A
 message says what else it does: "run helper" starts a helper agent,
 "background helper" one that goes on, "background command" a command that goes
-on, "ask me" asks a form of questions, "crash now" ends the program."""
+on, "foreground server" a command that never returns, as Codex runs a server, "ask me" asks a form of questions, "crash now" ends the program."""
 import base64
 import json
 import os
+import threading
 import sys
 import time
 
@@ -28,16 +29,16 @@ def fail(ident, code, message, data=None):
     send({"jsonrpc": "2.0", "id": ident, "error": error})
 
 
-def update(body, session=SESSION):
+def update(body, session=None):
     send({"jsonrpc": "2.0", "method": "session/update",
-          "params": {"sessionId": session, "update": body}})
+          "params": {"sessionId": session or SESSION, "update": body}})
 
 
 # The work that goes on after a turn, which every state of the agent lists.
 BACKGROUND = []
 
 
-def state(name, session=SESSION, **more):
+def state(name, session=None, **more):
     update({"sessionUpdate": "state_update", "state": name,
             "background": list(BACKGROUND), **more}, session)
 
@@ -49,6 +50,7 @@ def prompt_text(params):
 mode = "default"
 pending = None
 logged_in = False
+pending_login = None
 settings = {"mode": "default", "model": "fast", "effort": "medium"}
 message_count = 0
 # A tool call of a prompt has an id of its own, as with a real agent.
@@ -68,6 +70,10 @@ def config_options():
             option("effort", "Effort", "thought_level", ["low", "medium", "high"])]
 
 
+USAGE = {"inputTokens": 4, "outputTokens": 116, "cachedReadTokens": 40721,
+         "cachedWriteTokens": 13321, "totalTokens": 54162}
+
+
 def say(text, message_id):
     update({"sessionUpdate": "agent_message_chunk", "messageId": message_id,
             "content": {"type": "text", "text": text}})
@@ -77,7 +83,7 @@ def end_turn(text):
     global message_count
     message_count += 1
     say(text, "a%d" % message_count)
-    state("idle", stopReason="end_turn")
+    state("idle", stopReason="end_turn", usage=USAGE)
 
 
 def run_helper():
@@ -113,6 +119,23 @@ def finish_background_helper():
     end_turn("It finished.")
 
 
+def codex_helper():
+    # Codex does not list its helpers as background work: they only report
+    # themselves, and a state of their own.
+    update({"sessionUpdate": "subagent_update", "sessionId": "cx1", "title": "Verify web"})
+    update({"sessionUpdate": "subagent_update", "sessionId": "cx1", "capabilities": {"cancel": {}}})
+    state("running", session="cx1")
+    end_turn("Spawned.")
+
+
+def finish_codex_helper():
+    send({"jsonrpc": "2.0", "method": "session/update", "params": {"sessionId": "cx1", "update": {
+        "sessionUpdate": "session_message", "senderSessionId": "cx1",
+        "recipientSessionId": SESSION, "content": [{"type": "text", "text": "Server answers 200"}]}}})
+    state("idle", session="cx1", stopReason="end_turn")
+    end_turn("The helper is done.")
+
+
 def background_command():
     note = "Command running in background with ID: b1. You will be notified when it completes."
     update({"sessionUpdate": "terminal_update", "terminalId": "term1",
@@ -126,6 +149,28 @@ def background_command():
             "content": [{"type": "terminal", "terminalId": "term1"}]})
     BACKGROUND.append({"type": "terminal", "terminalId": "term1"})
     end_turn("Started.")
+
+
+SERVERS = 0
+
+
+def foreground_server():
+    """A call that stays in progress: the agent only says, when its turn ends,
+    that the command goes on in the background."""
+    global SERVERS
+    SERVERS += 1
+    terminal, call = "server%d" % SERVERS, "srv%d" % SERVERS
+    update({"sessionUpdate": "terminal_update", "terminalId": terminal,
+            "command": "python3 -m http.server 800%d" % SERVERS})
+    update({"sessionUpdate": "tool_call_update", "toolCallId": call, "name": "exec_command",
+            "title": "python3 -m http.server 800%d" % SERVERS, "kind": "execute", "status": "in_progress",
+            "rawInput": {"command": "python3 -m http.server 800%d" % SERVERS},
+            "content": [{"type": "terminal", "terminalId": terminal}]})
+    say("The server answers. ", "srv%d" % SERVERS)
+    update({"sessionUpdate": "terminal_update", "terminalId": terminal,
+            "command": "python3 -m http.server 800%d" % SERVERS, "capabilities": {"cancel": {}}})
+    BACKGROUND.append({"type": "terminal", "terminalId": terminal})
+    state("idle", stopReason="end_turn", usage=USAGE)
 
 
 def ask_questions():
@@ -177,18 +222,62 @@ for line in sys.stdin:
     method, ident = message.get("method"), message.get("id")
     if method == "initialize":
         result = {"protocolVersion": 2, "info": {"name": "fake-claude-agent-acp", "version": "1"},
-                  "capabilities": {}}
+                  "capabilities": {"session": {"delete": {}, "fork": {}}}}
+        if not os.environ.get("ACP_NEED_LOGIN"):
+            # A way the person can sign in later, as Codex has.
+            result["authMethods"] = [{"methodId": "device", "type": "agent", "name": "Device code",
+                                      "description": "Sign in on a page with a code"}]
         if os.environ.get("ACP_NEED_LOGIN"):
             result["authMethods"] = [
                 {"id": "browser", "name": "Login in a browser"},
                 {"type": "env_var", "id": "key", "name": "Use FAKE_KEY", "vars": [{"name": "FAKE_KEY"}]}]
         reply(ident, result)
+    elif method == "auth/login" and message["params"].get("methodId") == "device":
+        # Signing in on a page: the agent asks the person to open it, and
+        # answers the login once they have.
+        pending_login = ident
+        send({"jsonrpc": "2.0", "id": 950, "method": "elicitation/create", "params": {
+            "mode": "url", "requestId": ident, "url": "https://auth.example.com/device",
+            "message": "Sign in and enter this code: ABCD-1234", "elicitationId": "e1"}})
     elif method == "auth/login":
         login_method(ident)
     elif method == "session/new" and os.environ.get("ACP_NEED_LOGIN") and not logged_in:
         fail(ident, -32000, "Authentication required")
     elif method == "session/new":
-        reply(ident, {"sessionId": SESSION, "configOptions": config_options()})
+        # As the real adapters do: the commands come with the answer.
+        reply(ident, {"sessionId": SESSION, "configOptions": config_options(),
+                      "availableCommands": [
+            {"type": "command", "name": "plan", "description": "Turn plan mode on.", "input": None},
+            {"type": "command", "name": "mcp", "description": "Show the MCP servers.",
+             "input": {"type": "text", "hint": "[reconnect]"}},
+            {"type": "command", "name": "compact", "description": "Summarize the conversation."}]})
+    elif method == "session/list":
+        # The conversations the agent keeps, one of another folder among them.
+        cwd = message["params"].get("cwd", "")
+        reply(ident, {"sessions": [
+            {"sessionId": "past-2", "cwd": cwd, "title": "Another day", "updatedAt": "2026-01-01T10:00:00Z"},
+            {"sessionId": "past-1", "cwd": cwd, "title": "Earlier work", "updatedAt": "2026-01-02T10:00:00Z"},
+            {"sessionId": "other-1", "cwd": "/elsewhere", "title": "Not here", "updatedAt": "2026-01-03T10:00:00Z"}]})
+    elif method == "session/fork":
+        source = message["params"]["sessionId"]
+        if not (source.startswith("past-") or source == "s1"):
+            fail(ident, -32602, "No such conversation")
+        else:
+            reply(ident, {"sessionId": "fork-" + source, "configOptions": config_options()})
+    elif method == "session/resume":
+        target = message["params"]["sessionId"]
+        if not (target.startswith(("past-", "fork-"))):
+            fail(ident, -32602, "No such conversation")
+        else:
+            SESSION = target
+            # The history comes first, then its end, then the answer.
+            update({"sessionUpdate": "user_message", "messageId": "hist-u",
+                    "content": [{"type": "text", "text": "Earlier question"}]})
+            update({"sessionUpdate": "agent_message_chunk", "messageId": "hist-a",
+                    "content": {"type": "text", "text": "Earlier answer"}})
+            update({"sessionUpdate": "replay_complete"})
+            state("idle")
+            reply(ident, {"configOptions": config_options()})
     elif method == "session/set_config_option":
         params = message["params"]
         if params["value"] == "broken":
@@ -199,10 +288,12 @@ for line in sys.stdin:
             mode = settings["mode"]
             reply(ident, {"configOptions": config_options()})
     elif method == "terminal/cancel":
-        update({"sessionUpdate": "terminal_update", "terminalId": "term1",
+        update({"sessionUpdate": "terminal_update",
+                "terminalId": message["params"].get("terminalId", "term1"),
                 "exitStatus": {"signal": "SIGTERM"}})
         reply(ident, {})
-        BACKGROUND[:] = [e for e in BACKGROUND if e["type"] != "terminal"]
+        BACKGROUND[:] = [e for e in BACKGROUND
+                         if e.get("terminalId") != message["params"].get("terminalId", "term1")]
         state("idle")
     elif method == "session/cancel":
         state("idle", session=message["params"]["sessionId"], stopReason="cancelled")
@@ -232,6 +323,27 @@ for line in sys.stdin:
             state("idle", stopReason="end_turn")
         elif "finish background" in text:
             finish_background_helper()
+        elif "finish codex helper" in text:
+            finish_codex_helper()
+        elif "codex helper" in text:
+            codex_helper()
+        elif "stream a while" in text:
+            for index in range(20):
+                say("chunk %d " % index, "stream")
+                time.sleep(0.15)
+            state("idle", stopReason="end_turn")
+        elif "long command" in text:
+            command = "P=/home/dev/workspace/tableau/.venv/bin/python; $P axel.py 2>&1 | grep -v Fontconfig | grep -v 'warning' | grep -v 'deprecated' | head -40 && echo done-with-a-very-long-line-of-text-that-does-not-fit"
+            update({"sessionUpdate": "tool_call_update", "toolCallId": tool_id, "name": "Bash",
+                    "title": "Rebuild and recheck", "kind": "execute", "status": "completed",
+                    "rawInput": {"command": command, "description": "Rebuild and recheck"},
+                    "rawOutput": "COLLISION shell      x side_inlay      1.1 mm3\ncollisions: 2"})
+            end_turn("Checked.")
+        elif "sign out" in text:
+            send({"jsonrpc": "2.0", "method": "auth/status_update", "params": {"state": "unauthenticated"}})
+            end_turn("You are signed out.")
+        elif "foreground server" in text:
+            foreground_server()
         elif "background command" in text:
             background_command()
         elif "background helper" in text:
@@ -252,6 +364,17 @@ for line in sys.stdin:
             else:
                 ask_permission()
                 pending = text
+    elif ident == 950 and "result" in message:
+        def finish(login=pending_login):
+            reply(login, {})
+            send({"jsonrpc": "2.0", "method": "elicitation/complete", "params": {"elicitationId": "e1"}})
+            send({"jsonrpc": "2.0", "method": "auth/status_update", "params": {
+                "state": "authenticated", "accounts": [{"label": "Test account", "active": True}]}})
+        # The person takes a while on the page: its code must stay in view.
+        if os.environ.get("ACP_LOGIN_PAUSE"):
+            threading.Timer(float(os.environ["ACP_LOGIN_PAUSE"]), finish).start()
+        else:
+            finish()
     elif ident == 901 and "result" in message:
         update({"sessionUpdate": "tool_call_update", "toolCallId": "q1", "status": "completed",
                 "rawOutput": 'User has answered your questions: "Which color?"="Blue", "Which extras?"="A".'})
@@ -265,6 +388,6 @@ for line in sys.stdin:
                 "status": "completed" if chosen == "allow" else "failed",
                 "rawInput": {"command": "echo hi"}, "rawOutput": "hi"})
         say("Permission: " + chosen, "perm")
-        state("idle", stopReason="end_turn")
+        state("idle", stopReason="end_turn", usage=USAGE)
     elif ident is not None and method:
         fail(ident, -32601, "unknown method " + method)

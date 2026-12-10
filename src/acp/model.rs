@@ -1,7 +1,5 @@
-//! The conversation format shown by the chat view, the same for every agent.
-//!
-//! Each adapter (`anthropic.rs`, …) turns what its agent sends to the model
-//! into these types. The browser only knows this format.
+//! The conversation format the page draws, the same for every agent. The
+//! browser only knows this format.
 
 use std::collections::HashMap;
 use std::path::PathBuf;

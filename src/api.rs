@@ -17,7 +17,7 @@ use crate::acp;
 use crate::auth::{User, same_origin};
 use crate::config::{Button, Mode};
 use crate::pty::NewTerminal;
-use crate::{chat, files, ports, ptyd, search, transfer};
+use crate::{acp::uploads, files, ports, ptyd, search, transfer};
 
 pub fn routes() -> Router<Arc<App>> {
     Router::new()
@@ -44,6 +44,7 @@ pub fn routes() -> Router<Arc<App>> {
         .route("/api/search/text", get(search_text))
         .route("/api/search/files", get(search_files))
         .route("/api/terminals", get(terminals).post(create_terminal))
+        .route("/api/acp/sessions", get(past_sessions))
         .route(
             "/api/terminals/{id}",
             patch(update_terminal).delete(kill_terminal),
@@ -53,7 +54,7 @@ pub fn routes() -> Router<Arc<App>> {
         .route(
             "/api/terminals/{id}/upload",
             axum::routing::post(chat_upload)
-                .layer(axum::extract::DefaultBodyLimit::max(chat::view::MAX_UPLOAD)),
+                .layer(axum::extract::DefaultBodyLimit::max(uploads::MAX_UPLOAD)),
         )
         .route("/api/ports", get(list_ports))
         // Harden every API response, then reject cross-site callers. Order:
@@ -122,8 +123,6 @@ struct UserInfo {
     admin: bool,
     /// Subdomain template for port forwarding, or null when it is disabled.
     port_host_template: Option<String>,
-    /// Whether the experimental conversation view is available.
-    chat: bool,
 }
 
 async fn me(State(app): State<Arc<App>>, Extension(user): Extension<User>) -> ApiResult<UserInfo> {
@@ -143,7 +142,6 @@ async fn me(State(app): State<Arc<App>>, Extension(user): Extension<User>) -> Ap
             .collect(),
         admin,
         port_host_template: app.host_template.as_ref().map(|t| t.template()),
-        chat: app.chat.is_some(),
     }))
 }
 
@@ -182,6 +180,82 @@ async fn terminals(
 }
 
 #[derive(Deserialize)]
+struct PastQuery {
+    /// Id of the command, which must be one that speaks ACP.
+    command: String,
+    #[serde(default)]
+    cwd: String,
+}
+
+#[derive(Serialize)]
+struct PastSession {
+    #[serde(flatten)]
+    past: acp::past::Past,
+    /// A session here holds this conversation now: it can be copied, not taken up.
+    held: bool,
+    /// The name of that session, when the person can see it.
+    held_by: Option<String>,
+}
+
+#[derive(Serialize)]
+struct PastSessions {
+    sessions: Vec<PastSession>,
+    /// Why there is no list, when the agent could not give one.
+    error: Option<String>,
+}
+
+/// The earlier conversations of an agent, for starting a session from one.
+async fn past_sessions(
+    State(app): State<Arc<App>>,
+    Extension(user): Extension<User>,
+    Query(query): Query<PastQuery>,
+) -> ApiResult<PastSessions> {
+    let button = find_button(&app, &user, &query.command).await?;
+    if button.mode != Mode::Acp {
+        return Err(bad_request("this command does not speak ACP"));
+    }
+    let folder = if button.anywhere {
+        &query.cwd
+    } else {
+        &button.cwd
+    };
+    let cwd = files::terminal_cwd(&app.root, &app.home, folder)
+        .map_err(|e| bad_request(format!("{e:#}")))?;
+    // A few agents may start at once, not as many as people can ask for.
+    static SLOTS: tokio::sync::Semaphore = tokio::sync::Semaphore::const_new(2);
+    let _slot = SLOTS
+        .acquire()
+        .await
+        .map_err(|e| bad_request(e.to_string()))?;
+    let command = button.command.replace("{name}", &shell_quote("session"));
+    let asked = acp::past::list(&command, &cwd, env!("CARGO_PKG_VERSION")).await;
+    let (found, error) = match asked {
+        Ok(found) => (found, None),
+        Err(e) => (Vec::new(), Some(format!("{e:#}"))),
+    };
+    let held = app.acp.held_conversations();
+    let visible: std::collections::HashMap<String, String> = app
+        .pty
+        .list_visible(&user.email)
+        .await?
+        .into_iter()
+        .map(|terminal| (terminal.id, terminal.title))
+        .collect();
+    let sessions = found
+        .into_iter()
+        .map(|past| {
+            let holder = held.get(&past.id);
+            PastSession {
+                held: holder.is_some(),
+                held_by: holder.and_then(|terminal| visible.get(terminal).cloned()),
+                past,
+            }
+        })
+        .collect();
+    Ok(Json(PastSessions { sessions, error }))
+}
+
+#[derive(Deserialize)]
 struct CreateTerminal {
     #[serde(default)]
     title: String,
@@ -191,6 +265,18 @@ struct CreateTerminal {
     button: Option<String>,
     #[serde(default)]
     shared: bool,
+    /// An agent session can take up an earlier conversation of the agent.
+    #[serde(default)]
+    resume: Option<ResumeRequest>,
+}
+
+#[derive(Deserialize)]
+struct ResumeRequest {
+    /// The agent's own id of the conversation, as `GET /api/acp/sessions` lists it.
+    session: String,
+    /// A copy to continue from, which leaves the conversation as it is.
+    #[serde(default)]
+    fork: bool,
 }
 
 /// The command a user asked to run. Users never send command text: only a
@@ -250,12 +336,49 @@ async fn create_terminal(
                 mode: button.acp_mode.clone(),
                 model: button.acp_model.clone(),
                 effort: button.acp_effort.clone(),
+                open: acp::state::Opening::New,
+                mcp: button
+                    .mcp
+                    .iter()
+                    .map(crate::config::McpServer::to_acp)
+                    .collect(),
+                providers: button
+                    .providers
+                    .iter()
+                    .map(crate::config::Provider::to_acp)
+                    .collect(),
             },
         ),
         None => (None, Mode::Terminal, acp::Wanted::default()),
     };
-    let agent = mode == Mode::Chat;
     let acp = mode == Mode::Acp;
+    // An earlier conversation of the agent: taken up, or copied when another
+    // session here holds it (two sessions would write to the same one).
+    let mut wanted = wanted;
+    if let Some(resume) = &request.resume {
+        if !acp {
+            return Err(bad_request(
+                "only a session with an agent can take up a conversation",
+            ));
+        }
+        if !acp::state::valid_session_id(&resume.session) {
+            return Err(bad_request("not a conversation of the agent"));
+        }
+        if !resume.fork && app.acp.held_conversations().contains_key(&resume.session) {
+            return Err(ApiError(
+                StatusCode::CONFLICT,
+                "this conversation is open in another session: fork it instead".into(),
+            ));
+        }
+        wanted.open = if resume.fork {
+            acp::state::Opening::Fork(resume.session.clone())
+        } else {
+            acp::state::Opening::Resume(resume.session.clone())
+        };
+    }
+    let acp_open = wanted.open.encode();
+    let acp_mcp = serde_json::to_string(&wanted.mcp).unwrap_or_default();
+    let acp_providers = serde_json::to_string(&wanted.providers).unwrap_or_default();
     // Keep the count and creation together across concurrent requests.
     static CREATE_LOCK: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
     let _creation = CREATE_LOCK.lock().await;
@@ -270,12 +393,6 @@ async fn create_terminal(
     }
     // Terminals are shared unless the user is allowed to keep them private.
     let shared = request.shared || !app.is_admin(&user.email);
-    // Agents are pointed at the gateway, for the chat view. Other commands are
-    // not: they have no chat view.
-    let chat_env = match &app.chat {
-        Some(chat) if agent => chat.terminal_env(),
-        _ => Vec::new(),
-    };
     let id = app
         .pty
         .create(NewTerminal {
@@ -284,13 +401,14 @@ async fn create_terminal(
             cwd: &cwd,
             command: command.as_deref(),
             shared,
-            agent: agent && app.chat.is_some(),
             acp,
             acp_mode: &wanted.mode,
             acp_model: &wanted.model,
             acp_effort: &wanted.effort,
+            acp_open: &acp_open,
+            acp_mcp: &acp_mcp,
+            acp_providers: &acp_providers,
             button: button.as_ref().map_or("", |button| button.name.as_str()),
-            env: chat_env,
         })
         .await?;
     if acp {
@@ -360,9 +478,6 @@ async fn kill_terminal(
 ) -> ApiResult<serde_json::Value> {
     visible_terminal(&app, &user, &id).await?;
     app.pty.kill(&id).await?;
-    if let Some(chat) = &app.chat {
-        chat.forget(&id);
-    }
     Ok(Json(json!({})))
 }
 
@@ -643,22 +758,15 @@ async fn chat_media(
     Path((id, media)): Path<(String, String)>,
 ) -> Result<Response, ApiError> {
     let terminal = visible_terminal(&app, &user, &id).await?;
-    let found = if terminal.acp {
-        Some(&app.acp)
-            .filter(|acp| {
-                acp.open(&id, &terminal.cwd, acp::Wanted::from(&terminal))
-                    .contains_media(&media)
-            })
-            .and_then(|acp| acp.media().get(&media))
+    let found = if terminal.acp
+        && app
+            .acp
+            .open(&id, &terminal.cwd, acp::Wanted::from(&terminal))
+            .contains_media(&media)
+    {
+        app.acp.media().get(&media)
     } else {
-        app.chat
-            .as_ref()
-            .filter(|_| terminal.agent)
-            .filter(|chat| {
-                chat.conversation(&id)
-                    .is_some_and(|conversation| conversation.contains_media(&media))
-            })
-            .and_then(|chat| chat.media.get(&media))
+        None
     };
     let (mime, bytes) =
         found.ok_or_else(|| ApiError(StatusCode::NOT_FOUND, "picture not found".into()))?;
@@ -682,8 +790,8 @@ struct UploadQuery {
     name: String,
 }
 
-/// Stores a file the person attaches in the chat view and returns its path,
-/// which is then typed into the terminal for the agent to read.
+/// Stores a file the person attaches to a message and returns its path, for the
+/// agent to read.
 async fn chat_upload(
     State(app): State<Arc<App>>,
     Extension(user): Extension<User>,
@@ -692,13 +800,13 @@ async fn chat_upload(
     body: axum::body::Bytes,
 ) -> ApiResult<serde_json::Value> {
     let terminal = visible_terminal(&app, &user, &id).await?;
-    if !terminal.acp && (app.chat.is_none() || !terminal.agent) {
+    if !terminal.acp {
         return Err(ApiError(
             StatusCode::NOT_FOUND,
-            "the conversation view is not enabled for this terminal".into(),
+            "this session has no conversation".into(),
         ));
     }
-    let path = chat::view::save_upload(&app.data_dir, &id, &query.name, &body)
+    let path = uploads::save_upload(&app.data_dir, &id, &query.name, &body)
         .map_err(|e| bad_request(format!("{e:#}")))?;
     Ok(Json(json!({ "path": path })))
 }

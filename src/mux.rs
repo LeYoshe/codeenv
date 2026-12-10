@@ -359,13 +359,7 @@ impl Connection {
                         wanted: crate::acp::Wanted::from(&terminal),
                     });
                 }
-                if self.app.chat.is_none() || !terminal.agent {
-                    return Err(refuse(
-                        "forbidden",
-                        "the conversation view is not enabled for this session",
-                    ));
-                }
-                Ok(Serving::Chat { id: id.into() })
+                Err(refuse("forbidden", "this session has no conversation"))
             }
             "fs" => {
                 if self.channels.values().any(|entry| entry.kind == "fs") {
@@ -390,9 +384,6 @@ enum Serving {
         cwd: String,
         wanted: crate::acp::Wanted,
     },
-    Chat {
-        id: String,
-    },
     Files,
     Sessions,
     Ports,
@@ -407,7 +398,6 @@ impl Serving {
             Serving::Acp { id, cwd, wanted } => {
                 crate::acp::view::serve(app, user, id, cwd, wanted, channel).await
             }
-            Serving::Chat { id } => crate::chat::view::serve(app, user, id, channel).await,
             Serving::Files => crate::watch::serve(app, channel).await,
             Serving::Sessions => sessions(app, user, channel).await,
             Serving::Ports => ports(app, user, channel).await,

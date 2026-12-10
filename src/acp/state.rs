@@ -12,9 +12,9 @@ use std::collections::{HashMap, HashSet, VecDeque};
 use serde::Serialize;
 use serde_json::{Value, json};
 
-use crate::chat::anthropic::tool_part;
-use crate::chat::menu::{Menu, MenuOption};
-use crate::chat::model::{Event, EventKind, Media, Output, Part, Role, Tool, ToolKind, Turn};
+use super::menu::{Menu, MenuOption};
+use super::model::{Event, EventKind, Media, Output, Part, Role, Tool, ToolKind, Turn};
+use super::tools::tool_part;
 
 mod v2;
 
@@ -30,7 +30,58 @@ pub enum Run {
     RequiresAction,
 }
 
-/// Where the opening exchange (`initialize`, then `session/new`) stands.
+/// How a session opens with the agent: a new conversation, or one the agent
+/// already has.
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub enum Opening {
+    #[default]
+    New,
+    /// Take up an earlier conversation (`session/resume`), replaying it.
+    Resume(String),
+    /// Start from a copy of an earlier conversation (`session/fork`); the copy
+    /// is then resumed, to replay it.
+    Fork(String),
+}
+
+impl Opening {
+    /// The form kept with the session: `resume:<id>`, `fork:<id>`, or empty.
+    pub fn parse(text: &str) -> Self {
+        match text.split_once(':') {
+            Some(("resume", id)) if valid_session_id(id) => Self::Resume(id.into()),
+            Some(("fork", id)) if valid_session_id(id) => Self::Fork(id.into()),
+            _ => Self::New,
+        }
+    }
+
+    pub fn encode(&self) -> String {
+        match self {
+            Self::New => String::new(),
+            Self::Resume(id) => format!("resume:{id}"),
+            Self::Fork(id) => format!("fork:{id}"),
+        }
+    }
+
+    /// The session of the agent this one takes up, if any.
+    pub fn source(&self) -> Option<&str> {
+        match self {
+            Self::New => None,
+            Self::Resume(id) | Self::Fork(id) => Some(id),
+        }
+    }
+}
+
+/// A session id the agent gave, as it is kept and sent back: no spaces or
+/// control characters, of a sane length.
+pub fn valid_session_id(id: &str) -> bool {
+    !id.is_empty()
+        && id.len() <= 200
+        && id
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | '.' | ':'))
+}
+
+/// Where the opening exchange (`initialize`, then `session/new`, or
+/// `session/resume` or `session/fork` for an earlier conversation) stands.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Phase {
     NeedInitialize,
@@ -41,6 +92,12 @@ pub enum Phase {
     /// `authenticate` is owed.
     NeedAuth,
     Authenticating,
+    /// The agent wants a login that only the person can make (a page to open,
+    /// say): they choose a way, and the session opens after it.
+    SignedOut,
+    /// The provider settings of the configuration were sent; their answers
+    /// come before the session opens.
+    Configuring,
     Ready,
     /// The agent refused to start. The notice says why.
     Failed,
@@ -52,7 +109,15 @@ pub enum Phase {
 enum Sent {
     Initialize,
     NewSession,
+    /// `session/resume`: the answer opens the session (it was replayed before).
+    ResumeSession,
+    /// `session/fork`: the answer names the copy, which is then resumed.
+    ForkSession,
     Authenticate,
+    /// `providers/set`.
+    Provider,
+    /// `auth/login` asked by the person, in an open session.
+    Login,
     Prompt,
     /// A request whose answer only matters if it is an error.
     Other,
@@ -92,6 +157,7 @@ impl Permission {
             title: self.title.clone(),
             body: self.body.clone(),
             question: String::new(),
+            link: None,
             options: self
                 .options
                 .iter()
@@ -134,6 +200,10 @@ pub struct Elicitation {
     /// The boxes ticked in the current field, when it takes several answers.
     ticked: Vec<bool>,
     answered: bool,
+    /// For a page the agent asks the person to open (`mode: "url"`): the
+    /// page, and the id the agent completes it with.
+    url: Option<String>,
+    id: Option<String>,
 }
 
 /// A setting of the session the agent lets the person choose, such as the
@@ -193,6 +263,14 @@ impl ConfigOption {
     }
 }
 
+/// What the agent says about its account.
+#[derive(Debug, Clone, PartialEq)]
+pub struct AuthStatus {
+    pub signed_in: bool,
+    /// The account shown to the person: its label, or its address.
+    pub account: String,
+}
+
 /// A way to log in to the agent. Only the ones that read the environment of
 /// the agent's own process can be tried by this client: the others need a
 /// person with a browser or the agent's own tools.
@@ -203,13 +281,28 @@ struct AuthMethod {
     /// The variables the agent reads, for a method of the environment.
     vars: Vec<String>,
     env: bool,
+    /// The agent logs in by itself when asked (`auth/login`): the person
+    /// chooses it, as for ChatGPT with Codex.
+    agent: bool,
+    description: String,
+    /// The method takes a secret the person types (an API key): the agent
+    /// says so in its own `_meta`, under the id of the method.
+    secret: bool,
 }
 
 impl AuthMethod {
     fn parse(method: &Value) -> Self {
         Self {
-            id: str_of(method, "id").to_string(),
+            // `methodId` in the protocol; older agents said `id`.
+            id: method["methodId"]
+                .as_str()
+                .unwrap_or_else(|| str_of(method, "id"))
+                .to_string(),
             name: str_of(method, "name").to_string(),
+            description: str_of(method, "description").to_string(),
+            agent: method["type"] == "agent",
+            secret: method["type"] == "agent"
+                && method["_meta"][method["methodId"].as_str().unwrap_or_default()].is_object(),
             vars: method["vars"]
                 .as_array()
                 .into_iter()
@@ -221,6 +314,14 @@ impl AuthMethod {
     }
 }
 
+/// A page the person opened for the agent (`mode: "url"`).
+#[derive(Clone, Debug, PartialEq)]
+pub struct Page {
+    pub url: String,
+    pub message: String,
+    id: Option<String>,
+}
+
 /// The label of the option that lets the person write an answer.
 pub const OTHER: &str = "Other";
 const SUBMIT: &str = "Submit";
@@ -228,6 +329,35 @@ const SUBMIT: &str = "Submit";
 impl Elicitation {
     /// A form the client can show. Anything else is cancelled.
     fn parse(request: &Value, params: &Value) -> Option<Self> {
+        if params["mode"] == "url" {
+            // Only a web page: the person opens it, nothing else.
+            let url = params["url"]
+                .as_str()
+                .filter(|url| url.starts_with("https://") || url.starts_with("http://"))?;
+            let choice =
+                |value: &str, label: &str| (value.to_string(), label.to_string(), String::new());
+            return Some(Self {
+                request: request.clone(),
+                fields: vec![Field {
+                    key: "action".into(),
+                    header: "Open a page".into(),
+                    question: str_of(params, "message").to_string(),
+                    multiple: false,
+                    options: vec![
+                        choice("accept", "Open the page"),
+                        choice("decline", "Cancel"),
+                    ],
+                    custom: None,
+                    other_value: None,
+                }],
+                content: serde_json::Map::new(),
+                current: 0,
+                ticked: vec![false; 2],
+                answered: false,
+                url: Some(url.to_string()),
+                id: params["elicitationId"].as_str().map(String::from),
+            });
+        }
         if params["mode"] != "form" {
             return None;
         }
@@ -331,6 +461,8 @@ impl Elicitation {
             current: 0,
             ticked,
             answered: false,
+            url: None,
+            id: None,
         })
     }
 
@@ -368,12 +500,20 @@ impl Elicitation {
             body: String::new(),
             question: field.question.clone(),
             options,
+            link: self.url.clone(),
         }
     }
 
     /// Settles the current field with `value` and moves to the next. The
     /// reply, once there is no field left.
     fn settle(&mut self, key: &str, value: Value) -> Option<Value> {
+        if self.url.is_some() {
+            // A page to open: the answer is the action, nothing else.
+            self.answered = true;
+            return Some(json!({
+                "jsonrpc": "2.0", "id": self.request, "result": {"action": value}
+            }));
+        }
         self.content.insert(key.to_string(), value);
         self.current += 1;
         match self.fields.get(self.current) {
@@ -514,6 +654,25 @@ pub struct State {
     /// Helper agents by the id of the tool call that started them.
     pub helpers: HashMap<String, Helper>,
     pub commands: Vec<Value>,
+    /// The MCP servers the configuration gives the session, in the form of the
+    /// protocol. Set by the session before it takes what is due.
+    pub servers: Vec<Value>,
+    /// Whether the agent is signed in, and as whom, as it last said
+    /// (`auth/status_update`).
+    pub auth: Option<AuthStatus>,
+    /// The page the person was sent to and the agent still waits for, with
+    /// its instructions (a code to enter). It stays visible until the agent
+    /// says it is done (`elicitation/complete`).
+    pub page: Option<Page>,
+    /// Why the last login of the person failed, until they are signed in.
+    pub login_error: Option<String>,
+    /// The `providers/set` requests of the configuration (their params).
+    pub providers: Vec<Value>,
+    /// Whether the agent has `providers`, and whether the requests were made.
+    providers_supported: bool,
+    providers_sent: bool,
+    /// The kinds of MCP server (`stdio`, `http`) the agent said it accepts.
+    mcp_kinds: Vec<&'static str>,
     pub modes: Vec<Mode>,
     pub mode: Option<String>,
     /// Bumped by every record, so a view knows something changed.
@@ -537,6 +696,9 @@ pub struct State {
     /// The work that goes on in the background, as listed by the
     /// agent (terminals, helpers).
     background: Vec<Value>,
+    /// The terminals the agent has listed as working in the background, in
+    /// the order it listed them. They stay known after they end.
+    terminal_history: Vec<String>,
     /// The terminals the agent reports.
     terminals: HashMap<String, Terminal>,
     /// The terminal of a tool call, by the id of the call.
@@ -551,6 +713,8 @@ pub struct State {
     draft_message: Option<String>,
     /// The model and the effort of the configuration have been asked for.
     defaults_asked: bool,
+    /// The copy `session/fork` made, until it is resumed.
+    forked: Option<String>,
     /// How the agent says it can be logged in, from `initialize`.
     auth_methods: Vec<AuthMethod>,
     /// `authenticate` requests made so far, one per method tried in order.
@@ -576,6 +740,14 @@ impl Default for State {
             elicitations: VecDeque::new(),
             helpers: HashMap::new(),
             commands: Vec::new(),
+            servers: Vec::new(),
+            auth: None,
+            page: None,
+            login_error: None,
+            providers: Vec::new(),
+            providers_supported: false,
+            providers_sent: false,
+            mcp_kinds: Vec::new(),
             modes: Vec::new(),
             mode: None,
             version: 0,
@@ -588,6 +760,7 @@ impl Default for State {
             config: Vec::new(),
             run: Run::Idle,
             background: Vec::new(),
+            terminal_history: Vec::new(),
             terminals: HashMap::new(),
             tool_terminals: HashMap::new(),
             echoes: 0,
@@ -595,6 +768,7 @@ impl Default for State {
             foreign_message: None,
             draft_message: None,
             defaults_asked: false,
+            forked: None,
             auth_methods: Vec::new(),
             auth_attempts: 0,
             authenticated: false,
@@ -637,6 +811,40 @@ impl State {
             .map(Permission::menu)
     }
 
+    /// What the agent says about its login (`auth/status_update`, or the
+    /// answer to `auth/status`).
+    fn auth_status(&mut self, params: &Value) {
+        // `unknown` says nothing: keep what was known.
+        if !matches!(
+            params["state"].as_str(),
+            Some("authenticated" | "unauthenticated")
+        ) {
+            return;
+        }
+        let account = params["accounts"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .find(|account| account["active"] == true)
+            .map(|account| {
+                let label = str_of(account, "label");
+                if label.is_empty() {
+                    str_of(account, "email")
+                } else {
+                    label
+                }
+            })
+            .unwrap_or("");
+        self.page = None;
+        if params["state"] == "authenticated" {
+            self.login_error = None;
+        }
+        self.auth = Some(AuthStatus {
+            signed_in: params["state"] == "authenticated",
+            account: account.to_string(),
+        });
+    }
+
     /// Reads one record of the log.
     pub fn apply(&mut self, record: &Value, media: &Media) {
         self.version += 1;
@@ -654,6 +862,27 @@ impl State {
         match (method, message.get("id")) {
             (None, Some(id)) => self.answered(id, message),
             (Some(method), Some(id)) => self.requested(id, method, message),
+            (Some("auth/status_update"), None) => self.auth_status(&message["params"]),
+            // The agent finished what it asked the person to do on a page.
+            (Some("elicitation/complete"), None) => {
+                let id = message["params"]["elicitationId"].as_str();
+                if self
+                    .page
+                    .as_ref()
+                    .is_some_and(|page| id.is_none() || page.id.as_deref() == id)
+                {
+                    self.page = None;
+                }
+                self.elicitations
+                    .retain(|form| id.is_none() || form.id.as_deref() != id);
+                if self
+                    .elicitation
+                    .as_ref()
+                    .is_some_and(|form| id.is_some() && form.id.as_deref() == id)
+                {
+                    self.elicitation = self.elicitations.pop_front();
+                }
+            }
             (Some("session/update"), None) => self.updated_v2(
                 str_of(&message["params"], "sessionId"),
                 &message["params"]["update"],
@@ -683,9 +912,72 @@ impl State {
                         .flatten()
                         .map(AuthMethod::parse)
                         .collect();
+                    self.providers_supported = result["capabilities"]["providers"].is_object();
+                    // What kinds of MCP server the agent can be given.
+                    let mcp = &result["capabilities"]["session"]["mcp"];
+                    self.mcp_kinds = ["stdio", "http"]
+                        .into_iter()
+                        .filter(|kind| mcp[kind].is_object())
+                        .collect();
                     self.phase = Phase::NeedSession;
                 }
                 Some(text) => self.fail(text),
+            },
+            Sent::ResumeSession => match failure {
+                None => {
+                    // The history came as updates before this answer.
+                    self.config = ConfigOption::parse_all(&result["configOptions"]);
+                    self.model = current_model(result);
+                    self.modes_from_config();
+                    self.set_commands(&result["availableCommands"]);
+                    self.opened();
+                    self.phase = Phase::Ready;
+                }
+                Some(_) if auth_required && !self.authenticated => self.next_login_or_fail(),
+                Some(text) => self.fail(format!("The conversation could not be resumed: {text}")),
+            },
+            Sent::ForkSession => match failure {
+                None => {
+                    self.forked = Some(str_of(result, "sessionId").to_string());
+                    self.phase = Phase::NeedSession;
+                }
+                Some(_) if auth_required && !self.authenticated => self.next_login_or_fail(),
+                Some(text) => self.fail(format!("The conversation could not be forked: {text}")),
+            },
+            Sent::Provider => match failure {
+                None => {
+                    if !self.sent.values().any(|kind| *kind == Sent::Provider) {
+                        self.phase = Phase::NeedSession;
+                    }
+                }
+                Some(text) => self.fail(format!("The agent refused a provider setting: {text}")),
+            },
+            Sent::Login => match failure {
+                None if self.phase == Phase::Authenticating => {
+                    // Signed in before the session: it opens now.
+                    self.authenticated = true;
+                    self.notice = None;
+                    self.page = None;
+                    self.login_error = None;
+                    self.phase = Phase::NeedSession;
+                }
+                None => {}
+                // A login that ends once the session is open (signed in
+                // elsewhere, or the person cancelled the page) is not news.
+                Some(_) if !self.signed_out() => {
+                    self.page = None;
+                }
+                Some(text) => {
+                    self.page = None;
+                    // Another login may still be waiting for the person.
+                    if self.sent.values().any(|kind| *kind == Sent::Login) {
+                        return;
+                    }
+                    self.login_error = Some(text);
+                    if self.phase == Phase::Authenticating {
+                        self.phase = Phase::SignedOut;
+                    }
+                }
             },
             Sent::Authenticate => match failure {
                 None => {
@@ -700,6 +992,8 @@ impl State {
                     self.config = ConfigOption::parse_all(&result["configOptions"]);
                     self.model = current_model(result);
                     self.modes_from_config();
+                    self.set_commands(&result["availableCommands"]);
+                    self.opened();
                     self.phase = Phase::Ready;
                 }
                 // The agent asks for a login (code -32000): try the ways it
@@ -816,6 +1110,12 @@ impl State {
             .filter(|method| !method.env)
             .map(|method| method.name.as_str())
             .collect();
+        // A way the person can choose, which the agent runs.
+        if self.auth_methods.iter().any(|method| method.agent) {
+            self.notice = Some("Sign in to start the agent.".into());
+            self.phase = Phase::SignedOut;
+            return;
+        }
         let mut text = String::from("The agent needs a login before it can start.");
         if !vars.is_empty() {
             text.push_str(&format!(
@@ -950,6 +1250,37 @@ impl State {
                         self.sent.insert(number, Sent::NewSession);
                         self.phase = Phase::Opening;
                     }
+                    "session/resume" => {
+                        self.sent.insert(number, Sent::ResumeSession);
+                        self.phase = Phase::Opening;
+                        // The updates that replay the history name the session
+                        // before the answer comes.
+                        self.session_id = Some(str_of(&message["params"], "sessionId").to_string());
+                        // The conversation keeps the model and the effort it had.
+                        self.defaults_asked = true;
+                    }
+                    "session/fork" => {
+                        self.sent.insert(number, Sent::ForkSession);
+                        self.phase = Phase::Opening;
+                        self.defaults_asked = true;
+                    }
+                    "providers/set" => {
+                        self.sent.insert(number, Sent::Provider);
+                        self.providers_sent = true;
+                        self.phase = Phase::Configuring;
+                    }
+                    // The person signing in, in a session that is open.
+                    "auth/login"
+                        if self.auth_methods.iter().any(|known| {
+                            known.agent && known.id == str_of(&message["params"], "methodId")
+                        }) =>
+                    {
+                        self.sent.insert(number, Sent::Login);
+                        self.login_error = None;
+                        if self.phase == Phase::SignedOut {
+                            self.phase = Phase::Authenticating;
+                        }
+                    }
                     "auth/login" => {
                         self.sent.insert(number, Sent::Authenticate);
                         self.auth_attempts += 1;
@@ -997,11 +1328,16 @@ impl State {
             (None, Some(id)) => {
                 self.refuse.retain(|pending| pending != id);
                 self.cancel.retain(|pending| pending != id);
-                if self
-                    .elicitation
-                    .as_ref()
-                    .is_some_and(|form| &form.request == id)
-                {
+                if let Some(form) = self.elicitation.as_ref().filter(|form| &form.request == id) {
+                    // The log tells it, so it is still there after a restart.
+                    if let (Some(url), true) = (&form.url, message["result"]["action"] == "accept")
+                    {
+                        self.page = Some(Page {
+                            url: url.clone(),
+                            message: form.fields[0].question.clone(),
+                            id: form.id.clone(),
+                        });
+                    }
                     self.elicitation = self.elicitations.pop_front();
                 }
                 if self
@@ -1021,6 +1357,7 @@ impl State {
         self.sent.clear();
         self.permission = None;
         self.elicitation = None;
+        self.page = None;
         self.permissions.clear();
         self.elicitations.clear();
         self.stop_helpers();
@@ -1075,12 +1412,18 @@ impl State {
                     self.title = Some(title.to_string());
                 }
             }
-            "available_commands_update" => {
-                if let Some(commands) = update["availableCommands"].as_array() {
-                    self.commands = commands.clone();
-                }
-            }
+            // The end of a replayed history: nothing to do, the turns are there.
+            "replay_complete" => {}
+            "available_commands_update" => self.set_commands(&update["availableCommands"]),
             _ => {}
+        }
+    }
+
+    /// The commands of the agent: with the answer that opens the session, and
+    /// again whenever they change. Each list replaces the last.
+    fn set_commands(&mut self, commands: &Value) {
+        if let Some(commands) = commands.as_array() {
+            self.commands = commands.clone();
         }
     }
 
@@ -1282,7 +1625,13 @@ impl State {
     /// configuration asks for, and a refusal for each
     /// request of the agent that we do not serve. Calling it again returns
     /// nothing new until the log changes.
-    pub fn take_due(&mut self, cwd: &str, version: &str, fixed_mode: &str) -> Vec<Value> {
+    pub fn take_due(
+        &mut self,
+        cwd: &str,
+        version: &str,
+        fixed_mode: &str,
+        opening: &Opening,
+    ) -> Vec<Value> {
         let mut due = Vec::new();
         match self.phase {
             Phase::NeedInitialize => {
@@ -1295,7 +1644,7 @@ impl State {
                     "params": {
                         "protocolVersion": 2,
                         "info": {"name": "codeenv", "version": version},
-                        "capabilities": {"elicitation": {"form": {}}},
+                        "capabilities": {"elicitation": {"form": {}, "url": {}}},
                     }
                 }));
             }
@@ -1319,13 +1668,60 @@ impl State {
                     None => self.next_login_or_fail(),
                 }
             }
+            Phase::NeedSession
+                if self.providers_supported
+                    && !self.providers_sent
+                    && !self.providers.is_empty() =>
+            {
+                // Before the session: it is made with these settings.
+                self.providers_sent = true;
+                self.phase = Phase::Configuring;
+                for params in self.providers.clone() {
+                    let id = self.allocate(Sent::Provider);
+                    due.push(json!({
+                        "jsonrpc": "2.0", "id": id, "method": "providers/set", "params": params
+                    }));
+                }
+            }
             Phase::NeedSession => {
-                let id = self.allocate(Sent::NewSession);
+                // Only the servers of a kind the agent accepts: it refuses the
+                // others, and the session would not open.
+                let servers: Vec<&Value> = self
+                    .servers
+                    .iter()
+                    .filter(|server| {
+                        server["type"]
+                            .as_str()
+                            .is_some_and(|kind| self.mcp_kinds.contains(&kind))
+                    })
+                    .collect();
+                // The history is replayed from its start: the log is the whole
+                // conversation, as for any session.
+                let resume = |session: &str| {
+                    json!({"sessionId": session, "cwd": cwd, "mcpServers": servers,
+                           "replayFrom": {"type": "start"}})
+                };
+                let (method, params, kind) = match (opening, self.forked.clone()) {
+                    (Opening::New, _) => (
+                        "session/new",
+                        json!({"cwd": cwd, "mcpServers": servers}),
+                        Sent::NewSession,
+                    ),
+                    (Opening::Resume(session), _) => {
+                        ("session/resume", resume(session), Sent::ResumeSession)
+                    }
+                    (Opening::Fork(session), None) => (
+                        "session/fork",
+                        json!({"sessionId": session, "cwd": cwd, "mcpServers": servers}),
+                        Sent::ForkSession,
+                    ),
+                    (Opening::Fork(_), Some(copy)) => {
+                        ("session/resume", resume(&copy), Sent::ResumeSession)
+                    }
+                };
+                let id = self.allocate(kind);
                 self.phase = Phase::Opening;
-                due.push(json!({
-                    "jsonrpc": "2.0", "id": id, "method": "session/new",
-                    "params": {"cwd": cwd, "mcpServers": []}
-                }));
+                due.push(json!({"jsonrpc": "2.0", "id": id, "method": method, "params": params}));
             }
             _ => {}
         }
@@ -1384,10 +1780,77 @@ impl State {
         self.set_config(&id, mode)
     }
 
+    /// The person chose a way to sign in, which the agent announced.
+    pub fn login(&mut self, method: &str, secret: Option<&str>) -> Option<Value> {
+        // Also while a login waits for the person: they ask for a new code.
+        if !matches!(
+            self.phase,
+            Phase::Ready | Phase::SignedOut | Phase::Authenticating
+        ) || !self
+            .auth_methods
+            .iter()
+            .any(|known| known.agent && known.id == method)
+        {
+            return None;
+        }
+        let takes_secret = self
+            .auth_methods
+            .iter()
+            .any(|known| known.id == method && known.secret);
+        let secret = secret.filter(|secret| takes_secret && !secret.is_empty());
+        let id = self.allocate(Sent::Login);
+        let mut params = json!({"methodId": method});
+        if let Some(secret) = secret {
+            // The key is the agent's to keep: it is not stored here.
+            params["_meta"] = json!({ method: {"apiKey": secret} });
+        }
+        Some(json!({
+            "jsonrpc": "2.0", "id": id, "method": "auth/login", "params": params
+        }))
+    }
+
+    /// A session opened: the agent is signed in, whatever it said before (a
+    /// login made elsewhere, in another session, is not announced here).
+    fn opened(&mut self) {
+        self.page = None;
+        self.notice = None;
+        self.login_error = None;
+        if let Some(auth) = self.auth.as_mut() {
+            auth.signed_in = true;
+        }
+    }
+
+    /// Whether the agent says it is signed out, or cannot start before the
+    /// person signs in.
+    pub fn signed_out(&self) -> bool {
+        self.phase == Phase::SignedOut || self.auth.as_ref().is_some_and(|auth| !auth.signed_in)
+    }
+
+    /// The ways to sign in offered to the person, when the agent says it is not.
+    pub fn login_methods(&self) -> Vec<(&str, &str, &str, bool)> {
+        match self.signed_out() {
+            true => self
+                .auth_methods
+                .iter()
+                .filter(|method| method.agent)
+                .map(|method| {
+                    (
+                        method.id.as_str(),
+                        method.name.as_str(),
+                        method.description.as_str(),
+                        method.secret,
+                    )
+                })
+                .collect(),
+            false => Vec::new(),
+        }
+    }
+
     /// The person picked option `index` of the permission menu.
     pub fn choose(&mut self, index: usize) -> Option<Vec<Value>> {
         if let Some(form) = self.elicitation.as_mut().filter(|form| !form.answered) {
-            return form.choose(index);
+            let replies = form.choose(index);
+            return replies;
         }
         let permission = self.permission.as_mut().filter(|p| !p.answered)?;
         let option = permission.options.get(index)?;
@@ -1667,8 +2130,8 @@ fn set_output(part: &mut Part, output: Output) {
 
 #[cfg(test)]
 mod tests {
+    use super::super::model::ToolKind;
     use super::*;
-    use crate::chat::model::ToolKind;
 
     fn feed(state: &mut State, media: &Media, records: &[Value]) {
         for record in records {
@@ -1690,7 +2153,7 @@ mod tests {
     }
 
     fn open(state: &mut State, media: &Media) {
-        let due = state.take_due("/work", "1", "");
+        let due = state.take_due("/work", "1", "", &Opening::New);
         assert_eq!(due[0]["method"], "initialize");
         feed(state, media, &[out(due[0].clone())]);
         feed(
@@ -1700,7 +2163,7 @@ mod tests {
                 json!({"jsonrpc":"2.0","id":1,"result":{"protocolVersion":2}}),
             )],
         );
-        let due = state.take_due("/work", "1", "");
+        let due = state.take_due("/work", "1", "", &Opening::New);
         assert_eq!(due[0]["method"], "session/new");
         assert_eq!(due[0]["params"]["cwd"], "/work");
         feed(state, media, &[out(due[0].clone())]);
@@ -1774,15 +2237,517 @@ mod tests {
     fn the_opening_exchange_is_owed_once_and_ends_with_a_ready_session() {
         let (mut state, media) = (State::default(), Media::new(None));
         assert_eq!(state.phase, Phase::NeedInitialize);
-        let first = state.take_due("/work", "1", "");
+        let first = state.take_due("/work", "1", "", &Opening::New);
         assert_eq!(first.len(), 1);
         // Nothing more is owed until the answer comes.
-        assert!(state.take_due("/work", "1", "").is_empty());
+        assert!(state.take_due("/work", "1", "", &Opening::New).is_empty());
         feed(&mut state, &media, &[out(first[0].clone())]);
-        assert!(state.take_due("/work", "1", "").is_empty());
+        assert!(state.take_due("/work", "1", "", &Opening::New).is_empty());
         open_from_initialize(&mut state, &media);
         assert_eq!(state.phase, Phase::Ready);
         assert_eq!(state.session_id.as_deref(), Some("s1"));
+    }
+
+    /// The state of an agent whose `initialize` was answered, owing the opening.
+    fn initialized(opening: &Opening) -> (State, Media) {
+        let (mut state, media) = (State::default(), Media::new(None));
+        let first = state.take_due("/work", "1", "", opening);
+        feed(&mut state, &media, &[out(first[0].clone())]);
+        feed(
+            &mut state,
+            &media,
+            &[incoming(
+                json!({"jsonrpc":"2.0","id":1,"result":{"protocolVersion":2}}),
+            )],
+        );
+        (state, media)
+    }
+
+    #[test]
+    fn the_providers_of_the_configuration_are_set_before_the_session_opens() {
+        let (mut state, media) = (State::default(), Media::new(None));
+        state.providers = vec![json!({"providerId":"main","apiType":"anthropic",
+            "baseUrl":"https://gateway.test/v1","headers":{"X-Key":"k"}})];
+        let first = state.take_due("/work", "1", "", &Opening::New);
+        feed(&mut state, &media, &[out(first[0].clone())]);
+        feed(
+            &mut state,
+            &media,
+            &[incoming(json!({"jsonrpc":"2.0","id":1,"result":{
+                "protocolVersion":2,"capabilities":{"providers":{}}}}))],
+        );
+        let due = state.take_due("/work", "1", "", &Opening::New);
+        assert_eq!(due.len(), 1, "the session waits for the settings");
+        assert_eq!(due[0]["method"], "providers/set");
+        assert_eq!(due[0]["params"]["baseUrl"], "https://gateway.test/v1");
+        feed(&mut state, &media, &[out(due[0].clone())]);
+        assert_eq!(state.phase, Phase::Configuring);
+        assert!(state.take_due("/work", "1", "", &Opening::New).is_empty());
+        feed(
+            &mut state,
+            &media,
+            &[incoming(json!({"jsonrpc":"2.0","id":2,"result":{}}))],
+        );
+        let due = state.take_due("/work", "1", "", &Opening::New);
+        assert_eq!(due[0]["method"], "session/new");
+    }
+
+    #[test]
+    fn a_refused_provider_setting_ends_the_session_with_the_reason() {
+        let (mut state, media) = (State::default(), Media::new(None));
+        state.providers = vec![
+            json!({"providerId":"nope","apiType":"anthropic","baseUrl":"https://x","headers":{}}),
+        ];
+        let first = state.take_due("/work", "1", "", &Opening::New);
+        feed(&mut state, &media, &[out(first[0].clone())]);
+        feed(
+            &mut state,
+            &media,
+            &[incoming(
+                json!({"jsonrpc":"2.0","id":1,"result":{"protocolVersion":2,"capabilities":{"providers":{}}}}),
+            )],
+        );
+        let due = state.take_due("/work", "1", "", &Opening::New);
+        feed(&mut state, &media, &[out(due[0].clone())]);
+        feed(
+            &mut state,
+            &media,
+            &[incoming(
+                json!({"jsonrpc":"2.0","id":2,"error":{"code":-32602,"message":"Unknown provider"}}),
+            )],
+        );
+        assert_eq!(state.phase, Phase::Failed);
+        assert!(state.notice.unwrap().contains("Unknown provider"));
+    }
+
+    /// A page the agent asks the person to open, as Codex does for a sign-in.
+    fn page_request() -> Value {
+        json!({"jsonrpc":"2.0","id":0,"method":"elicitation/create","params":{
+            "mode":"url","requestId":2,"url":"https://auth.example.com/device",
+            "message":"Sign in and enter this code: ABCD-1234","elicitationId":"e1"}})
+    }
+
+    #[test]
+    fn a_page_to_open_is_a_menu_with_a_link_and_is_answered_with_the_action() {
+        let (mut state, media) = ready_state();
+        feed(&mut state, &media, &[incoming(page_request())]);
+        let menu = state.menu().unwrap();
+        assert_eq!(
+            menu.link.as_deref(),
+            Some("https://auth.example.com/device")
+        );
+        assert!(menu.question.contains("ABCD-1234"));
+        assert_eq!(menu.options[0].label, "Open the page");
+        let replies = state.choose(0).unwrap();
+        assert_eq!(replies[0]["result"], json!({"action":"accept"}));
+        // The instructions stay in view while the agent waits for the person.
+        feed(&mut state, &media, &[out(replies[0].clone())]);
+        assert!(state.menu().is_none());
+        let page = state.page.clone().unwrap();
+        assert_eq!(page.url, "https://auth.example.com/device");
+        assert!(page.message.contains("ABCD-1234"));
+        // A page that is not a web page is refused.
+        let mut other = page_request();
+        other["params"]["url"] = json!("file:///etc/passwd");
+        feed(
+            &mut state,
+            &media,
+            &[out(replies[0].clone()), incoming(other)],
+        );
+        assert!(state.menu().is_none());
+    }
+
+    #[test]
+    fn the_agent_finishing_a_page_takes_its_menu_away() {
+        let (mut state, media) = ready_state();
+        feed(&mut state, &media, &[incoming(page_request())]);
+        assert!(state.menu().is_some());
+        let replies = state.choose(0).unwrap();
+        assert!(state.page.is_none());
+        feed(&mut state, &media, &[out(replies[0].clone())]);
+        assert!(state.page.is_some());
+        feed(
+            &mut state,
+            &media,
+            &[incoming(
+                json!({"jsonrpc":"2.0","method":"elicitation/complete",
+                "params":{"elicitationId":"e1"}}),
+            )],
+        );
+        assert!(state.menu().is_none());
+        assert!(state.page.is_none());
+    }
+
+    #[test]
+    fn signing_in_uses_a_way_the_agent_announced_while_it_says_it_is_signed_out() {
+        // The methods of the real Codex adapter name themselves `methodId`.
+        let (mut state, media) = (State::default(), Media::new(None));
+        let first = state.take_due("/work", "1", "", &Opening::New);
+        feed(&mut state, &media, &[out(first[0].clone())]);
+        feed(
+            &mut state,
+            &media,
+            &[incoming(
+                json!({"jsonrpc":"2.0","id":1,"result":{"protocolVersion":2,
+                "authMethods":[{"methodId":"api-key","type":"agent","name":"API Key"},
+                    {"methodId":"chat-gpt-device-code","type":"agent","name":"ChatGPT (device code)"}]}}),
+            )],
+        );
+        let due = state.take_due("/work", "1", "", &Opening::New);
+        feed(&mut state, &media, &[out(due[0].clone())]);
+        feed(
+            &mut state,
+            &media,
+            &[incoming(
+                json!({"jsonrpc":"2.0","id":2,"result":{"sessionId":"s1"}}),
+            )],
+        );
+        assert_eq!(state.phase, Phase::Ready);
+        assert!(state.login_methods().is_empty(), "nothing is said yet");
+        let status = |state: &str| {
+            incoming(
+                json!({"jsonrpc":"2.0","method":"auth/status_update","params":{"state":state}}),
+            )
+        };
+        feed(&mut state, &media, &[status("authenticated")]);
+        assert!(state.login_methods().is_empty());
+        feed(&mut state, &media, &[status("unauthenticated")]);
+        assert_eq!(state.login_methods().len(), 2);
+        assert!(state.login("nothing", None).is_none());
+        let request = state.login("chat-gpt-device-code", None).unwrap();
+        assert_eq!(request["method"], "auth/login");
+        assert_eq!(request["params"]["methodId"], "chat-gpt-device-code");
+        feed(&mut state, &media, &[out(request.clone())]);
+        // The session stays open: it was not the login before it opened.
+        assert_eq!(state.phase, Phase::Ready);
+        feed(
+            &mut state,
+            &media,
+            &[incoming(
+                json!({"jsonrpc":"2.0","id":request["id"],"error":{"code":-32603,"message":"Denied"}}),
+            )],
+        );
+        // Told in the bar, not as a notice of the conversation, until signed in.
+        assert_eq!(state.login_error.as_deref(), Some("Denied"));
+        assert!(state.notice.is_none());
+        feed(&mut state, &media, &[status("authenticated")]);
+        assert!(state.login_error.is_none());
+    }
+
+    #[test]
+    fn an_agent_that_wants_a_login_of_the_person_waits_for_it_then_opens_the_session() {
+        let (mut state, media) = (State::default(), Media::new(None));
+        let first = state.take_due("/work", "1", "", &Opening::New);
+        feed(&mut state, &media, &[out(first[0].clone())]);
+        feed(
+            &mut state,
+            &media,
+            &[incoming(
+                json!({"jsonrpc":"2.0","id":1,"result":{"protocolVersion":2,
+                "authMethods":[{"methodId":"device","type":"agent","name":"Device code"}]}}),
+            )],
+        );
+        let due = state.take_due("/work", "1", "", &Opening::New);
+        feed(&mut state, &media, &[out(due[0].clone())]);
+        feed(
+            &mut state,
+            &media,
+            &[incoming(
+                json!({"jsonrpc":"2.0","id":2,"error":{"code":-32000,"message":"Authentication required"}}),
+            )],
+        );
+        assert_eq!(state.phase, Phase::SignedOut);
+        assert_eq!(state.login_methods().len(), 1);
+        let login = state.login("device", None).unwrap();
+        feed(&mut state, &media, &[out(login.clone())]);
+        assert_eq!(state.phase, Phase::Authenticating);
+        feed(
+            &mut state,
+            &media,
+            &[incoming(
+                json!({"jsonrpc":"2.0","id":login["id"],"result":{}}),
+            )],
+        );
+        assert_eq!(state.phase, Phase::NeedSession);
+        assert!(state.notice.is_none());
+        let due = state.take_due("/work", "1", "", &Opening::New);
+        assert_eq!(due[0]["method"], "session/new", "the session opens now");
+    }
+
+    #[test]
+    fn a_new_code_can_be_asked_while_one_waits_and_a_login_made_elsewhere_reopens_the_session() {
+        let (mut state, media) = (State::default(), Media::new(None));
+        let first = state.take_due("/work", "1", "", &Opening::New);
+        feed(&mut state, &media, &[out(first[0].clone())]);
+        feed(
+            &mut state,
+            &media,
+            &[incoming(
+                json!({"jsonrpc":"2.0","id":1,"result":{"protocolVersion":2,
+                "authMethods":[{"methodId":"device","type":"agent","name":"Device code"}]}}),
+            )],
+        );
+        let due = state.take_due("/work", "1", "", &Opening::New);
+        feed(&mut state, &media, &[out(due[0].clone())]);
+        feed(
+            &mut state,
+            &media,
+            &[incoming(
+                json!({"jsonrpc":"2.0","id":2,"error":{"code":-32000,"message":"Authentication required"}}),
+            )],
+        );
+        let login = state.login("device", None).unwrap();
+        feed(&mut state, &media, &[out(login)]);
+        assert_eq!(state.phase, Phase::Authenticating);
+        // The first code is not used: ask for another, in the same state.
+        let again = state
+            .login("device", None)
+            .expect("a new code can be asked");
+        feed(&mut state, &media, &[out(again.clone())]);
+        assert_eq!(state.phase, Phase::Authenticating);
+        // The old login ending does not end the waiting for the new one.
+        feed(
+            &mut state,
+            &media,
+            &[incoming(
+                json!({"jsonrpc":"2.0","id":3,"error":{"code":-1,"message":"expired"}}),
+            )],
+        );
+        assert_eq!(state.phase, Phase::Authenticating);
+        // The new login succeeds: the session opens, and no error stays.
+        feed(
+            &mut state,
+            &media,
+            &[incoming(json!({"jsonrpc":"2.0","id":4,"result":{}}))],
+        );
+        assert_eq!(state.phase, Phase::NeedSession);
+        assert!(state.login_error.is_none());
+    }
+
+    #[test]
+    fn a_key_typed_by_the_person_goes_in_the_meta_of_the_method_that_announced_one() {
+        let (mut state, media) = (State::default(), Media::new(None));
+        let first = state.take_due("/work", "1", "", &Opening::New);
+        feed(&mut state, &media, &[out(first[0].clone())]);
+        feed(
+            &mut state,
+            &media,
+            &[incoming(
+                json!({"jsonrpc":"2.0","id":1,"result":{"protocolVersion":2,
+                "authMethods":[
+                  {"methodId":"api-key","type":"agent","name":"API Key","_meta":{"api-key":{"provider":"openai"}}},
+                  {"methodId":"device","type":"agent","name":"Device code"}]}}),
+            )],
+        );
+        let due = state.take_due("/work", "1", "", &Opening::New);
+        feed(&mut state, &media, &[out(due[0].clone())]);
+        feed(
+            &mut state,
+            &media,
+            &[incoming(
+                json!({"jsonrpc":"2.0","id":2,"error":{"code":-32000,"message":"Authentication required"}}),
+            )],
+        );
+        let methods = state.login_methods();
+        assert!(methods.iter().any(|m| m.0 == "api-key" && m.3));
+        assert!(methods.iter().any(|m| m.0 == "device" && !m.3));
+        let login = state.login("api-key", Some("sk-test")).unwrap();
+        assert_eq!(login["params"]["_meta"]["api-key"]["apiKey"], "sk-test");
+        // A method that announced no such field is not given one.
+        let other = state.login("device", Some("sk-test")).unwrap();
+        assert!(other["params"].get("_meta").is_none());
+    }
+
+    #[test]
+    fn the_commands_come_with_the_answer_that_opens_the_session() {
+        // Both adapters list them there, not in an update.
+        for file in ["acp-v2-claude.jsonl", "acp-v2-codex.jsonl"] {
+            let state = replay(file, |_| false);
+            assert!(
+                state
+                    .commands
+                    .iter()
+                    .any(|command| command["name"] == "mcp"),
+                "{file}"
+            );
+        }
+    }
+
+    #[test]
+    fn the_servers_of_the_configuration_go_to_the_session_if_the_agent_accepts_their_kind() {
+        let (mut state, media) = (State::default(), Media::new(None));
+        state.servers = vec![
+            json!({"type":"stdio","name":"files","command":"/bin/files","args":[],"env":[]}),
+            json!({"type":"http","name":"web","url":"https://x.test/mcp","headers":[]}),
+        ];
+        let first = state.take_due("/work", "1", "", &Opening::New);
+        feed(&mut state, &media, &[out(first[0].clone())]);
+        feed(
+            &mut state,
+            &media,
+            &[incoming(json!({"jsonrpc":"2.0","id":1,"result":{
+                "protocolVersion":2,"capabilities":{"session":{"mcp":{"http":{}}}}}}))],
+        );
+        let due = state.take_due("/work", "1", "", &Opening::New);
+        let servers = due[0]["params"]["mcpServers"].as_array().unwrap();
+        assert_eq!(
+            servers.len(),
+            1,
+            "a kind the agent did not announce is left out"
+        );
+        assert_eq!(servers[0]["name"], "web");
+    }
+
+    #[test]
+    fn an_earlier_conversation_is_taken_up_with_a_resume_that_replays_it() {
+        let opening = Opening::Resume("past-1".into());
+        let (mut state, media) = initialized(&opening);
+        let due = state.take_due("/work", "1", "", &opening);
+        assert_eq!(due.len(), 1);
+        assert_eq!(due[0]["method"], "session/resume");
+        assert_eq!(due[0]["params"]["sessionId"], "past-1");
+        assert_eq!(due[0]["params"]["replayFrom"]["type"], "start");
+        feed(&mut state, &media, &[out(due[0].clone())]);
+        // The updates that replay the history name the session before the answer.
+        assert_eq!(state.session_id.as_deref(), Some("past-1"));
+        assert_eq!(state.phase, Phase::Opening);
+        feed(
+            &mut state,
+            &media,
+            &[
+                incoming(json!({"jsonrpc":"2.0","method":"session/update","params":{
+                    "sessionId":"past-1","update":{"sessionUpdate":"user_message_chunk",
+                    "content":{"type":"text","text":"Earlier question"}}}})),
+                incoming(json!({"jsonrpc":"2.0","method":"session/update","params":{
+                    "sessionId":"past-1","update":{"sessionUpdate":"replay_complete"}}})),
+                incoming(json!({"jsonrpc":"2.0","id":2,"result":{"configOptions":[]}})),
+            ],
+        );
+        assert_eq!(state.phase, Phase::Ready);
+        assert_eq!(state.session_id.as_deref(), Some("past-1"));
+        // The conversation keeps its own model: nothing is asked of it.
+        assert!(state.take_defaults("fast", "high").is_empty());
+        assert!(state.take_due("/work", "1", "", &opening).is_empty());
+    }
+
+    #[test]
+    fn a_copy_is_made_then_resumed_to_replay_it() {
+        let opening = Opening::Fork("past-1".into());
+        let (mut state, media) = initialized(&opening);
+        let due = state.take_due("/work", "1", "", &opening);
+        assert_eq!(due[0]["method"], "session/fork");
+        assert_eq!(due[0]["params"]["sessionId"], "past-1");
+        feed(&mut state, &media, &[out(due[0].clone())]);
+        feed(
+            &mut state,
+            &media,
+            &[incoming(
+                json!({"jsonrpc":"2.0","id":2,"result":{"sessionId":"copy-1","configOptions":[]}}),
+            )],
+        );
+        // The copy is not the conversation yet: it is resumed to replay it.
+        assert_eq!(state.phase, Phase::NeedSession);
+        let due = state.take_due("/work", "1", "", &opening);
+        assert_eq!(due[0]["method"], "session/resume");
+        assert_eq!(due[0]["params"]["sessionId"], "copy-1");
+        feed(&mut state, &media, &[out(due[0].clone())]);
+        assert_eq!(state.session_id.as_deref(), Some("copy-1"));
+        feed(
+            &mut state,
+            &media,
+            &[incoming(
+                json!({"jsonrpc":"2.0","id":3,"result":{"configOptions":[]}}),
+            )],
+        );
+        assert_eq!(state.phase, Phase::Ready);
+        assert_eq!(state.session_id.as_deref(), Some("copy-1"));
+    }
+
+    #[test]
+    fn a_conversation_the_agent_refuses_to_resume_ends_the_session_with_a_notice() {
+        for opening in [Opening::Resume("gone".into()), Opening::Fork("gone".into())] {
+            let (mut state, media) = initialized(&opening);
+            let due = state.take_due("/work", "1", "", &opening);
+            feed(&mut state, &media, &[out(due[0].clone())]);
+            feed(
+                &mut state,
+                &media,
+                &[incoming(
+                    json!({"jsonrpc":"2.0","id":2,"error":{"code":-32602,"message":"No such conversation"}}),
+                )],
+            );
+            assert_eq!(state.phase, Phase::Failed);
+            let notice = state.notice.clone().unwrap();
+            assert!(notice.contains("could not be"), "{notice}");
+            assert!(notice.contains("No such conversation"), "{notice}");
+        }
+    }
+
+    #[test]
+    fn the_replay_of_a_real_conversation_is_rebuilt_once() {
+        // Both agents repeat each message: a marker with its id, then its content.
+        for (file, session, user, answer) in [
+            (
+                "acp-v2-codex-resume.jsonl",
+                "01a24d12-ca69-7da1-be39-c2dec616f881",
+                "Reply with the single word: ok",
+                Some("ok"),
+            ),
+            (
+                "acp-v2-claude-resume.jsonl",
+                "70ec5a05-a723-416d-944b-d6daa3057b78",
+                "/login",
+                None,
+            ),
+        ] {
+            let state = replay(file, |_| false);
+            assert_eq!(state.phase, Phase::Ready, "{file}");
+            assert_eq!(state.session_id.as_deref(), Some(session));
+            let people: Vec<&Turn> = state
+                .turns
+                .iter()
+                .filter(|turn| turn.role == Role::User)
+                .collect();
+            assert_eq!(people.len(), 1, "{file}: {:?}", state.turns);
+            let text = |turn: &Turn| {
+                turn.parts
+                    .iter()
+                    .filter_map(|part| match part {
+                        Part::Text { text } => Some(text.as_str()),
+                        _ => None,
+                    })
+                    .collect::<Vec<_>>()
+                    .join("")
+            };
+            assert_eq!(text(people[0]), user, "{file}");
+            let answers: Vec<String> = state
+                .turns
+                .iter()
+                .filter(|turn| turn.role == Role::Assistant)
+                .map(text)
+                .collect();
+            match answer {
+                Some(answer) => assert_eq!(answers, [answer], "{file}"),
+                None => assert!(answers.iter().all(String::is_empty), "{file}"),
+            }
+        }
+    }
+
+    #[test]
+    fn an_opening_is_kept_as_text_and_only_a_sane_id_is_taken() {
+        for opening in [
+            Opening::New,
+            Opening::Resume("a-b_c.d:1".into()),
+            Opening::Fork("01a25bb8-d74f".into()),
+        ] {
+            assert_eq!(Opening::parse(&opening.encode()), opening);
+        }
+        assert_eq!(Opening::parse("resume:"), Opening::New);
+        assert_eq!(Opening::parse("resume:two words"), Opening::New);
+        assert_eq!(Opening::parse("jump:abc"), Opening::New);
+        assert_eq!(Opening::Resume("x".into()).source(), Some("x"));
+        assert_eq!(Opening::New.source(), None);
+        assert!(!valid_session_id(&"a".repeat(201)));
     }
 
     fn open_from_initialize(state: &mut State, media: &Media) {
@@ -1793,7 +2758,7 @@ mod tests {
                 json!({"jsonrpc":"2.0","id":1,"result":{"protocolVersion":2}}),
             )],
         );
-        let due = state.take_due("/work", "1", "");
+        let due = state.take_due("/work", "1", "", &Opening::New);
         feed(state, media, &[out(due[0].clone())]);
         feed(
             state,
@@ -1863,7 +2828,11 @@ mod tests {
         assert_eq!(live.phase, Phase::Ready);
         // Nothing is owed after a replay: the log shows it all happened, and
         // the next message does not reuse an id.
-        assert!(replayed.take_due("/work", "1", "").is_empty());
+        assert!(
+            replayed
+                .take_due("/work", "1", "", &Opening::New)
+                .is_empty()
+        );
         let message = replayed
             .prompt(vec![json!({"type":"text","text":"more"})])
             .unwrap();
@@ -1956,11 +2925,11 @@ mod tests {
                 json!({"jsonrpc":"2.0","id":4,"method":"fs/read_text_file","params":{}}),
             )],
         );
-        let due = state.take_due("/work", "1", "");
+        let due = state.take_due("/work", "1", "", &Opening::New);
         assert_eq!(due.len(), 1);
         assert_eq!(due[0]["id"], 4);
         assert_eq!(due[0]["error"]["code"], -32601);
-        assert!(state.take_due("/work", "1", "").is_empty());
+        assert!(state.take_due("/work", "1", "", &Opening::New).is_empty());
     }
 
     #[test]
@@ -1975,13 +2944,13 @@ mod tests {
                 out(json!({"jsonrpc":"2.0","id":4,"error":{"code":-32601,"message":"no"}})),
             ],
         );
-        assert!(state.take_due("/work", "1", "").is_empty());
+        assert!(state.take_due("/work", "1", "", &Opening::New).is_empty());
     }
 
     #[test]
     fn an_agent_that_does_not_speak_protocol_2_ends_the_session() {
         let (mut state, media) = (State::default(), Media::new(None));
-        let due = state.take_due("/work", "1", "");
+        let due = state.take_due("/work", "1", "", &Opening::New);
         assert_eq!(due[0]["params"]["protocolVersion"], 2);
         feed(&mut state, &media, &[out(due[0].clone())]);
         feed(
@@ -1993,7 +2962,7 @@ mod tests {
         );
         assert_eq!(state.phase, Phase::Failed);
         assert!(state.notice.as_deref().unwrap().contains("protocol 2"));
-        assert!(state.take_due("/work", "1", "").is_empty());
+        assert!(state.take_due("/work", "1", "", &Opening::New).is_empty());
     }
 
     #[test]
@@ -2027,7 +2996,7 @@ mod tests {
     #[test]
     fn a_failed_start_and_an_exit_leave_a_notice() {
         let (mut state, media) = (State::default(), Media::new(None));
-        let due = state.take_due("/work", "1", "");
+        let due = state.take_due("/work", "1", "", &Opening::New);
         feed(&mut state, &media, &[out(due[0].clone())]);
         feed(
             &mut state,
@@ -2167,10 +3136,10 @@ mod tests {
     #[test]
     fn the_client_offers_forms_and_nothing_else() {
         let mut state = State::default();
-        let due = state.take_due("/work", "1", "");
+        let due = state.take_due("/work", "1", "", &Opening::New);
         assert_eq!(
             due[0]["params"]["capabilities"],
-            json!({"elicitation": {"form": {}}})
+            json!({"elicitation": {"form": {}, "url": {}}})
         );
     }
 
@@ -2261,12 +3230,12 @@ mod tests {
         feed(&mut state, &media, &[ask(5, text_field, "Name?")]);
         assert!(state.menu().is_none());
         let url = incoming(json!({"jsonrpc":"2.0","id":6,"method":"elicitation/create",
-            "params":{"mode":"url","url":"https://example.com","message":"Sign in"}}));
+            "params":{"mode":"other","message":"Sign in"}}));
         feed(&mut state, &media, &[url]);
-        let due = state.take_due("/work", "1", "");
+        let due = state.take_due("/work", "1", "", &Opening::New);
         assert_eq!(due.len(), 2);
         assert_eq!(due[0]["result"], json!({"action":"cancel"}));
-        assert!(state.take_due("/work", "1", "").is_empty());
+        assert!(state.take_due("/work", "1", "", &Opening::New).is_empty());
         // Replaying a log that holds our reply does not send it again.
         let (mut again, media) = ready_state();
         feed(
@@ -2277,7 +3246,7 @@ mod tests {
                 out(due[0].clone()),
             ],
         );
-        assert!(again.take_due("/work", "1", "").is_empty());
+        assert!(again.take_due("/work", "1", "", &Opening::New).is_empty());
     }
 
     #[test]
@@ -2382,14 +3351,14 @@ mod tests {
     /// A session that offers two modes, opened and waiting for the log to be
     /// caught up.
     fn open_with_modes(state: &mut State, media: &Media) {
-        let due = state.take_due("/work", "1", "");
+        let due = state.take_due("/work", "1", "", &Opening::New);
         feed(state, media, &[out(due[0].clone())]);
         feed(
             state,
             media,
             &[incoming(json!({"id":1,"result":{"protocolVersion":2}}))],
         );
-        let due = state.take_due("/work", "1", "");
+        let due = state.take_due("/work", "1", "", &Opening::New);
         feed(state, media, &[out(due[0].clone())]);
         feed(
             state,
@@ -2407,43 +3376,58 @@ mod tests {
     fn the_mode_of_the_configuration_is_asked_once_the_session_is_open() {
         let (mut state, media) = (State::default(), Media::new(None));
         open_with_modes(&mut state, &media);
-        let due = state.take_due("/work", "1", "bypassPermissions");
+        let due = state.take_due("/work", "1", "bypassPermissions", &Opening::New);
         assert_eq!(due.len(), 1);
         assert_eq!(due[0]["method"], "session/set_config_option");
         assert_eq!(due[0]["params"]["configId"], "mode");
         assert_eq!(due[0]["params"]["value"], "bypassPermissions");
         // Once, however often the session asks what it owes.
-        assert!(state.take_due("/work", "1", "bypassPermissions").is_empty());
+        assert!(
+            state
+                .take_due("/work", "1", "bypassPermissions", &Opening::New)
+                .is_empty()
+        );
 
         // After a restart the log shows the request: it is not made again.
         let mut again = State::default();
         open_with_modes(&mut again, &media);
         feed(&mut again, &media, &[out(due[0].clone())]);
-        assert!(again.take_due("/work", "1", "bypassPermissions").is_empty());
+        assert!(
+            again
+                .take_due("/work", "1", "bypassPermissions", &Opening::New)
+                .is_empty()
+        );
     }
 
     #[test]
     fn a_mode_the_agent_does_not_offer_leaves_its_default() {
         let (mut state, media) = (State::default(), Media::new(None));
         open_with_modes(&mut state, &media);
-        assert!(state.take_due("/work", "1", "nonsense").is_empty());
+        assert!(
+            state
+                .take_due("/work", "1", "nonsense", &Opening::New)
+                .is_empty()
+        );
         assert_eq!(state.mode.as_deref(), Some("auto"));
         // Nor is it asked later, if the agent started in the mode already.
         let mut same = State::default();
         open_with_modes(&mut same, &media);
-        assert!(same.take_due("/work", "1", "auto").is_empty());
+        assert!(
+            same.take_due("/work", "1", "auto", &Opening::New)
+                .is_empty()
+        );
     }
 
     #[test]
     fn without_a_mode_of_the_configuration_nothing_is_asked() {
         let (mut state, media) = (State::default(), Media::new(None));
         open_with_modes(&mut state, &media);
-        assert!(state.take_due("/work", "1", "").is_empty());
+        assert!(state.take_due("/work", "1", "", &Opening::New).is_empty());
     }
 
     /// An agent that wants a login before it opens a session, as Codex does.
     fn open_needing_login(state: &mut State, media: &Media) -> Vec<Value> {
-        let due = state.take_due("/work", "1", "");
+        let due = state.take_due("/work", "1", "", &Opening::New);
         feed(state, media, &[out(due[0].clone())]);
         feed(
             state,
@@ -2457,7 +3441,7 @@ mod tests {
                     "vars":[{"name":"OPENAI_API_KEY"}]}]}}),
             )],
         );
-        let due = state.take_due("/work", "1", "");
+        let due = state.take_due("/work", "1", "", &Opening::New);
         assert_eq!(due[0]["method"], "session/new");
         feed(state, media, &[out(due[0].clone())]);
         feed(
@@ -2477,10 +3461,13 @@ mod tests {
         assert_eq!(state.phase, Phase::NeedAuth);
         // The method that needs a person is skipped; the first of the
         // environment comes first.
-        let due = state.take_due("/work", "1", "");
+        let due = state.take_due("/work", "1", "", &Opening::New);
         assert_eq!(due[0]["method"], "auth/login");
         assert_eq!(due[0]["params"]["methodId"], "codex-api-key");
-        assert!(state.take_due("/work", "1", "").is_empty(), "asked once");
+        assert!(
+            state.take_due("/work", "1", "", &Opening::New).is_empty(),
+            "asked once"
+        );
         feed(&mut state, &media, &[out(due[0].clone())]);
         // The agent does not have that variable: the next one is tried.
         feed(
@@ -2490,12 +3477,12 @@ mod tests {
                 json!({"id":3,"error":{"code":-32602,"message":"missing"}}),
             )],
         );
-        let due = state.take_due("/work", "1", "");
+        let due = state.take_due("/work", "1", "", &Opening::New);
         assert_eq!(due[0]["params"]["methodId"], "openai-api-key");
         feed(&mut state, &media, &[out(due[0].clone())]);
         feed(&mut state, &media, &[incoming(json!({"id":4,"result":{}}))]);
         // Accepted: the session is asked for again, and opens.
-        let due = state.take_due("/work", "1", "");
+        let due = state.take_due("/work", "1", "", &Opening::New);
         assert_eq!(due[0]["method"], "session/new");
         feed(&mut state, &media, &[out(due[0].clone())]);
         feed(
@@ -2511,7 +3498,7 @@ mod tests {
         let (mut state, media) = (State::default(), Media::new(None));
         open_needing_login(&mut state, &media);
         for (id, method) in [(3, "codex-api-key"), (4, "openai-api-key")] {
-            let due = state.take_due("/work", "1", "");
+            let due = state.take_due("/work", "1", "", &Opening::New);
             assert_eq!(due[0]["params"]["methodId"], method);
             feed(&mut state, &media, &[out(due[0].clone())]);
             feed(
@@ -2536,10 +3523,10 @@ mod tests {
         let (mut state, media) = (State::default(), Media::new(None));
         let records = |state: &mut State| {
             open_needing_login(state, &media);
-            let due = state.take_due("/work", "1", "");
+            let due = state.take_due("/work", "1", "", &Opening::New);
             feed(state, &media, &[out(due[0].clone())]);
             feed(state, &media, &[incoming(json!({"id":3,"result":{}}))]);
-            let due = state.take_due("/work", "1", "");
+            let due = state.take_due("/work", "1", "", &Opening::New);
             feed(state, &media, &[out(due[0].clone())]);
             // Logged in, and the agent still refuses: the end.
             feed(
@@ -2553,13 +3540,13 @@ mod tests {
         records(&mut state);
         assert_eq!(state.phase, Phase::Failed);
         assert_eq!(state.notice.as_deref(), Some("Authentication required"));
-        assert!(state.take_due("/work", "1", "").is_empty());
+        assert!(state.take_due("/work", "1", "", &Opening::New).is_empty());
     }
 
     #[test]
     fn another_error_of_session_new_is_not_a_login() {
         let (mut state, media) = (State::default(), Media::new(None));
-        let due = state.take_due("/work", "1", "");
+        let due = state.take_due("/work", "1", "", &Opening::New);
         feed(&mut state, &media, &[out(due[0].clone())]);
         feed(
             &mut state,
@@ -2569,7 +3556,7 @@ mod tests {
             {"type":"env_var","id":"k","name":"Key","vars":[{"name":"K"}]}]}}),
             )],
         );
-        let due = state.take_due("/work", "1", "");
+        let due = state.take_due("/work", "1", "", &Opening::New);
         feed(&mut state, &media, &[out(due[0].clone())]);
         feed(
             &mut state,
@@ -2596,7 +3583,7 @@ mod tests {
     fn the_settings_of_a_session_are_kept_and_one_can_be_changed() {
         let (mut state, media) = ready_state();
         // A session that reports its settings when it opens.
-        let due = state.take_due("/work", "1", "");
+        let due = state.take_due("/work", "1", "", &Opening::New);
         assert!(due.is_empty());
         state.apply(
             &update(json!({"sessionUpdate":"config_option_update","configOptions":settings()})),
@@ -2764,10 +3751,17 @@ mod tests {
         assert!(reports[0].contains("cowork1"), "{reports:?}");
         // The command that ran in the background printed and ended.
         assert!(state.terminals.values().any(|terminal| terminal.exited));
-        assert!(state.background_terminals().is_empty());
+        // It is no longer listed as working, and it stays known as ended.
+        let ended = state.background_terminals();
+        assert!(!ended.is_empty());
+        assert!(
+            ended
+                .iter()
+                .all(|entry| entry["listed"] == false && entry["running"] == false)
+        );
         // Nothing is owed to the agent that the log does not show.
         let mut state = state;
-        assert!(state.take_due("/work", "1", "").is_empty());
+        assert!(state.take_due("/work", "1", "", &Opening::New).is_empty());
     }
 
     #[test]
@@ -2793,6 +3787,38 @@ mod tests {
             state.session_id.clone().unwrap()
         );
         assert!(state.cancel_terminal("unknown").is_none());
+    }
+
+    #[test]
+    fn a_command_that_ended_stays_known_with_what_it_printed() {
+        let state = replay("acp-v2-claude.jsonl", |_| false);
+        let ended = state.background_terminals();
+        assert_eq!(ended.len(), 1);
+        assert_eq!(ended[0]["command"], "sleep 8 && echo finished");
+        assert_eq!(ended[0]["running"], false);
+        assert!(ended[0]["output"].as_str().unwrap().contains("finished"));
+        // Nothing to stop any more.
+        let mut state = state;
+        assert!(
+            state
+                .cancel_terminal(ended[0]["id"].as_str().unwrap())
+                .is_none()
+        );
+    }
+
+    #[test]
+    fn helpers_are_known_though_the_agent_never_lists_them_in_the_background() {
+        // Codex starts its helpers without listing them as background work; the
+        // page still shows what each of them does.
+        let state = replay("acp-v2-codex.jsonl", |_| false);
+        assert!(!state.helpers.is_empty());
+        assert!(state.helpers.values().all(|helper| !helper.background));
+        assert!(
+            state
+                .helpers
+                .values()
+                .all(|helper| !helper.title.is_empty())
+        );
     }
 
     #[test]
@@ -2838,7 +3864,7 @@ mod tests {
         assert_eq!(helper.title, "Hostname");
         assert!(!helper.working);
         assert!(state.terminals.values().any(|terminal| terminal.exited));
-        assert!(state.take_due("/work", "1", "").is_empty());
+        assert!(state.take_due("/work", "1", "", &Opening::New).is_empty());
     }
 
     #[test]

@@ -18,12 +18,17 @@ use anyhow::Result;
 use serde_json::Value;
 use tokio::sync::watch;
 
-use crate::chat::model::Media;
 use crate::pty::PtyClient;
 use crate::ptyd::{KIND_DATA, read_frame};
-use state::{Phase, State};
+use model::Media;
+use state::{Opening, Phase, State};
 
+pub mod menu;
+pub mod model;
+pub mod past;
 pub mod state;
+pub mod tools;
+pub mod uploads;
 pub mod view;
 
 /// The sessions of this process, and the pictures seen in them.
@@ -40,6 +45,12 @@ pub struct Wanted {
     pub mode: String,
     pub model: String,
     pub effort: String,
+    /// A new conversation, or one the agent already has.
+    pub open: Opening,
+    /// The MCP servers of the configuration, in the form of the protocol.
+    pub mcp: Vec<serde_json::Value>,
+    /// The provider settings of the configuration (`providers/set` params).
+    pub providers: Vec<serde_json::Value>,
 }
 
 impl From<&crate::ptyd::TerminalInfo> for Wanted {
@@ -48,6 +59,9 @@ impl From<&crate::ptyd::TerminalInfo> for Wanted {
             mode: terminal.acp_mode.clone(),
             model: terminal.acp_model.clone(),
             effort: terminal.acp_effort.clone(),
+            open: Opening::parse(&terminal.acp_open),
+            mcp: serde_json::from_str(&terminal.acp_mcp).unwrap_or_default(),
+            providers: serde_json::from_str(&terminal.acp_providers).unwrap_or_default(),
         }
     }
 }
@@ -109,6 +123,31 @@ impl Acp {
             }
         }
         Ok(())
+    }
+
+    /// The conversations of the agent that a session here holds, with the
+    /// terminal of each. A session that ended holds nothing.
+    pub fn held_conversations(&self) -> HashMap<String, String> {
+        self.sessions
+            .lock()
+            .unwrap()
+            .iter()
+            .filter_map(|(terminal, session)| {
+                let state = session.state.lock().unwrap();
+                if matches!(state.phase, Phase::Ended | Phase::Failed) {
+                    return None;
+                }
+                // A conversation being taken up is held before the agent answers.
+                let held = state
+                    .session_id
+                    .clone()
+                    .or_else(|| match &session.wanted.open {
+                        Opening::Resume(id) => Some(id.clone()),
+                        _ => None,
+                    })?;
+                Some((held, terminal.clone()))
+            })
+            .collect()
     }
 
     /// Drops the sessions of ended terminals once no view uses them.
@@ -249,6 +288,14 @@ impl Session {
         }
     }
 
+    pub async fn login(&self, method: &str, secret: Option<&str>) -> Result<()> {
+        let message = self.state.lock().unwrap().login(method, secret);
+        match message {
+            Some(message) => self.send(vec![message]).await,
+            None => anyhow::bail!("This agent has no way to sign in called {method:?}"),
+        }
+    }
+
     pub async fn interrupt(&self) -> Result<()> {
         let messages = self.state.lock().unwrap().interrupt();
         self.send(messages).await
@@ -344,10 +391,13 @@ async fn read_log(acp: &Acp, session: &Session, offset: &mut u64) -> Result<Flow
 async fn drive(session: &Session) -> Result<()> {
     let due = {
         let mut state = session.state.lock().unwrap();
+        state.servers.clone_from(&session.wanted.mcp);
+        state.providers.clone_from(&session.wanted.providers);
         let mut due = state.take_due(
             &session.cwd,
             env!("CARGO_PKG_VERSION"),
             &session.wanted.mode,
+            &session.wanted.open,
         );
         due.extend(state.take_defaults(&session.wanted.model, &session.wanted.effort));
         due

@@ -26,6 +26,8 @@
     ask: '<circle cx="12" cy="12" r="9"/><path d="M9.5 9.5a2.5 2.5 0 114 2c-.9.5-1.5 1.1-1.5 2M12 17h.01"/>',
     warn: '<path d="M12 9v4M12 17h.01"/><path d="M10.3 3.9L1.8 18a2 2 0 001.7 3h17a2 2 0 001.7-3L13.7 3.9a2 2 0 00-3.4 0z"/>',
     think: '<path d="M9 18h6M10 21h4M12 3a6 6 0 00-3.5 10.9c.6.5 1 1.2 1 2.1h5c0-.9.4-1.6 1-2.1A6 6 0 0012 3z"/>',
+    terminal: '<rect x="3" y="4.5" width="18" height="15" rx="2.5"/><path d="M7.5 10l3 2.2-3 2.2M13 15h3.5"/>',
+    sliders: '<path d="M4 6h8M18 6h2M4 12h2M12 12h8M4 18h10M20 18h0"/><circle cx="15" cy="6" r="2.2"/><circle cx="9" cy="12" r="2.2"/><circle cx="17" cy="18" r="2.2"/>',
   };
   const KIND_ICON = { read: "read", write: "edit", edit: "edit", shell: "shell", search: "search", fetch: "fetch", agent: "agent", plan: "list", todo: "list", other: "tool" };
 
@@ -50,30 +52,43 @@
     return path.length > 36 && parts.length > 3 ? `…/${parts.slice(-2).join("/")}` : path;
   };
 
-  /** `acp`: the session of an agent that speaks ACP. It has no terminal, so
-   *  the conversation is the only view. */
-  function mount({ container, id, element, toast, onMode, acp = false, cwd = "", cwdTitle = "" }) {
+  /** The conversation of an agent session. It has no terminal, so this is the
+   *  only view. */
+  function mount({ container, id, element, toast, cwd = "", cwdTitle = "" }) {
+    // The feed and the status are rebuilt on every update, which would restart a
+    // spinner at the top of its turn and make it look stopped while text streams.
+    // Each new one starts where the others are.
+    const spinner = () => element("span", { class: "spin", style: { animationDelay: `-${Date.now() % 800}ms` } });
     const svg = (name) => element("span", { class: "ci", html: `<svg viewBox="0 0 24 24">${SVG[name] || SVG.tool}</svg>` });
-    const modeKey = `chat-mode:${id}`;
-    const storage = {
-      get: () => { try { return localStorage.getItem(modeKey); } catch { return null; } },
-      set: (value) => { try { localStorage.setItem(modeKey, value); } catch {} },
-    };
-
     // ------------------------------------------------------------ state
     let ws = null;
     let retry = 0;
     let retryTimer = null;
     let visible = false;
-    const conversation = { turns: [], draft: [], working: false, model: null, notice: null, menu: null, connected: false, agents: {}, ready: !acp, usage: null, modes: null, options: [], terminals: [] };
+    const conversation = { turns: [], draft: [], working: false, model: null, notice: null, menu: null, connected: false, agents: {}, ready: false, usage: null, commands: [], auth: null, modes: null, options: [], terminals: [] };
     const uploads = []; // attachments of the message being written
 
     // ------------------------------------------------------------- DOM
     const feed = element("div", { class: "chat-feed", role: "log", "aria-live": "polite" });
-    const status = element("div", { class: "chat-status" });
+    // The status line: what the agent does, and on the right the cost and the two
+    // quiet buttons for the background work (kept in place, so a click is not lost).
+    const taskButton = (kind, label) => element("button", { type: "button", class: `chat-taskbutton kind-${kind}`, hidden: true, "data-kind": kind, "aria-expanded": "false", title: label, "aria-label": label, onclick: () => toggleKind(kind) });
+    const historyButton = taskButton("agent", "Helper agents: what works and what ended");
+    const commandsButton = taskButton("terminal", "Commands that go on in the background");
+    const statusText = element("span", { class: "chat-status-text" });
+    const usageSpan = element("span", { class: "chat-usage", hidden: true, title: "Context used, what the last answer read (↑) and wrote (↓), and the cost, as the agent reports them" });
+    const status = element("div", { class: "chat-status" }, statusText, element("span", { class: "chat-statusright" }, usageSpan, historyButton, commandsButton));
     const menuBox = element("div", { class: "chat-menu", hidden: true });
-    // The helper agents that work in the background, to read and to write to.
-    const agentsBox = element("div", { class: "chat-agents", hidden: true });
+    // The work that goes on in the background (helpers, commands): a thin bar
+    // above the message box, and a drawer that opens from it.
+    const drawer = element("div", { class: "chat-drawer", hidden: true, role: "region", "aria-label": "Work in the background" });
+    // Above the status line: one bar for each helper that works. Everything else
+    // is behind the buttons in the status line.
+    const taskBar = element("div", { class: "chat-taskbar", hidden: true, role: "group", "aria-label": "Helper agents now" });
+    const tray = element("div", { class: "chat-tray" }, taskBar);
+    // The drawer opens upward from above the bars, so the buttons in the status
+    // line that open and close it stay in view.
+    const drawerAnchor = element("div", { class: "chat-draweranchor" }, drawer);
     const chips = element("div", { class: "chat-chips", hidden: true });
     const input = element("textarea", {
       class: "chat-input",
@@ -85,17 +100,22 @@
     const sendButton = element("button", { class: "chat-send", title: "Send (Enter)", "aria-label": "Send" }, svg("send"));
     const stopButton = element("button", { class: "chat-stop", title: "Stop the agent (Esc)", "aria-label": "Stop", hidden: true }, svg("stop"), "Stop");
     const attachButton = element("button", { class: "chat-attach", title: "Attach files", "aria-label": "Attach files" }, svg("clip"));
+    // The commands of the agent, offered when the message starts with "/".
+    const slash = element("ul", { class: "chat-slash", role: "listbox", "aria-label": "Commands", hidden: true });
+    // Shown while the agent says it is not signed in: the ways it announced.
+    const signIn = element("div", { class: "chat-signin", hidden: true });
     const composer = element(
       "form",
       { class: "chat-composer" },
+      slash,
       chips,
       element("div", { class: "chat-row" }, attachButton, input, stopButton, sendButton),
     );
     // How often an ACP agent asks before it acts: it names its own modes.
     // The model and the effort, as the agent offers them.
-    const optionBar = acp ? element("div", { class: "chat-options" }) : null;
-    const modeSelect = acp ? element("select", { class: "chat-session-mode", title: "How often the agent asks before it acts", "aria-label": "Mode", hidden: true }) : null;
-    modeSelect?.addEventListener("change", () => send({ t: "mode", id: modeSelect.value }));
+    const optionBar = element("div", { class: "chat-options" });
+    const modeSelect = element("select", { class: "chat-session-mode", title: "How often the agent asks before it acts", "aria-label": "Mode", hidden: true });
+    modeSelect.addEventListener("change", () => send({ t: "mode", id: modeSelect.value }));
     // The size of the text, kept for every conversation of this browser.
     const ZOOMS = [0.85, 1, 1.15, 1.3, 1.5, 1.75, 2];
     const DEFAULT_ZOOM = 1.15;
@@ -106,18 +126,25 @@
     const zoomLabel = element("button", { type: "button", class: "zoom-value", title: "Reset the size of the text", onclick: () => setZoom(DEFAULT_ZOOM) });
     const larger = element("button", { type: "button", class: "zoom-step", title: "Larger text", "aria-label": "Larger text", onclick: () => setZoom(ZOOMS[ZOOMS.indexOf(zoom) + 1]) }, "A+");
     const zoomBox = element("div", { class: "chat-zoom", role: "group", "aria-label": "Size of the text" }, smaller, zoomLabel, larger);
+    const settingsButton = element("button", { type: "button", class: "chat-settings", title: "Settings of the conversation", "aria-label": "Settings of the conversation", "aria-expanded": "false",
+      onclick: () => settingsButton.setAttribute("aria-expanded", String(root.classList.toggle("controls-open"))) }, svg("sliders"));
     const root = element(
       "div",
-      { class: `chat${acp ? " chat-acp" : ""}`, hidden: true },
+      { class: "chat chat-acp", hidden: true },
       element("div", { class: "chat-badge" },
+        // The tabs, when they are folded, come back from here: the bar is just below them.
+        element("button", { type: "button", class: "chat-tabs-show", title: "Show the tabs", "aria-label": "Show the tabs", onclick: () => document.getElementById("tabs-fold")?.click() },
+          element("span", { class: "ci", html: '<svg viewBox="0 0 24 24"><path d="M6 9l6 6 6-6"/></svg>' })),
         cwd ? element("span", { class: "chat-cwd", title: cwdTitle }, svg("folder"), shortPath(cwd)) : null,
-        // The conversation of an agent that speaks ACP is the whole session:
-        // nothing to explain. The other one says what it is a view of.
-        acp ? element("span", { class: "chat-fill" }) : element("span", { class: "chat-note" }, "Experimental view: rebuilt from the agent's traffic. The terminal is the reference."),
-        optionBar, zoomBox, modeSelect),
+        element("span", { class: "chat-fill" }),
+        // On a narrow screen these are behind the button: the conversation needs the room.
+        settingsButton,
+        element("div", { class: "chat-controls" }, optionBar, zoomBox, modeSelect)),
       feed,
-      agentsBox,
+      drawerAnchor,
+      tray,
       status,
+      signIn,
       menuBox,
       composer,
       fileInput,
@@ -138,25 +165,11 @@
     }
     setZoom(zoom, { initial: true });
 
-    const terminalButton = element("button", { class: "mode", onclick: () => setMode("terminal"), title: "Terminal" }, svg("term"), "Terminal");
-    const chatButton = element("button", { class: "mode", onclick: () => setMode("chat"), title: "Conversation (experimental)" }, svg("chat"), "Chat", element("span", { class: "exp-tag" }, "experimental"));
-    const modes = element("div", { class: "view-modes", role: "group", "aria-label": "View" }, terminalButton, chatButton);
-    if (!acp) container.append(modes);
-
-    function setMode(mode, { remember = true } = {}) {
-      visible = mode === "chat";
-      if (remember) storage.set(mode);
-      root.hidden = !visible;
-      container.classList.toggle("chat-mode", visible);
-      terminalButton.classList.toggle("on", !visible);
-      chatButton.classList.toggle("on", visible);
-      if (visible) {
-        connect();
-        input.focus();
-      } else {
-        disconnect();
-      }
-      onMode?.(mode);
+    function show() {
+      visible = true;
+      root.hidden = false;
+      connect();
+      input.focus();
     }
 
     // ------------------------------------------------------- connection
@@ -199,9 +212,9 @@
       switch (message.t) {
         case "state":
           Object.assign(conversation, { turns: message.turns, draft: message.draft || [], working: message.working, model: message.model, notice: message.notice, agents: message.agents || {} });
-          if (acp) Object.assign(conversation, { ready: !!message.ready, usage: message.usage || null, menu: message.menu || null, modes: message.modes || null, options: message.options || [], terminals: message.terminals || [] });
+          Object.assign(conversation, { ready: !!message.ready, usage: message.usage || null, commands: message.commands || [], auth: message.auth || null, menu: message.menu || null, modes: message.modes || null, options: message.options || [], terminals: message.terminals || [] });
           renderFeed();
-          if (acp) { renderMenu(); renderStatus(); renderModes(); renderOptions(); }
+          renderMenu(); renderStatus(); renderModes(); renderOptions(); renderAuth();
           break;
         case "turns":
           conversation.turns = message.turns;
@@ -210,7 +223,7 @@
           renderFeed();
           break;
         case "agent":
-          conversation.agents[message.id] = { turns: message.turns, draft: message.draft || [], working: message.working, agent_id: message.agent_id, title: message.title, background: message.background };
+          conversation.agents[message.id] = { turns: message.turns, draft: message.draft || [], working: message.working, agent_id: message.agent_id, title: message.title, background: message.background, cancelable: message.cancelable };
           renderFeed();
           break;
         case "agent_draft":
@@ -224,6 +237,7 @@
         case "working":
           conversation.working = message.value;
           renderStatus();
+          renderPanel();
           renderOptions();
           break;
         case "ready":
@@ -243,6 +257,14 @@
         case "terminals":
           conversation.terminals = message.terminals;
           renderFeed();
+          break;
+        case "auth":
+          conversation.auth = message.auth || null;
+          renderAuth();
+          break;
+        case "commands":
+          conversation.commands = message.commands || [];
+          renderSlash();
           break;
         case "usage":
           conversation.usage = message.usage;
@@ -374,7 +396,6 @@
     const clip = (text) => (text.length > MAX_OUTPUT ? `${text.slice(0, MAX_OUTPUT)}\n… (${text.length - MAX_OUTPUT} more characters)` : text);
 
     function toolLabel(tool) {
-      if (inBackground(tool)) return element("span", { class: "step-label" }, element("b", {}, tool.output ? "Started in the background" : "Starting in the background"), tool.summary ? ` ${tool.summary}` : "");
       const verbs = KIND_VERB[tool.kind];
       const done = !!tool.output;
       const verb = verbs ? verbs[done ? 1 : 0] : done ? tool.name : `Using ${tool.name}`;
@@ -405,51 +426,215 @@
     /** A tool is running until it has a result, and a helper agent for as long as it works. */
     const isRunning = (tool) => !tool.output || !!agentOf(tool)?.agent.working;
 
-    /** The work going on in the background, listed under the conversation:
-     *  helpers with what they do now, and commands with what they printed.
-     *  Each can be stopped when the agent allows it. */
-    function renderAgents() {
-      const working = Object.entries(conversation.agents).filter(([, agent]) => agent.working && agent.background);
-      const commands = conversation.terminals || [];
-      const total = working.length + commands.length;
-      agentsBox.hidden = !total;
-      const restore = preserveControls(agentsBox);
-      agentsBox.replaceChildren();
-      if (!total) return;
-      agentsBox.append(element("div", { class: "agents-head" }, svg("agent"), `Working in the background (${total})`));
-      const stop = (label, message) => element("button", { type: "button", class: "agent-stop", title: label, onclick: (event) => { event.preventDefault(); send(message); } }, svg("stop"), "Stop");
-      for (const [id, agent] of working) {
-        const last = [...agent.draft].reverse().find((part) => part.type === "tool");
-        const row = element("details", { class: "agent-row", "data-chat-key": `agentrow:${id}` },
-          element("summary", {}, element("span", { class: "spin" }), element("b", {}, agent.title || "Sub-agent"),
-            last ? element("span", { class: "muted agent-last" }, `${last.name} ${last.summary || ""}`) : element("span", { class: "agent-last" }),
-            agent.cancelable ? stop("Stop this agent", { t: "cancel_agent", id }) : null, svg("chev")),
-          agentBody({ summary: agent.title || "" }, { id, agent }));
-        agentsBox.append(row);
+    // ------------------------------------------------- background work
+    // The helpers of the session, and the commands the agent listed as going on
+    // in the background. The daemon's log keeps them after they end, so the list
+    // comes back with the page. What the person removes is remembered by the browser.
+    const dismissedKey = `codeenv.chat.dismissed:${id}`;
+    const dismissed = new Set();
+    try { for (const key of JSON.parse(localStorage.getItem(dismissedKey) || "[]")) dismissed.add(key); } catch {}
+    const rememberDismissed = () => { try { localStorage.setItem(dismissedKey, JSON.stringify([...dismissed].slice(-200))); } catch {} };
+    let view = null;         // the key of the task whose detail the drawer shows
+    let viewFrom = "list";   // where it was opened from: "list" has a way back, a bar has not
+    let drawerOpen = false;
+    let drawerKind = "agent"; // which list the drawer shows
+    let shownKey = null;
+    // How many that ended a list keeps, after those that work.
+    const KEPT = { agent: 20, terminal: 10 };
+    const LABEL = { agent: "Helper agents", terminal: "Commands" };
+
+    function currentTasks() {
+      // Only an agent session lists its work. Every helper counts, whether the
+      // agent says it works in the background (Claude) or not (Codex starts its
+      // helpers without saying so).
+      const found = [];
+      for (const [agentId, agent] of Object.entries(conversation.agents)) {
+        found.push({ key: `agent:${agentId}`, kind: "agent", id: agentId, title: agent.title || "Sub-agent", running: !!agent.working, cancelable: !!agent.working && !!agent.cancelable });
       }
-      for (const command of commands) {
-        const first = (command.command || "A command").split("\n")[0];
-        agentsBox.append(element("details", { class: "agent-row", "data-chat-key": `terminalrow:${command.id}` },
-          element("summary", {}, command.running ? element("span", { class: "spin" }) : svg("check"), element("b", { class: "agent-command" }, first),
-            element("span", { class: "agent-last" }),
-            command.running && command.cancelable ? stop("Stop this command", { t: "cancel_terminal", id: command.id }) : null, svg("chev")),
-          element("div", { class: "agent" }, element("pre", { class: "code out" }, element("code", {}, clip(command.output || "No output yet."))))));
+      for (const command of conversation.terminals || []) {
+        found.push({ key: `terminal:${command.id}`, kind: "terminal", id: command.id, title: (command.command || "A command").split("\n")[0], running: !!command.running, cancelable: !!command.running && !!command.cancelable, command });
       }
-      restore();
+      return found.filter((task) => !dismissed.has(task.key));
     }
+
+    // Opening a list again closes it; another one replaces it.
+    const toggleKind = (kind) => {
+      if (drawerOpen && drawerKind === kind && !view) drawerOpen = false;
+      else { drawerOpen = true; drawerKind = kind; view = null; }
+      renderPanel();
+    };
+    const openTask = (key, from = "list") => { view = key; viewFrom = from; drawerKind = key.split(":")[0]; drawerOpen = true; renderPanel(); };
+    const backToList = () => { view = null; renderPanel(); };
+    const closeDrawer = () => { drawerOpen = false; view = null; renderPanel(); };
+    function dismiss(keys) {
+      for (const key of keys) { dismissed.add(key); if (view === key) view = null; }
+      rememberDismissed();
+      renderPanel();
+    }
+
+    const stopMessage = (task) => ({ t: task.kind === "agent" ? "cancel_agent" : "cancel_terminal", id: task.id });
+    const stopTaskButton = (task) => element("button", { type: "button", class: "agent-stop", title: task.kind === "agent" ? "Stop this agent" : "Stop this command", onclick: (event) => { event.stopPropagation(); send(stopMessage(task)); } }, svg("stop"), "Stop");
+
+    function taskRow(task) {
+      const label = task.kind === "agent" ? "Open this helper agent" : "Open this command";
+      const act = task.running ? (task.cancelable ? stopTaskButton(task) : null)
+        : element("button", { type: "button", class: "task-dismiss", title: "Remove from the list", "aria-label": "Remove from the list", onclick: (event) => { event.stopPropagation(); dismiss([task.key]); } }, svg("x"));
+      return element("div", { class: `agent-row task-row kind-${task.kind}${task.running ? "" : " done"}${act ? " has-act" : ""}`, role: "button", tabindex: "0", title: label, "aria-label": `${label}: ${task.title}`,
+        onclick: () => openTask(task.key),
+        onkeydown: (event) => { if (event.target === event.currentTarget && (event.key === "Enter" || event.key === " ")) { event.preventDefault(); openTask(task.key); } } },
+        svg(task.kind === "agent" ? "agent" : "shell"),
+        element("span", { class: `task-title${task.kind === "terminal" ? " agent-command" : ""}`, title: task.title }, task.title),
+        element("span", { class: `task-state${task.running ? "" : " ok"}` }, task.running ? live(task.kind) : svg("check")),
+        act);
+    }
+
+    const closeButton = () => element("button", { type: "button", class: "drawer-close", title: "Close (Esc)", "aria-label": "Close", onclick: closeDrawer }, svg("x"));
+
+    /** What works first, then the latest that ended. */
+    const ordered = (tasks, kind) => [...tasks.filter((task) => task.running), ...tasks.filter((task) => !task.running).reverse().slice(0, KEPT[kind])];
+
+    // The page redraws on every update, and a button pressed while its element is
+    // replaced loses the click. So the bar and the drawer are only rebuilt when
+    // what they show has changed.
+    let barSignature = "";
+    let listSignature = "";
+    let headSignature = "";
+    let bodySignature = "";
+    let buttonsSignature = "";
+    // A command that goes on is a state, not an activity: a still dot. Only a
+    // helper that works turns.
+    const live = (kind) => kind === "agent" ? spinner() : element("span", { class: "live-dot", title: "Running" });
+
+    function renderPanel() {
+      const all = currentTasks();
+      if (view && !all.some((task) => task.key === view)) view = null;
+      drawer.hidden = !drawerOpen;
+      drawer.classList.toggle("detail", !!view);
+
+      // The buttons by the cost: one list each; a dot says something works.
+      const buttons = JSON.stringify(["agent", "terminal"].map((kind) => [all.some((task) => task.kind === kind), all.some((task) => task.kind === kind && task.running)]).concat([drawerOpen, drawerKind]));
+      if (buttons !== buttonsSignature) {
+        buttonsSignature = buttons;
+        for (const button of [historyButton, commandsButton]) {
+          const kind = button.dataset.kind;
+          const ofKind = all.filter((task) => task.kind === kind);
+          // Always there, empty or not.
+          button.hidden = false;
+          button.replaceChildren(svg(kind === "agent" ? "agent" : "terminal"), ...(ofKind.some((task) => task.running) ? [element("span", { class: "tb-dot" })] : []));
+          const on = drawerOpen && drawerKind === kind;
+          button.classList.toggle("on", on);
+          button.setAttribute("aria-expanded", String(on));
+        }
+      }
+
+      // The bars: one for each helper that works. A helper that ended keeps its bar
+      // only while its window is open; it goes when the window is closed.
+      const working = all.filter((task) => task.kind === "agent" && task.running);
+      const viewed = drawerOpen && view?.startsWith("agent:") ? all.find((task) => task.key === view && !task.running) : null;
+      const chips = viewed ? [...working, viewed] : working;
+      const shown = chips.slice(0, 4);
+      const opened = (task) => drawerOpen && view === task.key && viewFrom === "bar";
+      const barNow = JSON.stringify([shown.map((task) => [task.key, task.title, task.running, opened(task)]), chips.length - shown.length]);
+      taskBar.hidden = !chips.length;
+      if (barNow !== barSignature) {
+        barSignature = barNow;
+        taskBar.replaceChildren(...shown.map((task) => element("button", { type: "button", class: `tb-chip kind-agent${task.running ? "" : " done"}${opened(task) ? " on" : ""}`, title: task.title, "aria-expanded": String(opened(task)),
+          // A second click on the bar closes its window.
+          onclick: () => (opened(task) ? closeDrawer() : openTask(task.key, "bar")) },
+          task.running ? spinner() : svg("check"), element("span", { class: "t" }, task.title))),
+          ...(chips.length > shown.length ? [element("button", { type: "button", class: "tb-chip more", onclick: () => toggleKind("agent") }, `+${chips.length - shown.length}`)] : []));
+      }
+
+      if (!drawerOpen) {
+        if (drawer.firstChild) drawer.replaceChildren();
+        listSignature = headSignature = bodySignature = "";
+        shownKey = null;
+        return;
+      }
+      if (view) renderDetail(all);
+      else {
+        shownKey = null;
+        headSignature = bodySignature = "";
+        const tasks = ordered(all.filter((task) => task.kind === drawerKind), drawerKind);
+        const listing = JSON.stringify([drawerKind, tasks.map((task) => [task.key, task.title, task.running, task.cancelable])]);
+        if (listing === listSignature && drawer.querySelector(".drawer-cols")) return;
+        listSignature = listing;
+        const working = tasks.filter((task) => task.running).length;
+        drawer.replaceChildren(element("div", { class: "drawer-cols" },
+          element("div", { class: "drawer-col", "data-kind": drawerKind },
+            element("div", { class: `side-label kind-${drawerKind}` }, svg(drawerKind === "agent" ? "agent" : "shell"), LABEL[drawerKind], element("span", { class: "count" }, working ? `${working} working` : "none working"),
+              // Removes what ended from this list; what works stays.
+              tasks.some((task) => !task.running) ? element("button", { type: "button", class: "side-clear", title: "Remove what ended from this list", onclick: () => dismiss(currentTasks().filter((task) => task.kind === drawerKind && !task.running).map((task) => task.key)) }, "Clear") : null,
+              closeButton()),
+            ...(tasks.length ? tasks.map(taskRow) : [element("p", { class: "drawer-empty muted" }, drawerKind === "agent" ? "No helper agent yet." : "No command in the background yet.")]))));
+      }
+    }
+
+    function renderDetail(all) {
+      const task = all.find((entry) => entry.key === view);
+      listSignature = "";
+      const head = drawer.querySelector(".detail-head");
+      const old = drawer.querySelector(".detail-body");
+      const fresh = shownKey !== view || !head || !old;
+      const headNow = JSON.stringify([task.key, task.title, task.running, task.cancelable, viewFrom]);
+      const agent = task.kind === "agent" ? conversation.agents[task.id] : null;
+      const bodyNow = task.kind === "agent" ? JSON.stringify(agent || null) : String(task.command?.output || "");
+      const newHead = () => element("div", { class: "detail-head" },
+        // Opened from a bar, there is no list behind it: only the cross.
+        viewFrom === "list" ? element("button", { type: "button", class: "detail-back", onclick: backToList, title: "Back to the list (Esc)" }, svg("chev"), "Back") : null,
+        element("span", { class: `detail-kind kind-${task.kind}` }, svg(task.kind === "agent" ? "agent" : "shell")),
+        element("b", { class: `detail-title${task.kind === "terminal" ? " agent-command" : ""}`, title: task.title }, task.title),
+        element("span", { class: "muted detail-state" }, task.running ? "Working…" : "Finished"),
+        task.running && task.cancelable ? stopTaskButton(task) : null,
+        closeButton());
+      const newBody = () => {
+        let content;
+        if (task.kind === "agent") content = agent ? agentBody({ summary: task.title }, { id: task.id, agent }) : element("p", { class: "muted" }, "This agent is no longer available.");
+        else content = element("div", { class: "agent" }, element("pre", { class: "code out" }, element("code", {}, clip(task.command?.output || "No output yet."))));
+        return element("div", { class: "detail-body" }, element("div", { class: "detail-column" }, content));
+      };
+      if (fresh) {
+        const body = newBody();
+        drawer.replaceChildren(newHead(), body);
+        body.scrollTop = body.scrollHeight;
+      } else {
+        // The head stays while it says the same; the body is redrawn when its content moved.
+        if (headNow !== headSignature) head.replaceWith(newHead());
+        if (bodyNow !== bodySignature) {
+          const nearBottom = old.scrollHeight - old.scrollTop - old.clientHeight < 80;
+          const restore = preserveControls(drawer);
+          const body = newBody();
+          old.replaceWith(body);
+          restore();
+          if (nearBottom) body.scrollTop = body.scrollHeight;
+        }
+      }
+      headSignature = headNow;
+      bodySignature = bodyNow;
+      shownKey = view;
+    }
+
+    // Escape goes back, then closes. The focus may be on the page itself (the
+    // row that was clicked is gone), so the key is read on the document, for the
+    // chat in view.
+    const onEscape = (event) => {
+      if (event.key !== "Escape" || event.defaultPrevented || !visible || !root.offsetParent) return;
+      // The message box is part of the chat: Escape there goes back too (it stops
+      // the agent first, when it works).
+      if (event.target.closest?.("input, select, textarea:not(.chat-input)") || document.querySelector("dialog[open]")) return;
+      if (view && viewFrom === "list") { event.preventDefault(); backToList(); }
+      else if (drawerOpen) { event.preventDefault(); closeDrawer(); }
+    };
+    document.addEventListener("keydown", onEscape);
+    // A tap on the conversation closes the drawer.
+    feed.addEventListener("click", () => { if (drawerOpen) closeDrawer(); });
 
     /** Whether the list under the conversation shows this call. */
     function inBackgroundList(tool) {
-      if ((conversation.terminals || []).some((command) => command.tool === tool.id)) return true;
+      if ((conversation.terminals || []).some((command) => command.listed && command.tool === tool.id)) return true;
       const helper = agentOf(tool)?.agent;
       return !!helper && helper.working && !!helper.background;
     }
-
-    /** A command the agent started in the background: it returns at once, and
-     *  what it says is a note for the agent. */
-    // Only the conversation view of a terminal knows it from the call; an ACP
-    // agent lists its background work itself, shown under the conversation.
-    const inBackground = (tool) => !acp && tool.kind === "shell" && tool.input?.run_in_background === true;
 
     function agentBody(tool, { id, agent }) {
       const box = element("div", { class: "agent" });
@@ -458,26 +643,8 @@
       const nodes = turns.flatMap((turn) => partsView(turn.parts.filter((part) => part.type !== "image"), { live: false }));
       if (agent.draft.length) nodes.push(...partsView(agent.draft, { live: true }));
       box.append(...nodes);
-      if (agent.working) {
-        box.append(element("div", { class: "agent-working muted" }, element("span", { class: "spin" }), "Working…"));
-        // Text typed now would land in the terminal's menu. An ACP session has
-        // no way to write to a helper.
-        if (conversation.menu || acp) return box;
-        // A box that grows with the text, like the one of the conversation.
-        const field = element("textarea", { "data-chat-key": `agent:${id}`, "data-grow": "", rows: "1", placeholder: "Message this agent…", "aria-label": "Message this agent" });
-        const form = element("form", { class: "agent-message", onsubmit: (event) => {
-          event.preventDefault();
-          if (!field.value.trim()) return;
-          if (send({ t: "to_agent", agent: agent.agent_id || id, name: tool.summary || "", text: field.value.trim() })) { field.value = ""; grow(field); }
-        } }, field, element("button", { type: "submit" }, "Send"));
-        field.addEventListener("input", () => grow(field));
-        field.addEventListener("keydown", (event) => {
-          if (event.key === "Enter" && !event.shiftKey && !event.isComposing) { event.preventDefault(); form.requestSubmit(); }
-        });
-        box.append(form);
-        // Sized once it is in the page, where its width is known.
-        requestAnimationFrame(() => grow(field));
-      }
+      // The protocol has no way to write to a helper.
+      if (agent.working) box.append(element("div", { class: "agent-working muted" }, spinner(), "Working…"));
       return box;
     }
 
@@ -500,7 +667,7 @@
       if (helper) box.append(agentBody(tool, helper));
       if (tool.output) {
         for (const image of tool.output.images || []) box.append(picture(image));
-        if (tool.output.text && tool.kind !== "plan" && !inBackground(tool)) box.append(element("pre", { class: `code out${tool.output.error ? " error" : ""}` }, element("code", {}, clip(tool.output.text))));
+        if (tool.output.text && tool.kind !== "plan") box.append(element("pre", { class: `code out${tool.output.error ? " error" : ""}` }, element("code", {}, clip(tool.output.text))));
       }
       return box;
     }
@@ -521,7 +688,7 @@
         "details",
         { "data-chat-key": `tool:${tool.id}${background ? ":bg" : ""}`, class: `step${running ? " running" : ""}${failed ? " failed" : ""}`, open: tool.kind === "plan" || tool.kind === "todo" || (tool.kind === "agent" && running && !agentOf(tool)?.agent.background) || undefined },
         element("summary", {},
-          running ? element("span", { class: "spin" }) : svg(failed ? "x" : KIND_ICON[tool.kind] || "tool"),
+          running ? spinner() : svg(failed ? "x" : KIND_ICON[tool.kind] || "tool"),
           toolLabel(tool), hasDetail ? svg("chev") : null),
       );
       if (hasDetail) row.append(toolDetail(tool));
@@ -539,7 +706,7 @@
       }
       const summary = [...counts].map(([verb, count]) => `${verb} ×${count}`).join(" · ");
       return element("details", { class: "steps group", open: running || live || undefined },
-        element("summary", {}, running ? element("span", { class: "spin" }) : svg("check"), element("span", { class: "step-label" }, running ? `${tools.length} steps, working…` : `${tools.length} steps`, element("span", { class: "muted" }, ` ${summary}`)), svg("chev")),
+        element("summary", {}, running ? spinner() : svg("check"), element("span", { class: "step-label" }, running ? `${tools.length} steps, working…` : `${tools.length} steps`, element("span", { class: "muted" }, ` ${summary}`)), svg("chev")),
         element("div", { class: "group-body" }, tools.map(step)));
     }
 
@@ -619,7 +786,7 @@
         card.append(block);
       }
       if (question.answer != null) card.append(element("div", { class: "ask-answer" }, svg("check"), answerText(question.answer)));
-      else if (!item) card.append(element("div", { class: "ask-wait muted" }, acp ? "Waiting for the question…" : "Waiting for the terminal to show the question…"));
+      else if (!item) card.append(element("div", { class: "ask-wait muted" }, "Waiting for the question…"));
       return card;
     }
 
@@ -717,27 +884,51 @@
       };
     }
 
+    // The feed is redrawn on every update, and a button pressed while its element
+    // is replaced loses the click. A turn that has not changed keeps its elements,
+    // and an element that is already in place is not moved.
+    const turnCache = new Map();
+    function cachedTurnViews(turn, index) {
+      const hasAgent = turn.parts.some((part) => part.type === "tool" && part.kind === "agent");
+      const hasQuestion = turn.parts.some((part) => part.type === "question");
+      // What else a turn is drawn from: the helpers it shows, the commands that
+      // hide their call, the form of a question.
+      const signature = JSON.stringify(turn) + JSON.stringify((conversation.terminals || []).map((command) => [command.tool, command.listed]))
+        + (hasAgent ? JSON.stringify(conversation.agents) : "") + (hasQuestion ? JSON.stringify(conversation.menu) : "");
+      const hit = turnCache.get(index);
+      if (hit?.signature === signature) return hit.nodes;
+      const nodes = turnViews(turn);
+      turnCache.set(index, { signature, nodes });
+      return nodes;
+    }
+
+    function reconcile(parent, nodes) {
+      const wanted = new Set(nodes);
+      for (const child of [...parent.childNodes]) if (!wanted.has(child)) child.remove();
+      nodes.forEach((node, index) => {
+        const current = parent.childNodes[index];
+        if (current !== node) parent.insertBefore(node, current || null);
+      });
+    }
+
     function renderFeed() {
       if (!visible) return;
       const nearBottom = feed.scrollHeight - feed.scrollTop - feed.clientHeight < 80;
       following = nearBottom;
-      const nodes = conversation.turns.flatMap((turn) => turnViews(turn));
+      const nodes = conversation.turns.flatMap((turn, index) => cachedTurnViews(turn, index));
       if (conversation.draft.length) nodes.push(...turnViews({ role: "assistant", parts: conversation.draft }, { live: true }));
-      if (!nodes.length && acp) {
+      if (!nodes.length) {
         // An agent that does not start says why here, where it is seen.
         if (conversation.notice) nodes.push(element("div", { class: "chat-empty error" }, svg("warn"), element("p", { class: "chat-empty-notice" }, conversation.notice)));
-        else if (!conversation.ready) nodes.push(element("div", { class: "chat-empty" }, element("span", { class: "spin" }), element("p", {}, "Starting the agent…")));
+        else if (!conversation.ready) nodes.push(element("div", { class: "chat-empty" }, spinner(), element("p", {}, "Starting the agent…")));
         else nodes.push(element("div", { class: "chat-empty" }, svg("chat"), element("p", {}, "Write a message to start.")));
-      } else if (!nodes.length) {
-        nodes.push(element("div", { class: "chat-empty" }, svg("chat"),
-          element("p", {}, "No conversation yet."),
-          element("p", { class: "muted" }, "Start an agent in this terminal (for example claude) and write to it here. Agents started before the view was enabled are not connected to it.")));
+
       }
       const restore = preserveControls(feed);
-      feed.replaceChildren(...nodes);
+      reconcile(feed, nodes);
       restore();
       if (nearBottom) feed.scrollTop = feed.scrollHeight;
-      renderAgents();
+      renderPanel();
       renderStatus();
     }
 
@@ -745,15 +936,16 @@
       stopButton.hidden = !conversation.working;
       const waiting = !!conversation.menu;
       status.className = `chat-status${conversation.notice ? " error" : ""}`;
-      status.replaceChildren();
-      if (conversation.notice) status.append(svg("warn"), conversation.notice);
-      else if (!conversation.connected) status.append("Connecting…");
-      else if (!conversation.ready) status.append(element("span", { class: "spin" }), "Starting the agent…");
-      else if (waiting) status.append(svg("ask"), "Waiting for your answer");
-      else if (conversation.working) status.append(element("span", { class: "spin" }), "Working…");
-      else status.append(conversation.model ? `Ready · ${conversation.model}` : "Ready");
-      const used = usageText(conversation.usage);
-      if (used && !conversation.notice) status.append(element("span", { class: "chat-usage", title: "Context used and cost, as the agent reports them" }, used));
+      statusText.replaceChildren();
+      if (conversation.notice) statusText.append(svg("warn"), conversation.notice);
+      else if (!conversation.connected) statusText.append("Connecting…");
+      else if (!conversation.ready) statusText.append(spinner(), "Starting the agent…");
+      else if (waiting) statusText.append(svg("ask"), "Waiting for your answer");
+      else if (conversation.working) statusText.append(spinner(), "Working…");
+      else statusText.append(conversation.model ? `Ready · ${conversation.model}` : "Ready");
+      const used = conversation.notice ? "" : usageText(conversation.usage);
+      usageSpan.hidden = !used;
+      if (usageSpan.textContent !== used) usageSpan.textContent = used;
     }
 
     /** A list for each setting the agent offers (the model, the effort): it
@@ -789,6 +981,12 @@
       if (!usage) return "";
       const parts = [];
       if (usage.used != null && usage.size) parts.push(`context ${compact(usage.used)} / ${compact(usage.size)}`);
+      const last = usage.last;
+      if (last) {
+        // What the last answer used: everything it read, and what it wrote.
+        const read = (last.inputTokens || 0) + (last.cachedReadTokens || 0) + (last.cachedWriteTokens || 0);
+        if (read || last.outputTokens) parts.push(`last ↑${compact(read)} ↓${compact(last.outputTokens || 0)}`);
+      }
       if (usage.cost?.amount != null) parts.push(`${usage.cost.currency === "USD" ? "$" : ""}${usage.cost.amount.toFixed(2)}${usage.cost.currency === "USD" ? "" : ` ${usage.cost.currency}`}`);
       return parts.join(" · ");
     }
@@ -812,7 +1010,11 @@
       const options = element("div", { class: "menu-options" });
       menu.options.forEach((option, index) => {
         if (FREE_TEXT.test(option.label)) { options.append(freeText(index, option.label)); return; }
-        options.append(element("button", { type: "button", class: index === (primary < 0 ? menu.options.findIndex((o) => o.selected) : primary) ? "primary" : "", onclick: () => send({ t: "choose", index }) },
+        options.append(element("button", { type: "button", class: index === (primary < 0 ? menu.options.findIndex((o) => o.selected) : primary) ? "primary" : "", onclick: () => {
+          // A page the agent asks for opens on this click, which the browser allows.
+          if (menu.link && index === 0) window.open(menu.link, "_blank", "noopener,noreferrer");
+          send({ t: "choose", index });
+        } },
           option.number ? element("kbd", {}, option.number) : null, option.label.replace(/\s*\(esc\)\s*$/i, "")));
       });
       menuBox.append(options);
@@ -831,7 +1033,7 @@
       chips.hidden = uploads.length === 0;
       chips.replaceChildren(...uploads.map((upload) => element("span", { class: `chip${upload.error ? " error" : ""}` },
         upload.url ? element("img", { src: upload.url, alt: "" }) : svg("read"),
-        element("span", {}, upload.name), upload.path ? null : element("span", { class: "spin" }),
+        element("span", {}, upload.name), upload.path ? null : spinner(),
         element("button", { type: "button", title: "Remove", "aria-label": "Remove", onclick: () => { removeUpload(upload); renderChips(); } }, svg("x")))));
     }
 
@@ -864,10 +1066,12 @@
       const text = input.value.trim();
       const ready = uploads.filter((upload) => upload.path);
       if ((!text && !ready.length) || uploads.some((upload) => !upload.path && !upload.error)) return;
-      if (acp && !conversation.ready) { toast("The agent is not ready to receive a message", "error"); return; }
+      if (!conversation.ready) { toast("The agent is not ready to receive a message", "error"); return; }
       if (conversation.menu) { toast("The agent is waiting for an answer first", "error"); return; }
       if (!send({ t: "send", text, files: ready.map((upload) => upload.path) })) return;
       input.value = "";
+      historyAt = null;
+      renderSlash();
       uploads.length = 0;
       renderChips();
       grow();
@@ -883,6 +1087,129 @@
       feed.scrollTop = feed.scrollHeight;
     }
 
+    // The messages of this session, to go back through with the arrows as in a
+    // terminal. The log keeps them, so they are there after a reload.
+    let historyAt = null; // which message the box shows, or null for what is being written
+    let unsent = "";      // what was being written when the arrows were first used
+    function sentMessages() {
+      const messages = [];
+      for (const turn of conversation.turns) {
+        if (turn.role !== "user") continue;
+        const text = turn.parts.filter((part) => part.type === "text" && !part.text.startsWith("📎")).map((part) => part.text).join("\n").trim()
+          || turn.parts.find((part) => part.type === "event" && part.kind === "command")?.title || "";
+        if (text && messages.at(-1) !== text) messages.push(text);
+      }
+      return messages;
+    }
+
+    /** The arrow keys move through the messages from the first line (up) or
+     *  the last line (down) of the box; elsewhere they move the cursor. */
+    function browseHistory(event) {
+      if (input.selectionStart !== input.selectionEnd) return;
+      const up = event.key === "ArrowUp";
+      if (up ? input.value.slice(0, input.selectionStart).includes("\n") : input.value.slice(input.selectionEnd).includes("\n")) return;
+      const messages = sentMessages();
+      if (up) {
+        if (!messages.length || historyAt === 0) return;
+        if (historyAt === null) { unsent = input.value; historyAt = messages.length; }
+        historyAt = Math.min(historyAt, messages.length) - 1;
+      } else {
+        if (historyAt === null) return;
+        historyAt += 1;
+      }
+      event.preventDefault();
+      const shown = historyAt >= messages.length ? unsent : messages[historyAt];
+      if (historyAt >= messages.length) historyAt = null;
+      input.value = shown;
+      // Going up leaves the cursor at the start, so the next press goes on up.
+      input.setSelectionRange(up ? 0 : shown.length, up ? 0 : shown.length);
+      grow();
+    }
+
+    // ------------------------------------------------------------ sign in
+    // Codex's plain ChatGPT login opens a page on the machine of the agent and waits
+    // for a callback on its `localhost`: it only works when the browser is that machine.
+    const LOCAL_ONLY_LOGINS = new Set(["chat-gpt"]);
+    const onThisMachine = ["localhost", "127.0.0.1", "[::1]"].includes(location.hostname);
+    let secretFor = null;
+    let secretText = "";
+    function renderAuth() {
+      const auth = conversation.auth;
+      const page = auth?.page;
+      const methods = (auth && !auth.signed_in ? auth.methods : []).filter((method) => onThisMachine || !LOCAL_ONLY_LOGINS.has(method.id));
+      signIn.hidden = !methods.length && !page && !auth?.error;
+      if (signIn.hidden) { signIn.replaceChildren(); return; }
+      const key = secretFor && methods.find((method) => method.id === secretFor);
+      const submitKey = () => { if (secretText) { send({ t: "login", method: key.id, secret: secretText }); secretFor = null; secretText = ""; renderAuth(); } };
+      // The instructions of a page the person opened (its code) stay in view until the
+      // agent is done with it; a new code can be asked with the same buttons.
+      signIn.replaceChildren(...[
+        auth?.error ? element("div", { class: "signin-row signin-error" }, svg("warn"), `Signing in failed: ${auth.error}`) : null,
+        page ? element("div", { class: "signin-row signin-page" }, page.message) : null,
+        page ? element("div", { class: "signin-row" }, element("a", { class: "signin-link", href: page.url, target: "_blank", rel: "noopener noreferrer" }, "Open the page again")) : null,
+        !page && !auth?.error ? element("div", { class: "signin-row signin-text" }, "The agent is not signed in.") : null,
+        element("div", { class: "signin-row signin-methods" }, ...methods.map((method) => element("button", {
+          type: "button", title: method.description || "",
+          onclick: () => {
+            if (method.secret) { secretFor = method.id; secretText = ""; renderAuth(); signIn.querySelector("input")?.focus(); }
+            else send({ t: "login", method: method.id });
+          },
+        }, method.name || method.id))),
+        key ? element("form", { class: "signin-row signin-key", onsubmit: (e) => { e.preventDefault(); submitKey(); } },
+          element("input", { type: "password", autocomplete: "off", spellcheck: "false", placeholder: `${key.name || key.id}`, "aria-label": key.name || key.id, value: secretText, oninput: (e) => { secretText = e.target.value; } }),
+          element("button", { type: "submit" }, "Sign in")) : null,
+      ].filter(Boolean));
+    }
+
+    // ------------------------------------------------------------ slash commands
+    let slashShown = [];
+    let slashAt = 0;
+    /** The commands that fit what is typed after the "/" (names starting with it first). */
+    function slashMatches() {
+      const typed = /^\/(\S*)$/.exec(input.value)?.[1]?.toLowerCase();
+      if (typed === undefined) return [];
+      const named = (command) => command.name.toLowerCase();
+      return [
+        ...conversation.commands.filter((command) => named(command).startsWith(typed)),
+        ...conversation.commands.filter((command) => !named(command).startsWith(typed) && named(command).includes(typed)),
+      ];
+    }
+    function renderSlash() {
+      slashShown = slashMatches();
+      slashAt = Math.min(slashAt, Math.max(slashShown.length - 1, 0));
+      slash.hidden = !slashShown.length;
+      if (!slashShown.length) { slash.replaceChildren(); return; }
+      slash.replaceChildren(...slashShown.map((command, index) => element("li", {
+        role: "option", "aria-selected": String(index === slashAt),
+        // The box keeps the focus: mousedown would take it away.
+        onmousedown: (event) => { event.preventDefault(); completeSlash(command); },
+      }, element("span", { class: "name" }, `/${command.name}`), command.hint ? element("span", { class: "hint" }, command.hint) : null, element("span", { class: "about" }, command.description))));
+      slash.children[slashAt]?.scrollIntoView({ block: "nearest" });
+    }
+    function completeSlash(command) {
+      input.value = `/${command.name} `;
+      input.setSelectionRange(input.value.length, input.value.length);
+      historyAt = null;
+      renderSlash();
+      grow();
+      input.focus();
+    }
+    /** Keys of the list while it is open; true when one was taken. */
+    function slashKey(event) {
+      if (slash.hidden || event.shiftKey || event.altKey || event.ctrlKey || event.metaKey || event.isComposing) return false;
+      const command = slashShown[slashAt];
+      if (event.key === "ArrowDown" || event.key === "ArrowUp") {
+        slashAt = (slashAt + (event.key === "ArrowDown" ? 1 : slashShown.length - 1)) % slashShown.length;
+      } else if (event.key === "Tab" || (event.key === "Enter" && input.value !== `/${command.name}`)) {
+        completeSlash(command);
+      } else if (event.key === "Escape") {
+        slash.hidden = true;
+      } else return false;
+      event.preventDefault();
+      if (!slash.hidden) renderSlash();
+      return true;
+    }
+
     function grow(box = input) {
       box.style.height = "auto";
       // The border is outside what scrollHeight measures.
@@ -893,11 +1220,18 @@
     }
 
     feed.addEventListener("scroll", () => { following = feed.scrollHeight - feed.scrollTop - feed.clientHeight < 80; });
+    // The on-screen keyboard takes room from the feed: the end of the
+    // conversation stays in view if it was.
+    new ResizeObserver(() => { if (following && visible) feed.scrollTop = feed.scrollHeight; }).observe(feed);
     composer.addEventListener("submit", (event) => { event.preventDefault(); submit(); });
-    input.addEventListener("input", () => grow());
+    input.addEventListener("input", () => { historyAt = null; slashAt = 0; renderSlash(); grow(); });
+    input.addEventListener("blur", () => { slash.hidden = true; });
+    input.addEventListener("focus", renderSlash);
     input.addEventListener("keydown", (event) => {
+      if (slashKey(event)) return;
       if (event.key === "Enter" && !event.shiftKey && !event.isComposing) { event.preventDefault(); submit(); }
       else if (event.key === "Escape" && conversation.working) { event.preventDefault(); send({ t: "interrupt" }); }
+      else if ((event.key === "ArrowUp" || event.key === "ArrowDown") && !event.shiftKey && !event.altKey && !event.ctrlKey && !event.metaKey && !event.isComposing) browseHistory(event);
     });
     input.addEventListener("paste", (event) => {
       const files = [...(event.clipboardData?.files || [])];
@@ -916,12 +1250,12 @@
     });
 
     renderStatus();
-    setMode(!acp && storage.get() === "terminal" ? "terminal" : "chat", { remember: false });
+    show();
 
     return {
       get visible() { return visible; },
       focus: () => input.focus(),
-      destroy() { disconnect(); root.remove(); modes.remove(); },
+      destroy() { disconnect(); document.removeEventListener("keydown", onEscape); root.remove(); },
     };
   }
 

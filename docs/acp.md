@@ -4,9 +4,7 @@ An experimental way to run a coding agent that speaks the
 [Agent Client Protocol](https://agentclientprotocol.com) (ACP). The session is
 a conversation, not a terminal: there is no screen to read and no keys to
 press. The agent sends its messages, tool calls and questions as structured
-data, and codeenv draws them with the same chat page as the
-[conversation view](chat.md). The two work side by side: a command chooses
-which one it opens.
+data, and codeenv draws them as a conversation.
 
 ```toml
 [[buttons]]
@@ -16,8 +14,7 @@ cwd = "~/work"
 command = "claude-agent-acp"   # the adapter, any command that speaks ACP on stdio
 ```
 
-`mode` is `terminal` (the default), `chat` (a terminal with the conversation
-view) or `acp`. The ACP adapter for Claude Code is
+`mode` is `terminal` (the default) or `acp`. The ACP adapter for Claude Code is
 [`@agentclientprotocol/claude-agent-acp`](https://github.com/agentclientprotocol/claude-agent-acp).
 It runs under the account of the codeenv service and uses that account's
 Claude login. Install it and pin its version; do not use a command that
@@ -47,6 +44,9 @@ browser ◄── WebSocket ──► codeenv ◄── unix socket ──► pt
   [Pipe sessions](protocol.md#pipe-sessions).
 - codeenv opens the session itself (`initialize`, then `session/new` in the
   command's folder) and sends each message of the person as `session/prompt`.
+  To start from an earlier conversation of the agent it sends `session/resume`
+  instead, with `replayFrom: start`, so the history comes back as updates (see
+  [Earlier conversations](#earlier-conversations)).
 - codeenv speaks ACP protocol version 2 and no other. An agent that answers
   `initialize` with another version ends the session with a notice to update
   its adapter. The agent says itself whether it works (`state_update`) and
@@ -56,6 +56,35 @@ browser ◄── WebSocket ──► codeenv ◄── unix socket ──► pt
   history of the repository.
 - The session appears in the Sessions list, can be shared, renamed and ended
   like a terminal, and follows the same visibility rules.
+
+## Earlier conversations
+
+An agent keeps its conversations on its own, and ACP can list and take them up
+again. When you start a session from an agent command, the dialog has a
+**New conversation** / **Earlier conversation…** choice. The second opens the
+list of the agent's conversations in that folder, the latest first, with their
+title and date. The list is read only then, by starting the command for a
+moment and asking `session/list` (the same command and folder as the session,
+with the same access checks), so it takes a second or two; the dialog keeps its
+size meanwhile.
+
+- **Resume** takes the conversation up where it stopped: `session/resume` with
+  the history replayed, so it is in the log and in the page like any other.
+  The session keeps the conversation's own model and effort; the mode set by
+  the configuration still applies. The session is named after the conversation
+  unless you give a name.
+- **Fork** is a box that can be ticked for any conversation: `session/fork`
+  makes a copy, which is then resumed to replay it, and the original is left as
+  it is. It is ticked and fixed when a session here already holds the
+  conversation (two sessions would write to the same one).
+- An agent that no longer has the conversation ends the session with a notice.
+  A conversation that another program holds (the agent started in a terminal
+  outside codeenv, say) cannot be told from a free one.
+
+Both Claude's adapter and Codex's announce what is needed (`session/list`,
+`session/resume` and `session/fork`; ACP v2 makes the first two part of any
+agent that has sessions, and `session/fork` is still a draft feature). The
+agent decides how long it keeps a conversation and what it lists.
 
 ## Logging in to the agent
 
@@ -85,23 +114,45 @@ agent allows it.
 - The questions the agent asks with its question tool, as cards in the
   conversation: pick an option, tick several, or write an answer. The agent
   sends them as a form (`elicitation/create`), which codeenv shows one
-  question at a time and returns whole. Other forms (text fields, links to
-  open) are cancelled. If codeenv restarts while a question waits, the answers
-  given so far are asked again.
+  question at a time and returns whole. Unsupported form fields, such as
+  unrestricted text fields, are cancelled. URL requests are handled separately
+  for sign-in (see below). If codeenv restarts while a question waits, the
+  answers given so far are asked again.
 - Helper agents (sub-agents). A helper is a session of its own, announced by
   the agent (`subagent_update`), with its instructions and its report as
   messages between the sessions. The page keeps it under a call in the
-  conversation, as the [conversation view](chat.md) does, with the helper's
-  steps inside, and the report is the result of that call. A helper that
-  works in the background is not in the text while it works: it is listed
-  under the conversation, with what it does now, and its call comes back in
-  the text, with its report, once it is done.
-- The work that goes on in the background. The agent lists the commands and
-  helpers that go on after its turn (`state_update`): they are shown under the
-  conversation, a command with what it printed, and each has a **Stop** button
+  conversation, with the helper's steps inside, and the report is the result of that call. A helper that
+  works in the background is not in the text while it works: it is in the
+  list of background work (below), and its call comes back in the text, with
+  its report, once it is done.
+- The helpers and the work that goes on in the background. Every helper of the
+  session is shown, whether the agent says it works in the background (Claude
+  does) or not (Codex starts its helpers without saying so). The commands that
+  go on after the turn are the ones the agent lists (`state_update`). Three
+  things show it, from the quietest:
+  - Two small buttons in the status line, next to the cost: the helpers (what
+    works and what ended) and the commands. The buttons are always there,
+    empty or not. A small dot on a button says something works; there is no
+    number. A button opens one list in a drawer
+    over the conversation; a second click, the cross at the top right, or Esc
+    closes it. What works comes first, then the latest that ended, dimmed (20
+    helpers, 10 commands). **Clear** removes what ended from that list.
+  - Above the status line, one bar across the width for each helper that
+    works (up to four; "+N" opens the list). A click on a bar opens that
+    helper's detail, and a second click closes it. When the helper ends, its bar goes, unless its window is
+    open: the window stays open until you close it, and so does its bar.
+  - A command that goes on shows a still dot, since it is a state, not an
+    activity; only a helper that works turns.
+
+  Choosing an item shows its detail in the drawer, the conversation staying in
+  view: a helper's steps, or what a command printed, with a **Stop** button
   when the agent can cancel it (`terminal/cancel`, `session/cancel` for a
-  helper). The conversation rests (no Working, no Stop at the bottom) while
-  they run, and works again when the agent goes on by itself.
+  helper). From a list, **Back** (or Esc) returns to it; opened from a bar, there is
+  no list behind it, so only the cross (or Esc) closes the drawer. Stop and the cross of a line show when it is hovered. The daemon's log
+  keeps what ended, so the lists come back with the page; what you remove with
+  the cross is remembered by the browser. The conversation rests (no Working,
+  no Stop at the bottom) while they run, and works again when the agent goes on
+  by itself.
 - A helper cannot be written to: the protocol has no way to do it. The person
   can only stop it.
 - The **mode** of the session, from the list the agent offers (for Claude:
@@ -114,6 +165,10 @@ agent allows it.
   its own default applies, and the selector stays locked. For Claude,
   `acp_mode = "bypassPermissions"` is what `--dangerously-skip-permissions`
   did: a command line flag of Claude Code does not reach the adapter.
+- The messages you sent in this session, with the up and down arrows in the
+  message box (from its first or last line, as in a terminal). What you were
+  writing comes back at the end. The log keeps them, so they are there after a
+  reload.
 - The size of the text: larger than the rest of the page by default, with
   **A−** and **A+** at the top of the conversation (the percentage resets it).
   The choice is kept by the browser, for every conversation.
@@ -130,15 +185,141 @@ agent allows it.
 - The folder the agent was started in, at the top of the conversation (the
   end of a long path; the whole path is in its tooltip). It cannot change
   during the session.
-- The context used and the cost, as the agent reports them. They come from the protocol: the [gateway](chat.md) is not
-  involved.
+- The context used and the cost, as the agent reports them, and what the
+  last answer read (↑, with the cache) and wrote (↓) when the agent says it
+  (the end-of-turn `usage` of the draft protocol; Claude's adapter and Codex's
+  send it). They come from the protocol.
+- The agent's **commands**: when a message starts with `/`, the box lists the
+  commands the agent announced (`available_commands_update`), narrowed as you
+  type. The arrows choose, **Tab** (or **Enter**, if the name is not complete)
+  fills in the name, **Esc** closes the list. A command is sent as the text of
+  the message; the agent decides what it does. One that opens a menu in the
+  agent's own text interface has no equivalent here.
+- **Signing in.** When the agent says it is signed out (`auth/status_update`),
+  a bar above the box offers the ways it announced (`authMethods` of type
+  `agent`; Codex has ChatGPT, ChatGPT with a device code, and an API key). A
+  choice sends `auth/login`. Codex's device code asks the person to open a page
+  (`elicitation/create` in `url` mode): the menu has **Open the page** (a web
+  page only, opened by that click) and **Cancel**. After the click the bar keeps
+  the agent's instructions (the code) and a link to the page until the agent says
+  it is done; the ways to sign in stay offered, to ask for a new code. Ways that
+  need a callback on the machine of the agent (Codex's plain ChatGPT login,
+  `chat-gpt`, which listens on `localhost`) are offered only when the page itself
+  is served from `localhost`: use the device code. A method that announces
+  `_meta.<id>` (Codex's `api-key`) gets a field for the key; it is sent in the
+  `_meta.<id>.apiKey` of `auth/login`, which is what that adapter reads. The
+  request is part of the session's log, which only the Unix account of the
+  service can read, like the login file the agent writes itself. A login that
+  failed is told in the bar until the person is signed in. An agent that refuses
+  to open a session before a login of the person (`-32000`) keeps the session
+  waiting with the same bar. Each agent process keeps its own idea of the login:
+  signing in or out in one session does not change another one, which asks for
+  its own login. A login that needs no person goes through the environment
+  (`env_var` methods).
+- **MCP servers** for the sessions of a command, in the configuration:
+
+  ```toml
+  [[buttons]]
+  name = "Claude (ACP)"
+  mode = "acp"
+  command = "claude-agent-acp"
+
+  [[buttons.mcp]]                 # a program the agent starts
+  name = "files"
+  command = "/usr/local/bin/files-mcp"   # an absolute path
+  args = ["--read-only"]
+  env = { TOKEN = "…" }
+
+  [[buttons.mcp]]                 # a server the agent reaches
+  name = "docs"
+  url = "https://mcp.example.com/mcp"
+  headers = { Authorization = "Bearer …" }
+  ```
+
+  They are passed with `session/new`, `session/resume` and `session/fork`.
+  A kind the agent did not announce (`capabilities.session.mcp`) is left out.
+  The values are kept with the session by the daemon (they are in its state
+  file) and are never sent to the browser.
+- **Providers**: where the agent sends its model requests, for a gateway of the
+  company or another cloud. It follows the proposal "Configurable LLM
+  Providers", which Claude's and Codex's adapters implement (`providers/list`
+  shows `main` for Claude, `openai` for Codex):
+
+  ```toml
+  [[buttons.providers]]
+  id = "main"                      # as the agent names it
+  api_type = "anthropic"           # one it supports: anthropic, bedrock, vertex…
+  base_url = "https://gateway.example.com/anthropic/v1"
+  headers = { Authorization = "Bearer …" }
+  ```
+
+  The settings are sent with `providers/set` before the session opens, and the
+  session waits for the answers; an agent that refuses one ends the session
+  with its reason. An agent without `providers` ignores them. They are kept
+  and hidden like the MCP servers.
 - Files attached to a message: a picture of up to 5 MiB goes inside the
   message, any other file is passed as a link to where it was stored under
   `data_dir/uploads`, which the agent reads itself.
 
+## Protocol and what is not
+
+What a session does, by where it comes from. The protocol is the one of
+[agentclientprotocol.com](https://agentclientprotocol.com), version 2.
+
+**In the stable protocol**
+
+- Opening: `initialize`, `session/new`, `session/resume` with `replayFrom`,
+  `session/list`; login with `auth/login` (an agent that
+  answers `-32000` before a session opens).
+- The conversation: `session/prompt` (text, pictures, links to files),
+  `session/cancel`, the updates for messages, thoughts, tool calls, plans,
+  `session_info_update`, `usage_update` (context, cost), `state_update`
+  (running, idle, what goes on in the background), `subagent_update`,
+  `terminal_update`, `available_commands_update`, `replay_complete`.
+- The agent's questions: permissions and forms (`elicitation/create`).
+- Settings: `session/set_config_option` for the mode, the model and the effort
+  (which the agent names itself); `mcpServers` of `session/new` and
+  `session/resume`; stopping a helper or a command (`session/cancel` on the
+  helper, `terminal/cancel`) when the agent says it can.
+- Commands: `/name` is plain text in `session/prompt`; the list comes from
+  `availableCommands`, in the answer that opens the session and in updates.
+
+**In the draft protocol or a proposal (RFD)**
+
+- `session/fork`, and the cursors that would fork at a turn (`cursor_update`:
+  read, never shown, no adapter sends them yet).
+- The `usage` of the end of a turn (what the last answer read and wrote).
+- `providers/set` (see above). `providers/list` is not used.
+
+**Particular to an adapter**
+
+- Codex marks the free answer and the "none of these" choice of a question in
+  `_meta.codex`; the page reads them to draw one answer, not two fields.
+- Codex does not list its helpers in `background`. They are known from
+  `subagent_update`, which is in the protocol; the adapter just does not repeat
+  them where the protocol would have them.
+- The names of modes, models and efforts (`bypassPermissions`,
+  `agent-full-access`, `gpt-5.4`) are the agent's.
+- A command that opens a menu in the agent's own interface has nothing to
+  show here. `/login` is not a command of either adapter: sign in with the bar
+  above the box.
+
+**Particular to codeenv, not protocol**
+
+- The daemon, its log, a session that survives restarts, sharing, the access
+  checks.
+- The buttons and the drawer for helpers and commands, the ones that ended
+  recently, **Clear**, the history of messages (arrow up), the zoom.
+- Which conversation another session here holds (the agent cannot tell), and
+  the list of earlier conversations read by starting the command beside the
+  session.
+- The configuration (`acp_mode`, `acp_model`, `acp_effort`, `[[buttons.mcp]]`,
+  `[[buttons.providers]]`): the protocol carries the values, not where they
+  are written.
+
 ## Limits
 
-- codeenv offers the agent nothing in return but forms for its questions: no
+- codeenv offers the agent forms and web links for its questions and sign-in: no
   file access and no terminals of its own. The agent uses its own tools, with the permissions of the
   service's Unix account, like any program started here.
 - A session has no terminal. A command that exists only in an agent's text

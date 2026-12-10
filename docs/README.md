@@ -10,8 +10,6 @@ and what to do when upgrading, is in the [changelog](../CHANGELOG.md).
   check for each symptom.
 - [HTTP and WebSocket API](api.md): requests, responses, the page's
   WebSocket, and limits for scripts or frontend changes.
-- [Conversation view](chat.md): the experimental chat view, its gateway, what
-  it stores, and how to add an agent.
 - [ACP sessions](acp.md): agents that speak the Agent Client Protocol, as a
   conversation without a terminal.
 - [Releases and site maintenance](releasing.md): GitHub setup, CI binaries, Pages,

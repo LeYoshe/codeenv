@@ -17,8 +17,6 @@ pub struct NewTerminal<'a> {
     /// Run by the shell; the terminal ends with it. None: a plain shell.
     pub command: Option<&'a str>,
     pub shared: bool,
-    /// A coding agent, which gets the conversation view.
-    pub agent: bool,
     /// An agent speaking ACP: it runs over pipes, without a terminal.
     pub acp: bool,
     /// The mode the agent is kept in, from the configuration. Empty: free.
@@ -26,10 +24,13 @@ pub struct NewTerminal<'a> {
     /// The model and the effort an agent starts with, from the configuration.
     pub acp_model: &'a str,
     pub acp_effort: &'a str,
+    /// How the session opens: empty for a new one, `resume:<id>` or `fork:<id>`
+    /// to take up an earlier conversation of the agent.
+    pub acp_open: &'a str,
+    pub acp_mcp: &'a str,
+    pub acp_providers: &'a str,
     /// The name of the command, for the lists. Empty for a shell.
     pub button: &'a str,
-    /// Variables added to the terminal's environment.
-    pub env: Vec<(String, String)>,
 }
 
 #[derive(Clone)]
@@ -221,15 +222,14 @@ impl PtyClient {
     }
 
     pub async fn create(&self, terminal: NewTerminal<'_>) -> Result<String> {
-        let mut env = vec![
+        let env = vec![
             ("TERM".into(), "xterm-256color".into()),
             ("COLORTERM".into(), "truecolor".into()),
             ("CODEENV".into(), "1".into()),
             ("CODEENV_USER".into(), terminal.owner.into()),
         ];
-        env.extend(terminal.env);
         let response = self
-            .request(&Request::Create(CreateRequest {
+            .request(&Request::Create(Box::new(CreateRequest {
                 owner: terminal.owner.into(),
                 title: clean_title(terminal.title),
                 cwd: terminal.cwd.into(),
@@ -237,15 +237,17 @@ impl PtyClient {
                 env,
                 command: terminal.command.map(String::from),
                 shared: terminal.shared,
-                agent: terminal.agent,
                 acp: terminal.acp,
                 acp_mode: terminal.acp_mode.into(),
                 acp_model: terminal.acp_model.into(),
                 acp_effort: terminal.acp_effort.into(),
+                acp_open: terminal.acp_open.into(),
+                acp_mcp: terminal.acp_mcp.into(),
+                acp_providers: terminal.acp_providers.into(),
                 button: terminal.button.into(),
                 cols: 120,
                 rows: 32,
-            }))
+            })))
             .await?;
         // The list of sessions changed: the pages showing it are told at once.
         let _ = self.access_changes.send(());

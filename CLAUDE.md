@@ -41,23 +41,21 @@ in `tools/codemirror/`.
   origin are checked when it opens; the access to each channel is checked when
   the channel opens and again when access changes, inside the code that serves
   it. A new kind of channel must do the same, and must end when the person
-  loses access. The chat gateway is not a channel: it stays on its own
-  listener.
-- The chat gateway (`src/chat/gateway.rs`) has no authentication. It must stay
-  on its own loopback listener, never on the router that the tunnel reaches.
-  It passes credentials on untouched and must not log headers or bodies.
-  Browsers receive only the common format of `src/chat/model.rs`; agent
-  specifics stay in an adapter.
+  loses access.
 - An ACP session (`mode = "acp"`, `src/acp/`, `src/ptyd_pipe.rs`) runs as a
   pipe session of the daemon, which keeps a log of every message; codeenv only
   follows the log, so its state must stay a function of the log. Only
   protocol 2 is followed (`src/acp/state/v2.rs`); keep what is specific to an
   adapter (Claude's `SendMessage` relay, its usage metas) named as such. Keep the
-  client's capabilities to forms for the agent's questions (no file access, no
-  terminals for the agent) unless a feature needs more and checks paths like
-  the explorer does. The
-  command comes from the configuration, as for any session. An incompatible
+  client's capabilities to forms and web links for questions and sign-in (no
+  file access, no terminals for the agent) unless a feature needs more and
+  checks paths like the explorer does. The command comes from the
+  configuration, as for any session. An incompatible
   change of the log format or of the pipe requests needs a new `PROTOCOL`.
+  The list of earlier conversations (`src/acp/past.rs`) starts the command of the
+  configuration for a moment, so it takes the same access checks as starting a
+  session; a session that takes one up refuses a conversation another session
+  here holds.
 - A session runs a command from the configuration (`[[buttons]]`) or, for an
   admin, a plain shell. `POST /api/terminals` takes a command id, never command
   text, and `admin` commands stay hidden from other users. Keep that check on

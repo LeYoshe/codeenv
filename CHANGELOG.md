@@ -4,6 +4,86 @@ What changed in each version, and what to do when upgrading. The documents in
 `docs/` describe the current version only; anything that depends on a
 particular version belongs here.
 
+## 0.5.0 - 2026-12-10
+
+### Upgrading
+
+- The daemon protocol is now 8: a session can carry how it opens (a new
+  conversation, or an earlier one to resume or copy), its MCP servers and its
+  providers. The daemon of 0.4.0 replaces itself when codeenv starts, keeping
+  its terminals.
+- The conversation view of a terminal is removed. A configuration that has
+  `mode = "chat"`, `agent = true` on a command, or a `[chat]` section no longer
+  loads: delete them, and use `mode = "acp"` for an agent that speaks the Agent
+  Client Protocol (see [docs/acp.md](docs/acp.md)). A terminal that runs an
+  agent is a plain terminal again.
+
+### Removed
+
+- The conversation view of a terminal (`mode = "chat"`), its gateway
+  (`[chat]`, `ANTHROPIC_BASE_URL` set for agent terminals), the adapter that
+  read Claude's requests, and `docs/chat.md`. They stay in the history of the
+  repository (0.4.0).
+
+### Added
+
+- Signing in from an agent session: when the agent says it is signed out, a bar
+  offers its ways to sign in, and a page it asks the person to open (Codex's
+  device code) is a menu with a link.
+- The box of an agent session lists the agent's commands when a message starts
+  with `/`, and the status line shows what the last answer read and wrote.
+- `[[buttons.providers]]`: where the agent sends its model requests
+  (`providers/set`, a proposal both adapters implement).
+- `[[buttons.mcp]]`: MCP servers (a program or a URL) given to the sessions of
+  an `acp` command. See [docs/acp.md](docs/acp.md).
+- Starting a session from an agent command has an **Earlier conversation…**
+  choice: the agent's conversations in that folder, to **Resume** with their
+  history or to **Fork** (always, and forced when a session here holds it). See
+  [docs/acp.md](docs/acp.md#earlier-conversations). `GET /api/acp/sessions` and
+  the `resume` field of `POST /api/terminals` are new.
+
+### Changed
+
+- The bar at the top of the page is gone, on every screen. The machine name,
+  the search and the help are at the top of the sidebar (and in its rail when it
+  is folded); the button for the sidebar is at the start of the tabs; commands
+  start from the **+** of the tabs. On a narrow screen a button folds the tabs
+  to a strip, and the bar of a conversation is thinner.
+- The background work of an ACP session (helpers, commands) is no longer a box
+  between the conversation and the message field. Two small buttons in the
+  status line, by the cost, open the list of the helpers and the list of the
+  commands in a drawer (a dot says something works), with what works first and
+  the latest that ended. Above the status line, one bar across the width shows
+  each helper that works; it goes when the helper ends, unless its window is
+  open. Choosing an item shows its detail in the drawer, the conversation
+  staying in view; a cross at the top right closes the drawer, and **Clear**
+  removes what ended from a list. The lists come back with the page.
+  A helper that works shows a spinner; a command that goes on, a still dot.
+- In the message box of an ACP session, the up and down arrows go back through
+  the messages sent in the session.
+- The dot of a tab and of a session in the list has the color of the command
+  that started it, as its pill does.
+- On a narrow page, the folder, model, effort, text size and mode are behind a
+  button instead of a row that scrolled sideways.
+
+### Fixed
+
+- A tab needed two taps on an iPhone, the first counting as a hover.
+
+- The commands of the agent were read only from updates; both adapters send
+  them with the answer that opens the session.
+- The end of a conversation stays in view when the on-screen keyboard opens.
+- The helpers of a Codex session are shown too: Codex starts them without
+  listing them as background work, so only those the agent listed were shown.
+- The conversation, the bar and the drawer of the background work are redrawn
+  only for what changed. A turn that did not change keeps its elements, so a
+  click on a button, **Back** or the bar is no longer lost while the text
+  updates.
+- A long command in a conversation wraps and is shown whole, instead of being
+  squeezed into a box with scrollbars.
+- The spinners keep turning while the text streams: they no longer restart at
+  every update.
+
 ## 0.4.0 - 2026-12-08
 
 ### Upgrading
@@ -156,7 +236,7 @@ particular version belongs here.
   `ANTHROPIC_BASE_URL` set to a gateway on loopback; terminals that already
   run are not connected. `chat.keep` writes conversations to
   `data_dir/conversations`; by default they stay in memory. See
-  [docs/chat.md](docs/chat.md). It shows sub-agents under their call, slash
+  `docs/chat.md` (available in the 0.4.0 source). It shows sub-agents under their call, slash
   commands and compactions as events, every form of question Claude Code asks,
   and accepts files of any type (up to 100 MiB).
 

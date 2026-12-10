@@ -57,15 +57,6 @@ audiences = ["REPLACE_WITH_ACCESS_AUD_TAG"]
 # Ports excluded from forwarding. codeenv's own port is always excluded.
 # deny = [22]
 
-# Experimental conversation view: a chat drawn from what a coding agent
-# (Claude Code) exchanges with its model. Agent terminals created while it is
-# on point the agent at a gateway on this machine; see docs/chat.md.
-[chat]
-# enabled = false
-# Write conversations to <data_dir>/conversations, so they survive a restart
-# and outlive their terminal. Off: they stay in memory.
-# keep = false
-
 # The commands users can run. A session ends when its command exits. Add
 # `admin = true` to restrict a command to admins. Commands are configured here;
 # the interface cannot add or edit them. Uncomment and adapt:
@@ -77,11 +68,10 @@ audiences = ["REPLACE_WITH_ACCESS_AUD_TAG"]
 # cwd = "~"
 #
 # The settings of a command:
-# mode = "chat" is for a coding agent (Claude Code): its terminal also gets
-# the conversation view (see [chat]). mode = "acp" opens an agent that speaks
-# the Agent Client Protocol as a conversation, without a terminal. The default,
-# "terminal", is a plain terminal.
-# mode = "chat"
+# mode = "acp" opens an agent that speaks the Agent Client Protocol as a
+# conversation, without a terminal. The default, "terminal", is a plain
+# terminal.
+# mode = "acp"
 # Working directory: absolute, ~/…, or relative to root. Without cwd, the
 # command uses the folder selected in the explorer.
 # cwd = "~"

@@ -2,7 +2,6 @@
 const fs = require('node:fs/promises');
 const path = require('node:path');
 const net = require('node:net');
-const http = require('node:http');
 const { spawn } = require('node:child_process');
 const { chromium } = require('playwright');
 const assert = require('node:assert/strict');
@@ -50,51 +49,11 @@ async function waitFor(check, child) {
   await new Promise(resolve => probe.close(resolve));
   const url = `http://127.0.0.1:${port}`;
 
-  // A scripted model for the conversation view: it reads server.py, adds a
-  // docstring and runs the tests, one step per request. tools/browser/demo-agent.py
-  // plays the agent. No account or network is involved.
+  // tools/browser/demo-agent.py plays an ACP agent that reads server.py, adds a
+  // docstring and runs the tests for real. No model, account or network.
   const serverFile = path.join(workspace, 'server.py');
-  const steps = [
-    ["I'll read server.py first.", 'Read', { file_path: serverFile }],
-    ['Now I will add a docstring to greeting().', 'Edit', { file_path: serverFile,
-      old_string: 'def greeting(name="world"):\n    return', new_string: 'def greeting(name="world"):\n    """Return a friendly greeting for name."""\n    return' }],
-    ['Done. Running the tests to be sure.', 'Bash', { command: 'python3 -m unittest -v 2>&1 | tail -5' }],
-    ['`greeting()` now has a docstring, and both tests pass.'],
-  ];
-  let verifiedTools = false;
-  const model = http.createServer((request, response) => {
-    let body = '';
-    request.on('data', chunk => body += chunk);
-    request.on('end', async () => {
-      const messages = JSON.parse(body).messages;
-      const turn = Math.min(messages.length >> 1, steps.length - 1);
-      if (turn === steps.length - 1) {
-        const result = messages.at(-1).content.find(block => block.type === 'tool_result');
-        const edited = await fs.readFile(serverFile, 'utf8');
-        verifiedTools = edited.includes('"""Return a friendly greeting for name."""')
-          && /Ran 2 tests/.test(result?.content || '') && /\bOK\b/.test(result?.content || '');
-      }
-      const [text, tool, input] = steps[turn];
-      const send = event => response.write(`data: ${JSON.stringify(event)}\n\n`);
-      response.writeHead(200, { 'content-type': 'text/event-stream' });
-      send({ type: 'message_start', message: { model: 'demo' } });
-      send({ type: 'content_block_start', index: 0, content_block: { type: 'text', text: '' } });
-      for (const word of text.split(/(?<= )/)) { send({ type: 'content_block_delta', index: 0, delta: { type: 'text_delta', text: word } }); await pause(60); }
-      send({ type: 'content_block_stop', index: 0 });
-      if (tool) {
-        send({ type: 'content_block_start', index: 1, content_block: { type: 'tool_use', id: 'toolu_' + turn, name: tool, input: {} } });
-        send({ type: 'content_block_delta', index: 1, delta: { type: 'input_json_delta', partial_json: JSON.stringify(input) } });
-        send({ type: 'content_block_stop', index: 1 });
-      }
-      send({ type: 'message_delta', delta: { stop_reason: tool ? 'tool_use' : 'end_turn' } });
-      send({ type: 'message_stop' });
-      response.end();
-    });
-  });
-  await new Promise(resolve => model.listen(0, '127.0.0.1', resolve));
-  processes.push({ exitCode: null, kill() { model.close(); model.closeAllConnections(); }, once(_, done) { done(); } });
   const config = path.join(temporary, 'config.toml');
-  await fs.writeFile(config, `listen = "127.0.0.1:${port}"\nname = "demo workspace"\nroot = ${JSON.stringify(workspace)}\ndata_dir = ${JSON.stringify(data)}\nshell = ${JSON.stringify(shell)}\n[auth]\nmode = "insecure"\nuser = "demo@example.com"\n[chat]\nenabled = true\nanthropic_upstream = "http://127.0.0.1:${model.address().port}"\n[[buttons]]\nname = "Run tests"\ncommand = "python3 -m unittest -v"\ncolor = "#3fb950"\n[[buttons]]\nname = "Demo agent"\ncommand = ${JSON.stringify('python3 ' + shellQuote(path.join(repository, 'tools/browser/demo-agent.py')))}\ncolor = "#58a6ff"\nmode = "chat"\n`);
+  await fs.writeFile(config, `listen = "127.0.0.1:${port}"\nname = "demo workspace"\nroot = ${JSON.stringify(workspace)}\ndata_dir = ${JSON.stringify(data)}\nshell = ${JSON.stringify(shell)}\n[auth]\nmode = "insecure"\nuser = "demo@example.com"\n[[buttons]]\nname = "Run tests"\ncommand = "python3 -m unittest -v"\ncolor = "#3fb950"\n[[buttons]]\nname = "Demo agent"\ncommand = ${JSON.stringify('python3 ' + shellQuote(path.join(repository, 'tools/browser/demo-agent.py')))}\ncolor = "#58a6ff"\nmode = "acp"\n`);
   const daemon = start(['ptyd', '--socket', path.join(data, 'ptyd.sock'), '--scrollback', '100']);
   await waitFor(() => daemon.log.includes('listening on'), daemon);
   const server = start(['-c', config]);
@@ -175,7 +134,11 @@ async function waitFor(check, child) {
   await pause(3500);
   await demo.screenshot({ path: path.join(media, 'chat.png') });
   assert.deepEqual(errors, []);
-  assert(verifiedTools, 'the demo must actually edit the file and pass its tests');
+  const edited = await fs.readFile(serverFile, 'utf8');
+  assert(edited.includes('"""Return a friendly greeting for name."""'), 'the demo must actually edit the file');
+  const testOutput = await demo.locator('.chat-feed .step', { hasText: 'python3 -m unittest -v' }).locator('pre.out').textContent();
+  assert.match(testOutput, /Ran 2 tests/);
+  assert.match(testOutput, /\bOK\b/);
   const video = demo.video();
   await recording.close();
   await video.saveAs(path.join(media, 'demo.webm'));

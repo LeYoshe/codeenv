@@ -89,7 +89,6 @@ deny = [22]
         proxy: proxy::client(),
         own_port: 7681,
         data_dir: workspace.0.clone(),
-        chat: None,
         config,
     })
 }
@@ -518,22 +517,6 @@ async fn watcher_reports_changes_in_watched_folders_only() {
 }
 
 #[tokio::test]
-async fn the_internal_chat_gateway_cannot_be_forwarded() {
-    let workspace = Workspace::new();
-    let mut state = app(&workspace).await;
-    Arc::get_mut(&mut state).unwrap().chat =
-        Some(chat::Chat::new("http://127.0.0.1:19876".into(), None));
-    assert!(!proxy::port_allowed(&state, 19876));
-    let server = Server::start(router(state)).await;
-    let response = request(&server, reqwest::Method::GET, "/")
-        .headers(host_header("p19876.workspace.test"))
-        .send()
-        .await
-        .unwrap();
-    assert_eq!(response.status(), StatusCode::FORBIDDEN);
-}
-
-#[tokio::test]
 async fn proxy_forwards_http_without_access_credentials_or_parent_domain_cookies() {
     let upstream = Server::start(Router::new().fallback(any(|headers: HeaderMap, uri: axum::http::Uri, body: String| async move {
         let response = json!({"headers":headers.iter().map(|(k,v)|(k.as_str().to_string(),v.to_str().unwrap().to_string())).collect::<std::collections::BTreeMap<_,_>>(),"uri":uri.to_string(),"body":body});
@@ -878,169 +861,11 @@ async fn concurrent_editor_saves_reject_stale_versions() {
     );
 }
 
-/// An agent talks to the model through the gateway; the chat view shows it,
-/// and answers go back to the terminal. The model and ptyd are fixtures.
-#[tokio::test]
-async fn the_chat_view_follows_an_agent_through_the_gateway() {
-    const ID: &str = "0123456789ab";
-    // Normally installed at startup, before the first HTTP client is built.
-    let _ = rustls::crypto::ring::default_provider().install_default();
-    let workspace = Workspace::new();
-    // A model that answers with a stream and notes the credentials it got.
-    let credentials = Arc::new(std::sync::Mutex::new(Vec::<String>::new()));
-    let seen = credentials.clone();
-    let model = Server::start(Router::new().route(
-        "/v1/messages",
-        axum::routing::post(move |headers: HeaderMap| {
-            let seen = seen.clone();
-            async move {
-                let auth = headers.get("authorization").and_then(|v| v.to_str().ok());
-                seen.lock().unwrap().push(auth.unwrap_or("").to_string());
-                let stream = concat!(
-                    "event: message_start\n",
-                    "data: {\"type\":\"message_start\",\"message\":{\"model\":\"m1\"}}\n\n",
-                    "data: {\"type\":\"content_block_start\",\"index\":0,\"content_block\":{\"type\":\"text\",\"text\":\"\"}}\n\n",
-                    "data: {\"type\":\"content_block_delta\",\"index\":0,\"delta\":{\"type\":\"text_delta\",\"text\":\"Hello deck\"}}\n\n",
-                );
-                ([("content-type", "text/event-stream")], stream)
-            }
-        }),
-    ))
-    .await;
-    let chat = chat::Chat::new("http://unused".into(), None);
-    let gateway = Server::start(chat::gateway::router(chat.clone(), &model.url)).await;
-
-    // ptyd: the terminal is shared and shows a menu; inputs are recorded.
-    let listener = UnixListener::bind(workspace.0.join("ptyd.sock")).unwrap();
-    let typed = Arc::new(std::sync::Mutex::new(Vec::<String>::new()));
-    let record = typed.clone();
-    let shared = Arc::new(std::sync::atomic::AtomicBool::new(true));
-    let visibility = shared.clone();
-    let daemon = tokio::spawn(async move {
-        loop {
-            let (mut stream, _) = listener.accept().await.unwrap();
-            let (_, bytes) = ptyd::read_frame(&mut stream).await.unwrap().unwrap();
-            let response = match serde_json::from_slice::<ptyd::Request>(&bytes).unwrap() {
-                ptyd::Request::List => json!({"ok":true,"terminals":[
-                    {"id":ID,"owner":"bob@example.com","title":"Deck","created":0,"cwd":"/","command":"claude","clients":0,"activity":0,"shared":visibility.load(std::sync::atomic::Ordering::SeqCst),"agent":true}]}),
-                ptyd::Request::Screen { .. } => json!({"ok":true,"screen":[
-                    "Do you want to proceed?", "❯ 1. Yes", "  2. No", "Esc to cancel"]}),
-                ptyd::Request::Input { data, .. } => {
-                    record.lock().unwrap().push(data);
-                    json!({"ok":true})
-                }
-                _ => json!({"ok":true}),
-            };
-            ptyd::write_json(&mut stream, &response).await.unwrap();
-        }
-    });
-    let mut state = app(&workspace).await;
-    Arc::get_mut(&mut state).unwrap().chat = Some(chat.clone());
-    let server = Server::start(router(state.clone())).await;
-
-    let mut mux = mux_connect(&server).await;
-    mux.open_ok(1, "chat", json!({"id": ID})).await;
-    let first = mux.message(1).await;
-    assert_eq!(first["t"], "state");
-    assert_eq!(first["turns"], json!([]));
-
-    // The agent's request, with the person's text and a picture.
-    let model_request = json!({
-        "tools": [{"name": "Read"}],
-        "messages": [{"role": "user", "content": [
-            {"type": "text", "text": "Make the title bigger"},
-            {"type": "image", "source": {"type": "base64", "media_type": "image/png", "data": "aGVsbG8="}},
-        ]}]
-    });
-    let answer = client()
-        .post(format!("{}/{ID}/anthropic/v1/messages", gateway.url))
-        .header("authorization", "Bearer subscription-token")
-        .json(&model_request)
-        .send()
-        .await
-        .unwrap();
-    assert_eq!(answer.status(), StatusCode::OK);
-    // The agent gets the model's stream untouched, with its own credentials
-    // sent on.
-    assert!(answer.text().await.unwrap().contains("Hello deck"));
-    assert_eq!(*credentials.lock().unwrap(), ["Bearer subscription-token"]);
-
-    // The view shows the request, the answer and the menu.
-    let (mut turns, mut draft, mut finished, mut menu) = (None, None, false, None);
-    while turns.is_none() || draft.is_none() || !finished || menu.is_none() {
-        let message = mux.message(1).await;
-        match message["t"].as_str().unwrap() {
-            "turns" => turns = Some(message["turns"].clone()),
-            "draft" if message["parts"] != json!([]) => draft = Some(message["parts"].clone()),
-            "working" if message["value"] == false => finished = true,
-            "menu" => menu = Some(message["menu"].clone()),
-            _ => {}
-        }
-    }
-    let turns = turns.unwrap();
-    assert_eq!(turns[0]["role"], "user");
-    assert_eq!(turns[0]["parts"][0]["text"], "Make the title bigger");
-    assert_eq!(turns[0]["parts"][1]["type"], "image");
-    assert_eq!(draft.unwrap()[0]["text"], "Hello deck");
-    assert_eq!(menu.unwrap()["options"][1]["label"], "No");
-
-    // The picture can be fetched, by those who see the terminal.
-    let image_id = turns[0]["parts"][1]["image"]["id"].as_str().unwrap();
-    let picture = request_picture(&server, ID, image_id).await;
-    assert_eq!(picture, b"hello");
-
-    // Knowing another conversation's image id does not grant access to it.
-    let unrelated = chat.media.put_base64("image/png", "cHJpdmF0ZQ==").unwrap();
-    assert_eq!(
-        request(
-            &server,
-            reqwest::Method::GET,
-            &format!("/api/terminals/{ID}/media/{}", unrelated.id)
-        )
-        .send()
-        .await
-        .unwrap()
-        .status(),
-        StatusCode::NOT_FOUND
-    );
-
-    // Choosing the second option types its number into the terminal.
-    mux.send(1, json!({"t":"choose","index":1})).await;
-    let deadline = std::time::Instant::now() + Duration::from_secs(5);
-    while *typed.lock().unwrap() != ["2"] {
-        assert!(
-            std::time::Instant::now() < deadline,
-            "typed: {:?}",
-            typed.lock().unwrap()
-        );
-        tokio::time::sleep(Duration::from_millis(20)).await;
-    }
-    // Removing sharing also closes an already established chat connection.
-    shared.store(false, std::sync::atomic::Ordering::SeqCst);
-    state.pty.share(ID, false).await.unwrap();
-    assert_eq!(mux.closed_reason(1).await, "not_found");
-    daemon.abort();
-}
-
-async fn request_picture(server: &Server, terminal: &str, image: &str) -> Vec<u8> {
-    let response = request(
-        server,
-        reqwest::Method::GET,
-        &format!("/api/terminals/{terminal}/media/{image}"),
-    )
-    .send()
-    .await
-    .unwrap();
-    assert_eq!(response.status(), StatusCode::OK);
-    assert_eq!(response.headers()["content-type"], "image/png");
-    response.bytes().await.unwrap().to_vec()
-}
-
 /// The HTTP check succeeds, but sharing is revoked before the upgraded view
 /// subscribes to changes. No notification is available to that new subscriber.
 #[tokio::test]
 async fn revoked_during_handshake_never_sends_a_snapshot() {
-    for (view, acp) in [("chat", false), ("terminal", false), ("chat", true)] {
+    for (view, acp) in [("terminal", false), ("chat", true)] {
         let workspace = Workspace::new();
         let listener = UnixListener::bind(workspace.0.join("ptyd.sock")).unwrap();
         let daemon = tokio::spawn(async move {
@@ -1052,7 +877,7 @@ async fn revoked_during_handshake_never_sends_a_snapshot() {
                     ptyd::Request::List => {
                         lists += 1;
                         ptyd::write_json(&mut stream, &json!({"ok":true,"terminals":[
-                            {"id":"0123456789ab","owner":"bob@example.com","title":"Private now","created":0,"cwd":"/","command":"claude","clients":0,"activity":0,"shared":lists == 1,"agent":true,"acp":acp}
+                            {"id":"0123456789ab","owner":"bob@example.com","title":"Private now","created":0,"cwd":"/","command":"claude","clients":0,"activity":0,"shared":lists == 1,"acp":acp}
                         ]})).await.unwrap();
                     }
                     ptyd::Request::Attach { .. } => {
@@ -1069,10 +894,7 @@ async fn revoked_during_handshake_never_sends_a_snapshot() {
                 }
             }
         });
-        let mut state = app(&workspace).await;
-        Arc::get_mut(&mut state).unwrap().chat =
-            Some(chat::Chat::new("http://unused".into(), None));
-        let server = Server::start(router(state)).await;
+        let server = Server::start(router(app(&workspace).await)).await;
         let mut mux = mux_connect(&server).await;
         mux.open(1, view, json!({"id": "0123456789ab"})).await;
         // The channel ends without a snapshot or any bytes of the terminal.
@@ -1352,7 +1174,7 @@ async fn a_session_that_is_not_there_or_not_enabled_does_not_open() {
         mux.open(channel, kind, json!({"id": "missing"})).await;
         assert_eq!(mux.closed_reason(channel).await, "not_found");
     }
-    // The conversation view needs a terminal made for it.
+    // A terminal has no conversation.
     mux.open(3, "chat", json!({"id": "aaaaaaaaaaaa"})).await;
     assert_eq!(mux.closed_reason(3).await, "forbidden");
     // No id at all is no session.
@@ -1406,5 +1228,40 @@ async fn the_ports_are_pushed_when_the_channel_opens() {
         ports
             .iter()
             .all(|port| port["port"].is_u64() && port.get("url").is_some())
+    );
+}
+
+#[tokio::test]
+async fn session_lists_do_not_expose_agent_credentials() {
+    let workspace = Workspace::new();
+    let mut info = terminal("aaaaaaaaaaaa", "alice@example.com", true);
+    info["acp_mcp"] = json!("MCP_SECRET");
+    info["acp_providers"] = json!("PROVIDER_SECRET");
+    let _daemon = FakeDaemon::start(&workspace, vec![info]);
+    let app = app(&workspace).await;
+    // The server still needs the settings when it resumes the agent.
+    let internal = app.pty.list_all().await.unwrap();
+    assert_eq!(internal[0].acp_mcp, "MCP_SECRET");
+    assert_eq!(internal[0].acp_providers, "PROVIDER_SECRET");
+    let server = Server::start(router(app)).await;
+    let response: Value = request(&server, reqwest::Method::GET, "/api/terminals")
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert!(response[0].get("acp_mcp").is_none(), "{response}");
+    assert!(response[0].get("acp_providers").is_none(), "{response}");
+    let mut mux = mux_connect(&server).await;
+    mux.open_ok(1, "sessions", json!({})).await;
+    let response = mux.message(1).await;
+    assert!(
+        response["terminals"][0].get("acp_mcp").is_none(),
+        "{response}"
+    );
+    assert!(
+        response["terminals"][0].get("acp_providers").is_none(),
+        "{response}"
     );
 }

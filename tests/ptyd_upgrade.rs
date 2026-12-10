@@ -1,6 +1,6 @@
 //! Runs the real daemon binary. The switch to a new process is an `exec`,
 //! which cannot be tested inside this process; the same file checks the
-//! operations the chat view relies on (typing into a terminal, reading its
+//! operations the page relies on (typing into a terminal, reading its
 //! screen, the `{id}` placeholder in environment values).
 
 use std::io::{Read, Write};
@@ -154,7 +154,7 @@ fn terminals_survive_the_daemon_replacing_itself() {
     let created = request(
         &socket,
         json!({"op":"create","owner":"a@example.com","title":"Deck","cwd":"/","shell":"/bin/sh",
-               "env":[["TERM","xterm"]],"command":"echo printed-$((1+1)); exec /bin/sh","shared":true,"agent":true,
+               "env":[["TERM","xterm"]],"command":"echo printed-$((1+1)); exec /bin/sh","shared":true,
                "cols":80,"rows":24}),
     )
     .unwrap();
@@ -176,7 +176,6 @@ fn terminals_survive_the_daemon_replacing_itself() {
     assert_eq!(terminal["title"], "Deck");
     assert_eq!(terminal["owner"], "a@example.com");
     assert_eq!(terminal["shared"], true);
-    assert_eq!(terminal["agent"], true);
     // The screen was carried over, and the shell still answers.
     let mut stream = attach(&socket, &id);
     read_until(&mut stream, "printed-2");

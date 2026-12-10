@@ -28,9 +28,6 @@ includes the web interface.
 - **Port forwarding**: access local servers through separate subdomains,
   including WebSockets. Terminal links to `localhost` use forwarding when
   configured.
-- **Conversation view** (experimental, off by default): shows what a coding
-  agent says and does as a chat, with its questions, pictures, and
-  permission prompts, next to the terminal. See [docs/chat.md](docs/chat.md).
 - **ACP sessions** (experimental): an agent that speaks the Agent Client Protocol
   version 2 (the Claude and Codex adapters) runs as a conversation without a
   terminal, kept by the daemon across restarts. It shows permissions,
@@ -75,9 +72,10 @@ Closing the tab of a session asks what you want: **Minimize** hides the tab
 and the session keeps running (as it does when you close the browser tab);
 reopen it from the Sessions panel. **End session** stops it, for everyone who
 has access to it. With nothing open, the main area shows the commands as
-cards. The first visit of a browser starts a guided tour of the page, with
-bubbles that point at the commands, files, sessions, ports and tabs; it can be
-skipped, and the **?** button in the top bar starts it again.
+cards; the **+** at the end of the tabs asks which command to start. The first
+visit of a browser starts a guided tour of the page, with bubbles that point
+at the commands, files, sessions, ports and tabs; it can be skipped, and the
+**?** button at the top of the sidebar starts it again.
 
 | Shortcut | Action |
 |---|---|
@@ -136,7 +134,7 @@ is built separately: run `npm ci && npm run build` in `tools/codemirror/`.
 | `src/mux.rs`, `watch.rs` | The page's one WebSocket (channels), and folder changes |
 | `src/files.rs`, `transfer.rs`, `search.rs` | Files, transfers, and search |
 | `src/proxy.rs`, `ports.rs`, `procinfo.rs` | Port forwarding and process information |
-| `src/chat/` | Experimental conversation view: gateway, agent adapters, common format |
+| `src/acp/` | ACP sessions: the state followed from the daemon's log, the page's view of it |
 | `web/` | Interface; third-party libraries are in `web/vendor/` |
 
 See the [API reference](docs/api.md), [ptyd protocol](docs/protocol.md), and

@@ -71,8 +71,7 @@ Example creation request:
 }
 ```
 
-`command`, `shared`, and `agent` are optional. `agent` marks a coding agent,
-which gets the conversation view. With a `command`, the shell runs it
+`command` and `shared` are optional. With a `command`, the shell runs it
 (`shell -l -i -c command`) and the terminal ends with it; without one, the
 terminal is an interactive shell. `{id}` in a value of `env` becomes the
 terminal's id. The shell receives the variables in `env`, `CODEENV_TERMINAL` (the terminal's id), and a selected set from the

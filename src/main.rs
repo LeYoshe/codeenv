@@ -2,7 +2,6 @@ mod acp;
 mod api;
 mod assets;
 mod auth;
-mod chat;
 mod config;
 mod files;
 mod mux;
@@ -82,8 +81,6 @@ pub struct App {
     pub proxy: proxy::HttpClient,
     pub own_port: u16,
     pub data_dir: PathBuf,
-    /// The experimental conversation view, when enabled.
-    pub chat: Option<Arc<chat::Chat>>,
     /// Agents that speak ACP: their conversations.
     pub acp: Arc<acp::Acp>,
 }
@@ -204,26 +201,6 @@ async fn main() -> Result<()> {
         }
     }
 
-    let chat = if config.chat.enabled {
-        let listener =
-            chat::bind_gateway(&config.chat.listen, &data_dir.join("chat-gateway.port")).await?;
-        let address = listener.local_addr()?;
-        let chat = chat::Chat::new(
-            format!("http://{address}"),
-            config.chat.keep.then(|| data_dir.join("conversations")),
-        );
-        let gateway = chat::gateway::router(chat.clone(), &config.chat.anthropic_upstream);
-        tokio::spawn(async move {
-            if let Err(e) = axum::serve(listener, gateway).await {
-                tracing::error!("chat gateway stopped: {e}");
-            }
-        });
-        tracing::info!("chat gateway on http://{address}");
-        Some(chat)
-    } else {
-        None
-    };
-
     let pty = pty::PtyClient::start(&data_dir, shell, config.scrollback).await?;
     let app = Arc::new(App {
         acp: acp::Acp::new(pty.clone()),
@@ -237,7 +214,6 @@ async fn main() -> Result<()> {
         proxy: proxy::client(),
         own_port: listen_addr.port(),
         data_dir: data_dir.clone(),
-        chat,
         auth,
         root,
         home,
@@ -260,20 +236,6 @@ async fn main() -> Result<()> {
                 let candidates = app.acp.candidates();
                 if let Ok(live) = app.pty.live_ids().await {
                     app.acp.release_ended(&candidates, &live);
-                }
-            }
-        });
-    }
-
-    if let Some(chat) = app.chat.clone() {
-        let app = app.clone();
-        tokio::spawn(async move {
-            let mut tick = tokio::time::interval(std::time::Duration::from_secs(30));
-            loop {
-                tick.tick().await;
-                let candidates = chat.cached_ids();
-                if let Ok(live) = app.pty.live_ids().await {
-                    chat.release_ended(&candidates, &live);
                 }
             }
         });

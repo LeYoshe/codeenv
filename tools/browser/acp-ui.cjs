@@ -1,8 +1,8 @@
 const assert = require('node:assert/strict');
 const quiet = require('./quiet.cjs');
 
-// Exercise the shipped chat UI with controlled socket and upload failures.
-module.exports = async function checkChat(browser, url) {
+// Exercise the shipped ACP UI with controlled socket and upload failures.
+module.exports = async function checkAcpUi(browser, url) {
   const page = await quiet(browser);
   try {
     await page.goto(url);
@@ -32,7 +32,7 @@ module.exports = async function checkChat(browser, url) {
         return node;
       }
       const container = document.body.appendChild(document.createElement('div'));
-      const chat = CodeenvChat.mount({ container, id: 'browser-test', element, toast: () => {}, onMode: () => {} });
+      const chat = CodeenvChat.mount({ container, id: 'browser-test', element, toast: () => {} });
       const input = container.querySelector('.chat-input');
       const submit = () => container.querySelector('.chat-composer').dispatchEvent(new Event('submit', { cancelable: true }));
       input.value = 'keep my message';
@@ -41,10 +41,11 @@ module.exports = async function checkChat(browser, url) {
       const socket = sockets[0];
       socket.readyState = Socket.OPEN;
       socket.onopen();
+      socket.onmessage({ json: { t: 'state', turns: [], ready: true, working: false } });
       submit();
       const sent = socket.sent[0];
       const cleared = input.value;
-      const state = { t: 'state', turns: [{ role: 'assistant', parts: [{ type: 'tool', id: 'tool-1', kind: 'shell', name: 'Bash', summary: 'echo test', input: { command: 'echo test' }, output: { text: 'test' } }] }], working: false };
+      const state = { t: 'state', turns: [{ role: 'assistant', parts: [{ type: 'tool', id: 'tool-1', kind: 'shell', name: 'Bash', summary: 'echo test', input: { command: 'echo test' }, output: { text: 'test' } }] }], ready: true, working: false };
       socket.onmessage({ json: state });
       container.querySelector('details.step').open = true;
       socket.onmessage({ json: { t: 'draft', parts: [{ type: 'text', text: 'More output' }] } });
@@ -74,6 +75,6 @@ module.exports = async function checkChat(browser, url) {
     assert.equal(result.stayedOpen, true);
     assert.equal(result.bubbled, 0);
     assert.match(result.remaining, /second.txt/);
-    console.log('PASS chat preserves disconnected messages, open tools, and unrelated attachments; drops stay in chat');
+    console.log('PASS ACP preserves disconnected messages, open tools, and unrelated attachments; drops stay in the conversation');
   } finally { await page.close(); }
 };

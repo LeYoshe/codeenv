@@ -1,15 +1,15 @@
 //! One browser's view of an ACP session.
 //!
-//! The same messages as the conversation view of a terminal
-//! (`chat/view.rs`), so the browser draws both alike, plus `usage` and
-//! `title`:
-//!   server → client  {"t":"state", turns, draft, working, model, notice, menu, usage, title, …}
+//! Messages exchanged with the browser:
+//!   server → client  {"t":"state", turns, draft, working, model, notice, menu, usage, commands, title, …}
 //!                    {"t":"turns","turns":[…]}   the conversation changed
 //!                    {"t":"draft","parts":[…]}   the answer being written
 //!                    {"t":"working","value":bool}
 //!                    {"t":"notice","text":…|null}
 //!                    {"t":"menu","menu":{…}|null}  a permission to give
 //!                    {"t":"usage","usage":{…}}
+//!                    {"t":"commands","commands":[{name,description,hint}]}
+//!                    {"t":"auth","auth":{signed_in,account,methods:[{id,name,description}]}|null}
 //!                    {"t":"title","title":…|null}
 //!                    {"t":"ready","value":bool}  the agent accepts messages
 //!                    {"t":"modes","modes":[{id,name,description}],"mode":id}
@@ -90,6 +90,13 @@ enum Command {
     CancelAgent {
         id: String,
     },
+    /// Sign in with a way the agent announced.
+    Login {
+        method: String,
+        /// What the person typed, for a method that takes a key.
+        #[serde(default)]
+        secret: Option<String>,
+    },
     Interrupt,
     /// Commands of the terminal view that have no meaning here.
     #[serde(other)]
@@ -108,6 +115,8 @@ struct Sent {
     notice: Option<String>,
     menu: String,
     usage: String,
+    commands: String,
+    auth: String,
     title: Option<String>,
     model: Option<String>,
     modes: String,
@@ -212,6 +221,46 @@ fn usage_json(state: &State) -> Value {
     })
 }
 
+/// Whether the agent is signed in, with the ways to sign in when it is not.
+fn auth_json(state: &State) -> Value {
+    let methods = state.login_methods();
+    let account = state.auth.as_ref().map_or("", |auth| auth.account.as_str());
+    if state.auth.is_none()
+        && methods.is_empty()
+        && state.page.is_none()
+        && state.login_error.is_none()
+    {
+        return Value::Null;
+    }
+    json!({
+        "error": state.login_error,
+        "page": state.page.as_ref().map(|page| json!({"url": page.url, "message": page.message})),
+        "signed_in": !state.signed_out(),
+        "account": account,
+        "methods": methods.iter()
+            .map(|(id, name, description, secret)| json!({"id": id, "name": name, "description": description, "secret": secret}))
+            .collect::<Vec<_>>(),
+    })
+}
+
+/// The commands the agent offers (`/name`), as the page needs them.
+fn commands_json(state: &State) -> Value {
+    Value::Array(
+        state
+            .commands
+            .iter()
+            .filter_map(|command| {
+                let name = command["name"].as_str()?;
+                Some(json!({
+                    "name": name,
+                    "description": command["description"].as_str().unwrap_or(""),
+                    "hint": command["input"]["hint"].as_str(),
+                }))
+            })
+            .collect(),
+    )
+}
+
 /// The whole state, for a browser that connects.
 fn snapshot(session: &Session, sent: &mut Sent) -> String {
     session.read(|state| {
@@ -225,6 +274,8 @@ fn snapshot(session: &Session, sent: &mut Sent) -> String {
             notice: state.notice.clone(),
             menu: serde_json::to_string(&state.menu()).unwrap_or_default(),
             usage: usage_json(state).to_string(),
+            commands: commands_json(state).to_string(),
+            auth: auth_json(state).to_string(),
             title: state.title.clone(),
             model: state.model.clone(),
             modes: modes_json(state, session.mode_is_fixed()).to_string(),
@@ -247,6 +298,8 @@ fn snapshot(session: &Session, sent: &mut Sent) -> String {
             "notice": state.notice,
             "menu": state.menu(),
             "usage": usage_json(state),
+            "commands": commands_json(state),
+            "auth": auth_json(state),
             "title": state.title,
             "ready": sent.ready,
             "modes": modes_json(state, session.mode_is_fixed()),
@@ -305,6 +358,16 @@ fn changes(session: &Session, sent: &mut Sent) -> Vec<String> {
             messages.push(json!({"t": "usage", "usage": usage_json(state)}).to_string());
             sent.usage = usage;
         }
+        let auth = auth_json(state).to_string();
+        if auth != sent.auth {
+            messages.push(json!({"t": "auth", "auth": auth_json(state)}).to_string());
+            sent.auth = auth;
+        }
+        let commands = commands_json(state).to_string();
+        if commands != sent.commands {
+            messages.push(json!({"t": "commands", "commands": commands_json(state)}).to_string());
+            sent.commands = commands;
+        }
         let terminals = json!(state.background_terminals()).to_string();
         if terminals != sent.terminals {
             messages.push(
@@ -359,6 +422,7 @@ async fn run(app: &Arc<App>, session: &Session, id: &str, command: Command) -> R
         Command::CancelTerminal { id } => session.cancel_terminal(&id).await,
         Command::CancelAgent { id } => session.cancel_helper(&id).await,
         Command::Option { id, value } => session.set_option(&id, &value).await,
+        Command::Login { method, secret } => session.login(&method, secret.as_deref()).await,
         Command::Interrupt => session.interrupt().await,
         Command::Unsupported => Ok(()),
     }
@@ -367,7 +431,7 @@ async fn run(app: &Arc<App>, session: &Session, id: &str, command: Command) -> R
 /// The content blocks of a message: its text, then each attached file, a
 /// picture inside the message and anything else as a link.
 fn blocks(data_dir: &Path, terminal: &str, text: &str, files: &[String]) -> Result<Vec<Value>> {
-    let uploads = crate::chat::view::uploads_dir(data_dir, terminal);
+    let uploads = super::uploads::uploads_dir(data_dir, terminal);
     let mut blocks = Vec::new();
     if !text.trim().is_empty() {
         blocks.push(json!({"type": "text", "text": text}));
@@ -419,7 +483,7 @@ mod tests {
     fn attachments_stay_in_the_session_and_must_be_regular_files() {
         use std::os::unix::fs::symlink;
         let dir = std::env::temp_dir().join(format!("ce-attachment-{}", rand::random::<u64>()));
-        let uploads = crate::chat::view::uploads_dir(&dir, "one");
+        let uploads = crate::acp::uploads::uploads_dir(&dir, "one");
         std::fs::create_dir_all(&uploads).unwrap();
         let outside = dir.join("secret.png");
         std::fs::write(&outside, b"secret").unwrap();

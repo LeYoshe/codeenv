@@ -13,6 +13,12 @@ const quiet = require('./quiet.cjs');
 
 const repository = path.resolve(__dirname, '../..');
 const binary = process.env.CODEENV_BINARY || path.join(repository, 'target/debug/codeenv');
+
+// A command is started from the + of the tabs, which asks which one.
+async function startCommand(page, name) {
+  await page.locator('#tab-new').click();
+  await page.locator('#choose-dialog .cmd-card', { hasText: name }).click();
+}
 const pause = ms => new Promise(resolve => setTimeout(resolve, ms));
 const processes = [];
 let browser, temporary;
@@ -47,7 +53,7 @@ async function waitFor(check, child, what) {
   const url = `http://127.0.0.1:${port}`;
   const agent = path.join(repository, 'tests/support/acp_agent.py');
   const config = path.join(temporary, 'config.toml');
-  await fs.writeFile(config, `listen = "127.0.0.1:${port}"\nroot = ${JSON.stringify(workspace)}\ndata_dir = ${JSON.stringify(data)}\nshell = "/bin/sh"\n[auth]\nmode = "insecure"\nuser = "test@example.com"\n[[buttons]]\nname = "Fake agent"\nmode = "acp"\ndescription = "Answers and asks for permission"\ncommand = ${JSON.stringify('python3 ' + agent)}\n[[buttons]]\nname = "Pinned agent"\nmode = "acp"\nanywhere = false\ncwd = ${JSON.stringify(path.join(workspace, 'pinned'))}\ncommand = ${JSON.stringify('python3 ' + agent)}\n[[buttons]]\nname = "No key agent"\nmode = "acp"\ncommand = ${JSON.stringify('ACP_NEED_LOGIN=1 python3 ' + agent)}\n[[buttons]]\nname = "Fixed agent"\nmode = "acp"\nacp_mode = "bypassPermissions"\ncommand = ${JSON.stringify('python3 ' + agent)}\n[[buttons]]\nname = "Plain terminal"\ncommand = "/bin/sh"\n`);
+  await fs.writeFile(config, `listen = "127.0.0.1:${port}"\nroot = ${JSON.stringify(workspace)}\ndata_dir = ${JSON.stringify(data)}\nshell = "/bin/sh"\n[auth]\nmode = "insecure"\nuser = "test@example.com"\n[[buttons]]\nname = "Fake agent"\nmode = "acp"\ndescription = "Answers and asks for permission"\ncommand = ${JSON.stringify('ACP_LOGIN_PAUSE=2 python3 ' + agent)}\n[[buttons]]\nname = "Pinned agent"\nmode = "acp"\nanywhere = false\ncwd = ${JSON.stringify(path.join(workspace, 'pinned'))}\ncommand = ${JSON.stringify('python3 ' + agent)}\n[[buttons]]\nname = "No key agent"\nmode = "acp"\ncommand = ${JSON.stringify('ACP_NEED_LOGIN=1 python3 ' + agent)}\n[[buttons]]\nname = "Fixed agent"\nmode = "acp"\nacp_mode = "bypassPermissions"\ncommand = ${JSON.stringify('python3 ' + agent)}\n[[buttons]]\nname = "Plain terminal"\ncommand = "/bin/sh"\n`);
   const daemon = start(['ptyd', '--socket', path.join(data, 'ptyd.sock'), '--scrollback', '100']);
   await waitFor(() => daemon.log.includes('listening on'), daemon, 'The daemon');
   const server = start(['-c', config]);
@@ -55,6 +61,7 @@ async function waitFor(check, child, what) {
 
   // SCROLLBARS=1 keeps the scrollbars that some systems always show.
   browser = await engine.launch({ executablePath: process.env.BROWSER ? undefined : process.env.CHROME_PATH, headless: true, ignoreDefaultArgs: process.env.SCROLLBARS ? ['--hide-scrollbars'] : undefined });
+  await require('./acp-ui.cjs')(browser, url);
   const page = await quiet(browser, { viewport: { width: 1280, height: 800 } });
   // Counts the WebSockets the page opens: it must keep one.
   await page.context().addInitScript(() => {
@@ -72,7 +79,7 @@ async function waitFor(check, child, what) {
   const first = await browser.newPage({ viewport: { width: 1280, height: 800 } });
   await first.goto(url);
   await first.locator('#tour .tour-card').waitFor();
-  assert.equal(await first.locator('.tour-title').textContent(), 'Commands');
+  assert.equal(await first.locator('.tour-title').textContent(), 'New session');
   assert.ok(await first.locator('.tour-card').getAttribute('data-side'), 'the bubble points at the part');
   await first.screenshot({ path: path.join(temporary, 'tour.png') });
   await first.keyboard.press('ArrowRight');
@@ -81,7 +88,7 @@ async function waitFor(check, child, what) {
   await first.keyboard.press('Escape');
   await first.locator('#tour').waitFor({ state: 'detached' });
   await first.reload();
-  await first.locator('#buttons .cmd-btn').first().waitFor();
+  await first.locator('#tab-new').waitFor();
   assert.equal(await first.locator('#tour').count(), 0, 'skipped once, not shown again');
   await first.locator('#help-btn').click();
   await first.locator('#tour .tour-card').waitFor();
@@ -107,7 +114,7 @@ async function waitFor(check, child, what) {
   await page.keyboard.press('Escape');
   await page.locator('#choose-dialog[open]').waitFor({ state: 'detached' });
   // Commands are configuration: the page does not add or edit them.
-  assert.equal(await page.locator('.cmd-btn.add').count(), 0, 'no button to add a command');
+  assert.equal(await page.locator('#choose-list .add').count(), 0, 'no button to add a command');
   assert.equal(await page.locator('#button-dialog').count(), 0);
   // A command that does not run anywhere stays out of the folders' menu, and
   // the server holds it to its folder.
@@ -127,7 +134,7 @@ async function waitFor(check, child, what) {
   assert.match(asked, /\/pinned$/, 'the folder asked for is ignored');
 
   // The command opens as a conversation. There is no terminal and no switch.
-  await page.locator('.cmd-btn', { hasText: 'Fake agent' }).click();
+  await startCommand(page, 'Fake agent');
   await page.locator('#session-form input[name=label]').fill('Agent');
   await page.locator('#session-form .primary-btn').click();
   await page.locator('.chat-acp').waitFor();
@@ -191,13 +198,62 @@ async function waitFor(check, child, what) {
   const usage = await page.locator('.chat-usage').textContent();
   assert.match(usage, /context 12k \/ 1\.0M/);
   assert.match(usage, /\$0\.01/);
+  assert.match(usage, /last ↑54k ↓116/, 'what the last answer used');
   await page.screenshot({ path: path.join(temporary, 'answer.png') });
+  // On a phone the header is the folder and a button; the settings open below
+  // it, inside the screen, and nothing scrolls sideways.
+  await page.setViewportSize({ width: 360, height: 740 });
+  const sideways = () => page.evaluate(() => {
+    const badge = document.querySelector('.view.active .chat-badge');
+    const right = [...document.querySelectorAll('.view.active .chat-controls > *')].map(node => node.getBoundingClientRect().right);
+    return { badge: badge.scrollWidth - badge.clientWidth, page: document.documentElement.scrollWidth - innerWidth, outside: Math.max(0, ...right) - innerWidth };
+  });
+  assert.equal(await page.locator('.view.active .chat-controls').isVisible(), false, 'the settings are folded on a phone');
+  await page.locator('.view.active .chat-settings').click();
+  await page.locator('.view.active .chat-controls').waitFor();
+  await page.screenshot({ path: path.join(temporary, 'phone-settings.png') });
+  const narrow = await sideways();
+  assert.ok(narrow.badge <= 0 && narrow.page <= 0 && narrow.outside <= 0, 'the settings fit a narrow screen: ' + JSON.stringify(narrow));
+  await page.locator('.view.active .chat-settings').click();
+  assert.equal(await page.locator('.view.active .chat-controls').isVisible(), false);
+  // The keyboard takes room from the conversation: its end stays in view.
+  const gap = () => page.evaluate(() => { const feed = document.querySelector('.view.active .chat-feed'); return { gap: feed.scrollHeight - feed.scrollTop - feed.clientHeight, room: feed.scrollHeight - feed.clientHeight }; });
+  await page.setViewportSize({ width: 360, height: 300 });
+  await page.waitForTimeout(150);
+  const kept = await gap();
+  assert.ok(kept.room > 0, 'the conversation is longer than the feed: ' + JSON.stringify(kept));
+  assert.ok(kept.gap < 5, 'the end of the conversation stays in view: ' + JSON.stringify(kept));
+  await page.setViewportSize({ width: 1280, height: 800 });
   // Another mode, named by the agent: it stops asking.
   await page.locator('.chat-session-mode').selectOption({ label: 'Bypass' });
   await page.locator('.chat-input').fill('no questions');
   await page.keyboard.press('Enter');
   await page.locator('.chat-feed', { hasText: 'Permission: bypass' }).waitFor();
   assert.equal(await page.locator('.chat-menu:not([hidden])').count(), 0);
+  // A long command is shown whole, wrapped: not squeezed into a sliver with scrollbars.
+  await page.setViewportSize({ width: 900, height: 700 });
+  await page.locator('.chat-input').fill('long command');
+  await page.keyboard.press('Enter');
+  const longStep = page.locator('.chat-feed .step', { hasText: 'Rebuild and recheck' });
+  await longStep.waitFor();
+  await longStep.locator('summary').click();
+  const block = longStep.locator('pre.code').first();
+  await block.waitFor();
+  const shape = await block.evaluate(node => ({ clipped: node.scrollHeight - node.clientHeight, sideways: node.scrollWidth - node.clientWidth, height: node.clientHeight }));
+  assert.ok(shape.clipped <= 1 && shape.sideways <= 1 && shape.height > 40, 'the command is whole and wraps: ' + JSON.stringify(shape));
+  await page.setViewportSize({ width: 1280, height: 800 });
+  // The arrows go back through the messages of the session, as in a terminal.
+  const typed = page.locator('.chat-input');
+  await typed.fill('half written');
+  await typed.press('ArrowUp');
+  assert.equal(await typed.inputValue(), 'long command');
+  await typed.press('ArrowUp');
+  assert.equal(await typed.inputValue(), 'no questions');
+  await typed.press('ArrowDown');
+  assert.equal(await typed.inputValue(), 'long command');
+  await typed.press('ArrowDown');
+  assert.equal(await typed.inputValue(), 'half written', 'what was being written comes back');
+  await typed.fill('');
   // A helper agent: one call in the conversation, its work inside it.
   await page.locator('.chat-input').fill('run helper');
   await page.keyboard.press('Enter');
@@ -210,38 +266,272 @@ async function waitFor(check, child, what) {
   assert.match(await helper.textContent(), /a\.md is fine/, 'and its report is the result');
   await page.screenshot({ path: path.join(temporary, 'helper.png') });
 
-  // A helper in the background is listed under the conversation, with its
-  // work available to inspect.
+  // Work in the background. By the cost in the status line: one quiet button for
+  // the helpers (what works and what ended) and one for the commands. Above the
+  // status line: one bar for each helper that works. One item opens in a drawer,
+  // and the conversation stays in view.
+  const bar = page.locator('.chat-taskbar');
+  const chips = bar.locator('.tb-chip');
+  const historyButton = page.locator('.chat-taskbutton[data-kind="agent"]');
+  const commandsButton = page.locator('.chat-taskbutton[data-kind="terminal"]');
+  const drawer = page.locator('.chat-drawer');
+  const agents = drawer.locator('.drawer-col[data-kind="agent"]');
+  const commandsZone = drawer.locator('.drawer-col[data-kind="terminal"]');
+  const ready = () => page.locator('.chat-status', { hasText: /^Ready/ }).waitFor();
+  const openList = async (button) => { if (!(await drawer.isVisible()) || !(await button.evaluate(node => node.classList.contains('on')))) await button.click(); await drawer.waitFor(); };
+  const closeList = async () => { if (await drawer.isVisible()) await page.keyboard.press('Escape'); await drawer.waitFor({ state: 'hidden' }); };
+  // Stop and remove show when the line is hovered.
+  const stop = async (row) => { await row.hover(); await row.locator('.agent-stop').click(); };
+  const dismissRow = async (row) => { await row.hover(); await row.locator('.task-dismiss').click(); };
+  assert.equal(await bar.isVisible(), false, 'nothing to show: no bar');
+  assert.equal(await historyButton.isVisible() && await commandsButton.isVisible(), true, 'the two buttons are always there');
+  assert.equal(await historyButton.locator('.tb-dot').count() + await commandsButton.locator('.tb-dot').count(), 0, 'and say nothing works');
   await page.locator('.chat-input').fill('background helper');
   await page.keyboard.press('Enter');
-  const panel = page.locator('.chat-agents');
-  await panel.locator('.agent-row', { hasText: 'Watch' }).waitFor();
-  // While it works it is in the list, not in the text of the conversation.
+  await chips.filter({ hasText: 'Watch' }).waitFor();
+  assert.equal(await chips.filter({ hasText: 'Watch' }).locator('.spin').count(), 1, 'a helper that works turns');
+  // While it works it is in the bar, not in the text of the conversation.
   assert.equal(await page.locator('.chat-feed .step', { hasText: 'Watch' }).count(), 0, 'not in the text while it works');
-  await panel.locator('.agent-row summary').click();
+  assert.equal(await drawer.isVisible(), false, 'the drawer opens on demand');
+  assert.equal(await commandsButton.locator('.tb-dot').count(), 0, 'no command works: no dot on its button');
+  assert.equal(await historyButton.locator('.tb-dot').count(), 1, 'a dot says a helper works');
+  assert.equal((await historyButton.textContent()).trim(), '', 'no number on the button');
+  // A bar opens the helper's detail directly: no list behind it, so no Back, only
+  // the cross (and Esc closes).
+  await chips.filter({ hasText: 'Watch' }).click();
+  await drawer.locator('.detail-head', { hasText: 'Watch' }).waitFor();
+  assert.equal(await drawer.locator('.detail-back').count(), 0, 'opened from a bar: nothing to go back to');
+  assert.equal(await drawer.locator('.drawer-close').count(), 1);
+  // A second click on the bar closes its window.
+  await chips.filter({ hasText: 'Watch' }).click();
+  await drawer.waitFor({ state: 'hidden' });
+  await chips.filter({ hasText: 'Watch' }).click();
+  await drawer.locator('.detail-head', { hasText: 'Watch' }).waitFor();
+  await page.keyboard.press('Escape');
+  await drawer.waitFor({ state: 'hidden' });
+  await openList(historyButton);
+  const watch = agents.locator('.agent-row', { hasText: 'Watch' });
+  await watch.waitFor();
+  assert.equal(await commandsZone.count(), 0, 'one list at a time');
+  // A running item shows a spinner that keeps its phase when the list is redrawn.
+  assert.match(await watch.locator('.spin').getAttribute('style'), /animation-delay:\s*-/);
+  await page.screenshot({ path: path.join(temporary, 'drawer-list.png') });
+  await watch.click();
+  await drawer.locator('.detail-head', { hasText: 'Watch' }).waitFor();
+  assert.equal(await page.locator('.chat-feed').isVisible(), true, 'the conversation stays in view');
+  assert.equal(await page.locator('.chat-composer').isVisible(), true);
   assert.equal(await page.locator('.agent-message').count(), 0, 'a helper cannot be written to');
-  await page.screenshot({ path: path.join(temporary, 'helper-message.png') });
+  await page.screenshot({ path: path.join(temporary, 'helper-detail.png') });
+  // The conversation behind goes on updating: what is shown is not rebuilt, so a
+  // click on it is not lost.
+  await page.locator('.chat-input').fill('stream a while');
+  await page.keyboard.press('Enter');
+  await page.locator('.chat-feed', { hasText: 'chunk 3' }).waitFor();
+  await page.evaluate(() => { window.__back = document.querySelector('.chat-drawer .detail-back'); window.__chip = document.querySelector('.chat-taskbar .tb-chip'); window.__button = document.querySelector('.chat-taskbutton[data-kind="agent"] .tb-dot'); window.__turn = document.querySelector('.chat-feed > *:nth-child(2)'); window.__usage = document.querySelector('.chat-usage'); });
+  await page.locator('.chat-feed', { hasText: 'chunk 12' }).waitFor();
+  const stayed = await page.evaluate(() => ({ back: window.__back === document.querySelector('.chat-drawer .detail-back') && !!window.__back, chip: window.__chip === document.querySelector('.chat-taskbar .tb-chip') && !!window.__chip, button: window.__button === document.querySelector('.chat-taskbutton[data-kind="agent"] .tb-dot') && !!window.__button, turn: window.__turn === document.querySelector('.chat-feed > *:nth-child(2)') && !!window.__turn, usage: window.__usage === document.querySelector('.chat-usage') && !!window.__usage }));
+  assert.deepEqual(stayed, { back: true, chip: true, button: true, turn: true, usage: true }, 'what is shown stays while the text updates');
+  await ready();
+  // The cross at the top right closes the drawer, from the detail and from the list.
+  await drawer.locator('.drawer-close').click();
+  await drawer.waitFor({ state: 'hidden' });
+  await openList(historyButton);
+  await agents.waitFor();
+  await drawer.locator('.drawer-close').click();
+  await drawer.waitFor({ state: 'hidden' });
+  await openList(historyButton);
+  await agents.locator('.agent-row', { hasText: 'Watch' }).click();
+  await drawer.locator('.detail-head', { hasText: 'Watch' }).waitFor();
+  await page.keyboard.press('Escape');
+  await agents.waitFor();
+  assert.equal(await drawer.locator('.detail-head').count(), 0, 'Escape goes back to the list');
+  await page.keyboard.press('Escape');
+  await drawer.waitFor({ state: 'hidden' });
+  assert.equal(await page.locator('.chat-input').inputValue(), '', 'the message being written stays');
 
-  // When it has reported, it leaves the list and its call is in the text, with the report.
+  // A command has its own button and its own list, not among the helpers.
+  await page.locator('.chat-input').fill('foreground server');
+  await page.keyboard.press('Enter');
+  await ready();
+  await commandsButton.locator('.tb-dot').waitFor();
+  assert.equal(await commandsButton.locator('.tb-dot').count(), 1, 'a dot says a command goes on');
+  assert.equal((await commandsButton.textContent()).trim(), '', 'no number on the button');
+  assert.doesNotMatch(await bar.textContent(), /http\.server/, 'the bar is only for helpers');
+  await openList(commandsButton);
+  await commandsZone.locator('.agent-row', { hasText: '8001' }).waitFor();
+  assert.equal(await agents.count(), 0, 'one list at a time');
+  assert.equal(await commandsZone.locator('.agent-row', { hasText: '8001' }).locator('.live-dot').count(), 1, 'a command that goes on shows a still dot');
+  assert.equal(await commandsZone.locator('.agent-row', { hasText: '8001' }).locator('.spin').count(), 0, 'and does not turn');
+  assert.notEqual(await commandsZone.locator('.agent-row', { hasText: '8001' }).locator('.live-dot').evaluate(node => getComputedStyle(node).backgroundColor), 'rgba(0, 0, 0, 0)', 'the dot has a color');
+  await page.screenshot({ path: path.join(temporary, 'drawer-kinds.png') });
+  await closeList();
+  await page.locator('.chat-input').fill('foreground server');
+  await page.keyboard.press('Enter');
+  await ready();
+  await openList(commandsButton);
+  await commandsZone.locator('.agent-row', { hasText: '8002' }).waitFor();
+  // What ended stays in its list, dimmed, after what works.
+  await stop(commandsZone.locator('.agent-row', { hasText: '8001' }));
+  await commandsZone.locator('.agent-row.done', { hasText: '8001' }).waitFor();
+  const order = await commandsZone.locator('.agent-row').evaluateAll(nodes => nodes.map(node => (node.classList.contains('done') ? 'done ' : 'running ') + node.textContent.trim().slice(0, 30)));
+  assert.match(order[0], /^running .*8002/, 'what works comes first: ' + order);
+  assert.match(order[1], /^done .*8001/, 'what ended follows: ' + order);
+  await closeList();
+
+  // When the helper has reported, its bar goes, unless its window is open: that
+  // one stays until it is closed. Its call is in the text with the report.
+  await openList(historyButton);
+  await agents.locator('.agent-row', { hasText: 'Watch' }).click();
+  await drawer.locator('.detail-head', { hasText: 'Watch' }).waitFor();
   await page.locator('.chat-input').fill('finish background');
   await page.keyboard.press('Enter');
-  await panel.locator('.agent-row').waitFor({ state: 'detached' });
+  await drawer.locator('.detail-state', { hasText: 'Finished' }).waitFor();
+  const keptBar = bar.locator('.tb-chip.done', { hasText: 'Watch' });
+  await keptBar.waitFor();
+  assert.equal(await keptBar.locator('.spin').count(), 0, 'ended, its window still open: the bar stays, no longer turning');
+  assert.equal(await drawer.isVisible(), true, 'the window stays open until it is closed');
+  await drawer.locator('.drawer-close').click();
+  await drawer.waitFor({ state: 'hidden' });
+  await bar.waitFor({ state: 'hidden' });
+  await ready();
+  await openList(historyButton);
+  const finished = agents.locator('.agent-row.done', { hasText: 'Watch' });
+  await finished.waitFor();
   const done = page.locator('.chat-feed .step', { hasText: 'Watch' });
   await done.waitFor();
   assert.equal(await done.evaluate(node => node.open), false, 'a closed line');
-  // A command that goes on in the background is listed with its output and a
-  // Stop button, not in the text; once stopped, its call is in the text.
+  await finished.click();
+  await drawer.locator('.detail-state', { hasText: 'Finished' }).waitFor();
+  await drawer.locator('.detail-back').click();
+  await finished.waitFor();
+  await closeList();
+  assert.equal(await bar.isVisible(), false, 'a helper that ended with its window closed has no bar');
+
+  // The lists come back with the page: the daemon's log has them. A helper that
+  // ended before this page was opened is in the list, not in the bar.
+  await page.reload();
+  await page.locator('.chat-acp').waitFor();
+  await historyButton.waitFor();
+  assert.equal(await bar.isVisible(), false, 'nothing works: no bar');
+  await openList(historyButton);
+  await agents.locator('.agent-row.done', { hasText: 'Watch' }).waitFor();
+  await closeList();
+  await openList(commandsButton);
+  await commandsZone.locator('.agent-row.done', { hasText: '8001' }).waitFor();
+  await commandsZone.locator('.agent-row:not(.done)', { hasText: '8002' }).waitFor();
+  await closeList();
+
+  // A command that goes on in the background: its output in the detail, with a
+  // Stop button; once stopped, its call is in the text.
   await page.locator('.chat-input').fill('background command');
   await page.keyboard.press('Enter');
-  const row = panel.locator('.agent-row', { hasText: 'sleep 60' });
+  await ready();
+  await openList(commandsButton);
+  const row = commandsZone.locator('.agent-row', { hasText: 'sleep 60' });
   await row.waitFor();
-  await page.locator('.chat-status', { hasText: /^Ready/ }).waitFor();
-  await page.screenshot({ path: path.join(temporary, 'background-command.png') });
   assert.equal(await page.locator('.chat-feed .step', { hasText: 'Wait a minute' }).count(), 0, 'the running command stays out of the text');
-  await row.locator('.agent-stop').click();
-  await row.waitFor({ state: 'detached' });
-  const command = page.locator('.chat-feed .step', { hasText: 'Wait a minute' });
-  await command.waitFor();
+  await row.click();
+  await drawer.locator('pre', { hasText: 'Command running in background' }).waitFor();
+  await page.screenshot({ path: path.join(temporary, 'background-command.png') });
+  await drawer.locator('.agent-stop').click();
+  await drawer.locator('.detail-state', { hasText: 'Finished' }).waitFor();
+  await drawer.locator('.detail-back').click();
+  await page.locator('.chat-feed .step', { hasText: 'Wait a minute' }).waitFor();
+  await commandsZone.locator('.agent-row.done', { hasText: 'sleep 60' }).waitFor();
+
+  // A line is removed with its cross, and the page remembers it.
+  await dismissRow(commandsZone.locator('.agent-row.done', { hasText: 'sleep 60' }));
+  await commandsZone.locator('.agent-row', { hasText: 'sleep 60' }).waitFor({ state: 'detached' });
+  await closeList();
+  await page.reload();
+  await page.locator('.chat-acp').waitFor();
+  await openList(commandsButton);
+  await commandsZone.locator('.agent-row', { hasText: '8002' }).waitFor();
+  assert.equal(await commandsZone.locator('.agent-row', { hasText: 'sleep 60' }).count(), 0, 'what was removed stays removed');
+
+  // Only the latest ones that ended are kept.
+  await stop(commandsZone.locator('.agent-row', { hasText: '8002' }));
+  await closeList();
+  for (let index = 0; index < 11; index++) {
+    await page.locator('.chat-input').fill('foreground server');
+    await page.keyboard.press('Enter');
+    await ready();
+    await openList(commandsButton);
+    const running = commandsZone.locator('.agent-row:not(.done)');
+    await running.waitFor();
+    await stop(running.first());
+    await commandsZone.locator('.agent-row:not(.done)').waitFor({ state: 'detached' });
+    await closeList();
+  }
+  await openList(commandsButton);
+  assert.equal(await commandsZone.locator('.agent-row.done').count(), 10, 'a short history');
+  // Clear removes what ended from this list, and nothing else.
+  await commandsZone.locator('.side-clear').click();
+  await drawer.locator('.drawer-empty').waitFor();
+  assert.equal(await commandsZone.locator('.agent-row').count(), 0, 'what ended is gone');
+  assert.equal(await commandsButton.isVisible(), true, 'the button stays, empty or not');
+  await closeList();
+  await page.reload();
+  await page.locator('.chat-acp').waitFor();
+  assert.equal(await commandsButton.isVisible(), true);
+  await openList(commandsButton);
+  await drawer.locator('.drawer-empty').waitFor();
+  assert.equal(await commandsZone.locator('.agent-row').count(), 0, 'what was cleared stays cleared');
+  await closeList();
+  await openList(historyButton);
+  await agents.locator('.agent-row', { hasText: 'Watch' }).waitFor();
+  await closeList();
+
+  // A command that never returns (Codex runs a server this way) shows in the
+  // text while the agent works, and moves to the list when the turn ends.
+  await page.locator('.chat-input').fill('foreground server');
+  await page.keyboard.press('Enter');
+  await ready();
+  await openList(commandsButton);
+  const goingOn = commandsZone.locator('.agent-row:not(.done)');
+  await goingOn.waitFor();
+  const latest = (await goingOn.first().locator('.task-title').textContent()).match(/\d{4,5}$/)[0];
+  assert.equal(await page.locator('.chat-feed .step', { hasText: latest }).count(), 0, 'a server that goes on stays out of the text');
+  await stop(goingOn.first());
+  await commandsZone.locator('.agent-row:not(.done)').waitFor({ state: 'detached' });
+  await closeList();
+
+  // A helper that Codex starts is never listed as background work: it has its
+  // bar, and its line in the list, all the same.
+  await page.locator('.chat-input').fill('codex helper');
+  await page.keyboard.press('Enter');
+  await chips.filter({ hasText: 'Verify web' }).waitFor();
+  assert.equal(await chips.filter({ hasText: 'Verify web' }).locator('.spin').count(), 1, 'it works: its bar turns');
+  await openList(historyButton);
+  await agents.locator('.agent-row:not(.done)', { hasText: 'Verify web' }).waitFor();
+  await closeList();
+  await page.locator('.chat-input').fill('finish codex helper');
+  await page.keyboard.press('Enter');
+  await bar.waitFor({ state: 'hidden' });
+  await openList(historyButton);
+  await agents.locator('.agent-row.done', { hasText: 'Verify web' }).waitFor();
+  await closeList();
+
+  // A phone: the same buttons by the cost, and a taller drawer.
+  await page.setViewportSize({ width: 360, height: 740 });
+  await page.locator('.chat-input').fill('foreground server');
+  await page.keyboard.press('Enter');
+  await ready();
+  await commandsButton.waitFor();
+  await commandsButton.click();
+  await drawer.waitFor();
+  const running = commandsZone.locator('.agent-row:not(.done)');
+  await running.waitFor();
+  await page.screenshot({ path: path.join(temporary, 'phone-list.png') });
+  await running.click();
+  await drawer.locator('.detail-head').waitFor();
+  await page.screenshot({ path: path.join(temporary, 'phone-detail.png') });
+  await drawer.locator('.agent-stop').click();
+  await drawer.locator('.detail-state', { hasText: 'Finished' }).waitFor();
+  await drawer.locator('.detail-back').click();
+  await commandsButton.click();
+  await drawer.waitFor({ state: 'hidden' });
+  await page.setViewportSize({ width: 1280, height: 800 });
   // Questions are answered in the conversation, one after the other.
   await page.locator('.chat-input').fill('ask me');
   await page.keyboard.press('Enter');
@@ -258,7 +548,7 @@ async function waitFor(check, child, what) {
   await card.locator('.ask-answer').waitFor();
   assert.equal(await page.locator('.chat-menu:not([hidden])').count(), 0);
   // A mode set by the configuration is applied, and the person cannot change it.
-  await page.locator('.cmd-btn', { hasText: 'Fixed agent' }).click();
+  await startCommand(page, 'Fixed agent');
   await page.locator('#session-form input[name=label]').fill('Fixed');
   await page.locator('#session-form .primary-btn').click();
   const fixed = page.locator('.view.active .chat-session-mode');
@@ -285,7 +575,7 @@ async function waitFor(check, child, what) {
   await page.locator('.tab', { hasText: 'Fixed' }).waitFor({ state: 'detached' });
   await page.locator('#term-list li', { hasText: 'Fixed' }).waitFor({ state: 'detached' });
   // An agent that cannot start says why in the conversation itself.
-  await page.locator('.cmd-btn', { hasText: 'No key agent' }).click();
+  await startCommand(page, 'No key agent');
   await page.locator('#session-form input[name=label]').fill('NoKey');
   await page.locator('#session-form .primary-btn').click();
   await page.locator('.tab.active', { hasText: 'NoKey' }).waitFor();
@@ -329,7 +619,7 @@ async function waitFor(check, child, what) {
     };
   }), [id, needle]);
   const openPlain = async label => {
-    await page.locator('.cmd-btn', { hasText: 'Plain terminal' }).click();
+    await startCommand(page, 'Plain terminal');
     await page.locator('#session-form input[name=label]').fill(label);
     await page.locator('#session-form .primary-btn').click();
     await page.locator('.tab.active .t-title', { hasText: label }).waitFor();
@@ -401,12 +691,115 @@ async function waitFor(check, child, what) {
   // An ended session keeps an unsent message instead of clearing it on Enter.
   await page.locator('.tab', { hasText: 'Renamed' }).click();
   await page.locator('.view.active .chat-status', { hasText: /^Ready/ }).waitFor();
+  // The agent says it is signed out: the ways to sign in are offered, and one
+  // that needs a page opens it from the menu the agent asks.
+  const signBox = page.locator('.view.active .chat-input');
+  await signBox.fill('sign out');
+  await signBox.press('Enter');
+  await page.locator('.view.active .chat-signin button', { hasText: 'Device code' }).waitFor();
+  await page.locator('.view.active .chat-signin button', { hasText: 'Device code' }).click();
+  await page.locator('.view.active .menu-q', { hasText: 'ABCD-1234' }).waitFor();
+  await page.context().route('https://auth.example.com/**', route => route.fulfill({ body: 'signed in' }));
+  const [popup] = await Promise.all([
+    page.waitForEvent('popup'),
+    page.locator('.view.active .menu-options button', { hasText: 'Open the page' }).click(),
+  ]);
+  await popup.waitForURL(/auth\.example\.com\/device/);
+  await popup.close().catch(() => {});
+  // The code stays in view while the person is on the page, until the agent is done.
+  await page.locator('.view.active .chat-signin', { hasText: 'ABCD-1234' }).waitFor({ timeout: 1500 });
+  const barText = await page.locator('.view.active .chat-signin').innerText();
+  if (/null|undefined/.test(barText)) throw new Error('the sign-in bar shows ' + JSON.stringify(barText));
+  await page.locator('.view.active .chat-signin').waitFor({ state: 'hidden' });
+  await page.locator('.view.active .menu-options').waitFor({ state: 'detached' }).catch(() => {});
   await page.locator('.view.active .chat-input').fill('crash now');
   await page.locator('.view.active .chat-input').press('Enter');
   await page.locator('.view.active .chat-status', { hasText: 'the agent crashed' }).waitFor();
   await page.locator('.view.active .chat-input').fill('keep this message');
   await page.locator('.view.active .chat-input').press('Enter');
   assert.equal(await page.locator('.view.active .chat-input').inputValue(), 'keep this message');
+  // The commands of the agent are offered when the message starts with "/".
+  const box = page.locator('.view.active .chat-input');
+  await box.click();
+  await box.fill('/');
+  const slash = page.locator('.view.active .chat-slash li');
+  await slash.nth(2).waitFor();
+  assert.deepEqual(await slash.locator('.name').allTextContents(), ['/plan', '/mcp', '/compact']);
+  await box.fill('/mc');
+  assert.deepEqual(await slash.locator('.name').allTextContents(), ['/mcp']);
+  await box.fill('/pact');
+  assert.deepEqual(await slash.locator('.name').allTextContents(), ['/compact'], 'a name that contains it also fits');
+  await box.fill('/');
+  await box.press('ArrowDown');
+  await box.press('Tab');
+  assert.equal(await box.inputValue(), '/mcp ', 'the arrows choose, Tab completes');
+  assert.equal(await slash.count(), 0, 'the list goes once a space is typed');
+  await box.fill('/p');
+  await box.press('Escape');
+  assert.equal(await page.locator('.view.active .chat-slash').isHidden(), true);
+  await box.fill('');
+  // A slow listing from a closed dialog must not overwrite the next command's list.
+  let oldListing;
+  let listingCount = 0;
+  await page.route('**/api/acp/sessions?*', async route => {
+    if (++listingCount === 1) { oldListing = route; return; }
+    await route.fulfill({ json: { sessions: [{ id: 'current', title: 'Current command', updated_at: '', held: false }], error: null } });
+  });
+  await startCommand(page, 'Fake agent');
+  await page.locator('#session-start-earlier').click();
+  for (let attempt = 0; !oldListing && attempt < 100; attempt++) await pause(20);
+  assert.ok(oldListing, 'the first listing was requested');
+  await page.locator('#session-cancel').click();
+  await startCommand(page, 'Pinned agent');
+  await page.locator('#session-start-earlier').click();
+  await page.locator('#session-earlier-list .title', { hasText: 'Current command' }).waitFor();
+  await oldListing.fulfill({ json: { sessions: [{ id: 'stale', title: 'Previous command', updated_at: '', held: false }], error: null } });
+  await pause(150);
+  assert.deepEqual(await page.locator('#session-earlier-list .title').allTextContents(), ['Current command']);
+  await page.locator('#session-earlier-list li[role=radio]').click();
+  assert.equal(await page.locator('#session-form .primary-btn').isEnabled(), true);
+  await page.locator('#session-cancel').click();
+  await page.unroute('**/api/acp/sessions?*');
+  // Starting from an earlier conversation of the agent: listed in the dialog,
+  // taken up with its history, and copied when a session here already holds it.
+  await startCommand(page, 'Fake agent');
+  await page.locator('#session-dialog').waitFor();
+  const earlier = page.locator('#session-earlier-list li[role=radio]');
+  assert.equal(await page.locator('#session-form .primary-btn').textContent(), 'Create', 'a new conversation by default');
+  assert.equal(await earlier.count(), 0, 'the list is not asked for before it is wanted');
+  await page.locator('#session-start-earlier').click();
+  await earlier.nth(1).waitFor();
+  assert.deepEqual(await earlier.locator('.title').allTextContents(), ['Earlier work', 'Another day']);
+  assert.equal(await page.locator('#session-form .primary-btn').textContent(), 'Choose one');
+  await earlier.filter({ hasText: 'Earlier work' }).click();
+  assert.equal(await page.locator('#session-form .primary-btn').textContent(), 'Resume');
+  await page.screenshot({ path: path.join(temporary, 'earlier-dialog.png') });
+  assert.equal(await page.locator('#session-fork').isChecked(), false, 'a free conversation is resumed unless a copy is asked for');
+  await page.locator('#session-form .primary-btn').click();
+  await page.locator('.view.active .chat-feed', { hasText: 'Earlier answer' }).waitFor();
+  assert.match(await page.locator('.view.active .chat-feed').textContent(), /Earlier question/);
+  assert.equal((await page.locator('.tab.active .t-title').textContent()).trim(), 'Earlier work', 'named after the conversation');
+  await page.locator('.view.active .chat-status', { hasText: /^Ready/ }).waitFor();
+  // Held by that session now: it is copied, not taken up twice.
+  await startCommand(page, 'Fake agent');
+  await page.locator('#session-dialog').waitFor();
+  await page.locator('#session-start-earlier').click();
+  const held = page.locator('#session-earlier-list li[role=radio]', { hasText: 'Earlier work' });
+  await held.waitFor();
+  assert.match(await held.textContent(), /open now/);
+  await held.click();
+  assert.equal(await page.locator('#session-form .primary-btn').textContent(), 'Fork');
+  assert.match(await page.locator('#session-earlier-note').textContent(), /cannot be taken up twice/);
+  assert.equal(await page.locator('#session-fork').isDisabled(), true, 'a held conversation can only be copied');
+  await page.locator('#session-start-new').click();
+  assert.equal(await page.locator('#session-form .primary-btn').textContent(), 'Create');
+  await page.locator('#session-start-earlier').click();
+  await held.click();
+  await page.locator('#session-form input[name=label]').fill('Copy of it');
+  await page.locator('#session-form .primary-btn').click();
+  await page.locator('.tab.active .t-title', { hasText: 'Copy of it' }).waitFor();
+  await page.locator('.view.active .chat-feed', { hasText: 'Earlier answer' }).waitFor();
+  await page.locator('.view.active .chat-status', { hasText: /^Ready/ }).waitFor();
   assert.deepEqual(errors, []);
   console.log('PASS ACP session: conversation only, permission, answer, usage, helper, questions');
   console.log('Screenshots in', temporary);

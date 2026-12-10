@@ -118,12 +118,11 @@ const json = obj => frame(1, JSON.stringify(obj));
     await sleep(100);
   }
   server = start(['-c', config]); await ready(url, server);
-  await require('./chat-check.cjs')(browser, url);
   const ui = await quiet(browser);
   ui.on('pageerror', e => errors.push(e.message));
   await ui.goto(url);
   assert.equal(await ui.locator('html').getAttribute('lang'), 'en');
-  assert.equal(await ui.locator('#buttons').getAttribute('aria-label'), 'Commands');
+  assert.equal(await ui.locator('#tab-new').getAttribute('title'), 'New session (Alt+Shift+T)');
   assert.equal(await ui.locator('#home-commands h2').textContent(), 'Commands');
   const missingTerminal = await ui.evaluate(async () => {
     const response = await fetch('/api/terminals/missing', { method: 'DELETE' });
@@ -138,13 +137,14 @@ const json = obj => frame(1, JSON.stringify(obj));
   });
   await ui.setViewportSize({ width: 320, height: 700 });
   await ui.reload();
+  await ui.locator('#toggle-sidebar').click();
   await ui.locator('#host-name', { hasText: 'production-development' }).waitFor();
   const headerFits = await ui.evaluate(() => {
     const name = document.querySelector('#host-name').getBoundingClientRect();
     const search = document.querySelector('#open-palette').getBoundingClientRect();
     return name.width > 0 && name.left >= 0 && search.right <= innerWidth && name.right <= search.left;
   });
-  assert(headerFits, 'machine name must leave the mobile header controls visible');
+  assert(headerFits, 'machine name must leave the controls of the sidebar header visible');
   await ui.unroute('**/api/me');
   await ui.setViewportSize({ width: 1280, height: 720 });
   await ui.reload();

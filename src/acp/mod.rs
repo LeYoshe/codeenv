@@ -296,6 +296,20 @@ impl Session {
         }
     }
 
+    /// What the person does about a sign-in: the answers it makes to the agent.
+    pub async fn login_answer(&self, answer: impl FnOnce(&mut State) -> Vec<Value>) -> Result<()> {
+        let messages = answer(&mut self.state.lock().unwrap());
+        self.send(messages).await
+    }
+
+    pub async fn logout(&self) -> Result<()> {
+        let message = self.state.lock().unwrap().logout();
+        match message {
+            Some(message) => self.send(vec![message]).await,
+            None => anyhow::bail!("This agent has no way to sign out"),
+        }
+    }
+
     pub async fn interrupt(&self) -> Result<()> {
         let messages = self.state.lock().unwrap().interrupt();
         self.send(messages).await

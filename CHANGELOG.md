@@ -4,10 +4,40 @@ What changed in each version, and what to do when upgrading. The documents in
 `docs/` describe the current version only; anything that depends on a
 particular version belongs here.
 
-## Unreleased
+## 0.5.1 - 2026-12-14
+
+### Added
+
+- The sign-in has one panel: the steps (open the page or copy its link, then
+  give the code), **Cancel**, and the code of Codex's device login with
+  **Copy code**. The code can be given without opening the page here. The
+  panel survives a reload, and a sign-in given up is not an error.
+- A form of the agent can ask for a text (a `string` field with no list of
+  values), which is answered in words.
+- `/login` and `/logout` in the conversation of an agent that has ways to sign
+  in: the first offers them again, the second sends `auth/logout`.
+
+### Fixed
+
+- Session questions stay separate from sign-in forms, including while a login
+  is pending. A late cancellation of an older login preserves the current form.
+- Login code forms work without an accompanying page, and retain the entered
+  code when the connection is unavailable.
 
 ### Changed
 
+- A conversation is no longer sent whole. The page has the last 40 turns and
+  fetches what is above while the person scrolls up, a turn that changes is sent
+  alone, what is far from the screen is let go after a while, and the long
+  texts of a call (a written file, a command's output) are cut until the person
+  asks for them. On a session of 213 turns, the message that opens the page goes
+  from 2.2 MB to 0.2 MB. The content of a step is drawn when it is opened. The
+  messages of the page and of the server change (`turns` carries the changes,
+  `state` has `first` and `total`, and there are `range` and `tool`), so a page
+  loaded before the upgrade must be reloaded.
+- An agent that opens a session without a login (Claude's adapter) keeps what it
+  said about its login: the sign-in bar stays until it says it is signed in.
+  Before, opening the session marked it as signed in.
 - TLS now uses `aws-lc-rs` instead of `ring`, which rustls 0.23.48 deprecates for
   lacking post-quantum key exchange. `aws-lc-rs` was already built for the
   JWT checks, so no new dependency is added.

@@ -118,6 +118,8 @@ enum Sent {
     Provider,
     /// `auth/login` asked by the person, in an open session.
     Login,
+    /// `auth/logout` asked by the person.
+    Logout,
     Prompt,
     /// A request whose answer only matters if it is an error.
     Other,
@@ -167,6 +169,7 @@ impl Permission {
                     checked: None,
                     number: None,
                     selected: false,
+                    text: false,
                 })
                 .collect(),
         }
@@ -187,6 +190,8 @@ struct Field {
     /// The option to select along with it, when the agent has one for "none
     /// of these" (Codex does).
     other_value: Option<String>,
+    /// The person writes the answer (a `string` field with no list of values).
+    text: bool,
 }
 
 /// The agent asks the person to fill in a form (its questions to the person).
@@ -313,12 +318,50 @@ impl AuthMethod {
     }
 }
 
-/// A page the person opened for the agent (`mode: "url"`).
+/// A way to sign in, as the person is offered it.
+pub struct LoginMethod<'a> {
+    pub id: &'a str,
+    pub name: &'a str,
+    pub description: &'a str,
+    /// Takes a key the person types.
+    pub secret: bool,
+}
+
+/// A page the agent sends the person to (`mode: "url"`), to sign in on.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Page {
+    login: Option<u64>,
     pub url: String,
     pub message: String,
     id: Option<String>,
+    /// The request of the agent that asks for it.
+    request: Value,
+    /// The person opened or copied it: the request is answered, and the page
+    /// stays until the agent says it is done.
+    pub answered: bool,
+    /// The person gave the code the page shows.
+    pub code_sent: bool,
+    /// The code to type on the page, when the agent's words carry it.
+    pub user_code: Option<String>,
+}
+
+/// The code of Codex's device login. The adapter has it only in its words
+/// (`Sign in to ChatGPT and enter this code: ABCD-1234`), so this is specific
+/// to it: another adapter's words give no code, and the message is shown whole.
+fn codex_user_code(message: &str) -> Option<String> {
+    let (_, code) = message.split_once("enter this code: ")?;
+    code.split_whitespace().next().map(String::from)
+}
+
+/// The code a page shows, which the agent asks for in a form of one text field
+/// while the person signs in.
+#[derive(Clone, Debug, PartialEq)]
+pub struct CodeForm {
+    login: u64,
+    request: Value,
+    key: String,
+    pub label: String,
+    pub message: String,
 }
 
 /// The label of the option that lets the person write an answer.
@@ -348,6 +391,7 @@ impl Elicitation {
                     ],
                     custom: None,
                     other_value: None,
+                    text: false,
                 }],
                 content: serde_json::Map::new(),
                 current: 0,
@@ -392,6 +436,25 @@ impl Elicitation {
             }
             let schema = &properties[key];
             if schema["_meta"]["codex"]["role"] == "user_note" {
+                continue;
+            }
+            if schema["type"] == "string"
+                && schema.get("oneOf").is_none()
+                && schema.get("enum").is_none()
+            {
+                fields.push(Field {
+                    key: key.clone(),
+                    header: str_of(schema, "title").to_string(),
+                    question: match schema["description"].as_str() {
+                        Some(description) if !single => description.to_string(),
+                        _ => str_of(params, "message").to_string(),
+                    },
+                    multiple: false,
+                    options: Vec::new(),
+                    custom: None,
+                    other_value: None,
+                    text: true,
+                });
                 continue;
             }
             let multiple = schema["type"] == "array";
@@ -449,6 +512,7 @@ impl Elicitation {
                 options,
                 custom,
                 other_value,
+                text: false,
             });
         }
         let first = fields.first()?;
@@ -478,6 +542,7 @@ impl Elicitation {
                 checked: field.multiple.then(|| self.ticked[index]),
                 number: None,
                 selected: false,
+                text: false,
             })
             .collect();
         let extra = |label: &str| MenuOption {
@@ -486,9 +551,19 @@ impl Elicitation {
             checked: None,
             number: None,
             selected: false,
+            text: false,
         };
         if field.multiple {
             options.push(extra(SUBMIT));
+        } else if field.text {
+            options.push(MenuOption {
+                text: true,
+                ..extra(if field.header.is_empty() {
+                    "Your answer"
+                } else {
+                    &field.header
+                })
+            });
         } else if field.custom.is_some() {
             options.push(extra(OTHER));
         }
@@ -546,6 +621,16 @@ impl Elicitation {
     /// The person wrote an answer where the menu offers `Other`.
     fn other(&mut self, index: usize, text: &str) -> Option<Vec<Value>> {
         let field = self.fields.get(self.current)?.clone();
+        if field.text {
+            if index != 0 || text.trim().is_empty() {
+                return None;
+            }
+            return Some(
+                self.settle(&field.key, json!(text.trim()))
+                    .into_iter()
+                    .collect(),
+            );
+        }
         let custom = field.custom.as_ref()?;
         if field.multiple || index != field.options.len() || text.trim().is_empty() {
             return None;
@@ -607,12 +692,14 @@ impl Helper {
                 text: self.prompt.clone(),
             }],
         };
+        // The long texts of its calls are cut, as in a conversation.
+        let parts = super::model::limited_parts(&self.parts);
         let work = Turn {
             role: Role::Assistant,
-            parts: self.parts.clone(),
+            parts: parts.clone(),
         };
         let (turns, draft) = if self.working {
-            (vec![prompt], self.parts.clone())
+            (vec![prompt], parts)
         } else if self.parts.is_empty() {
             (vec![prompt], Vec::new())
         } else {
@@ -663,6 +750,7 @@ pub struct State {
     /// its instructions (a code to enter). It stays visible until the agent
     /// says it is done (`elicitation/complete`).
     pub page: Option<Page>,
+    pub code: Option<CodeForm>,
     /// Why the last login of the person failed, until they are signed in.
     pub login_error: Option<String>,
     /// The `providers/set` requests of the configuration (their params).
@@ -678,6 +766,9 @@ pub struct State {
     pub version: u64,
     /// Bumped when `turns` changes, so a view sends them only then.
     pub turns_rev: u64,
+    /// The version of the state at the last change of each turn, so a view
+    /// sends only the turns that changed.
+    pub turn_revs: Vec<u64>,
     next_id: u64,
     sent: HashMap<u64, Sent>,
     /// Requests of the agent we do not serve; each gets an error reply.
@@ -718,6 +809,8 @@ pub struct State {
     auth_methods: Vec<AuthMethod>,
     /// `authenticate` requests made so far, one per method tried in order.
     auth_attempts: usize,
+    /// The agent refused to open the session before a login (`-32000`).
+    login_required: bool,
     /// An `authenticate` was accepted.
     authenticated: bool,
 }
@@ -742,6 +835,7 @@ impl Default for State {
             servers: Vec::new(),
             auth: None,
             page: None,
+            code: None,
             login_error: None,
             providers: Vec::new(),
             providers_supported: false,
@@ -751,6 +845,7 @@ impl Default for State {
             mode: None,
             version: 0,
             turns_rev: 0,
+            turn_revs: Vec::new(),
             next_id: 1,
             sent: HashMap::new(),
             refuse: Vec::new(),
@@ -770,6 +865,7 @@ impl Default for State {
             forked: None,
             auth_methods: Vec::new(),
             auth_attempts: 0,
+            login_required: false,
             authenticated: false,
         }
     }
@@ -834,7 +930,7 @@ impl State {
                 }
             })
             .unwrap_or("");
-        self.page = None;
+        self.end_sign_in();
         if params["state"] == "authenticated" {
             self.login_error = None;
         }
@@ -862,6 +958,16 @@ impl State {
             (None, Some(id)) => self.answered(id, message),
             (Some(method), Some(id)) => self.requested(id, method, message),
             (Some("auth/status_update"), None) => self.auth_status(&message["params"]),
+            // The agent stops waiting for something it asked.
+            (Some("$/cancel_request"), None) => {
+                let id = &message["params"]["requestId"];
+                if self.page.as_ref().is_some_and(|page| &page.request == id) {
+                    self.page = None;
+                }
+                if self.code.as_ref().is_some_and(|code| &code.request == id) {
+                    self.code = None;
+                }
+            }
             // The agent finished what it asked the person to do on a page.
             (Some("elicitation/complete"), None) => {
                 let id = message["params"]["elicitationId"].as_str();
@@ -870,7 +976,7 @@ impl State {
                     .as_ref()
                     .is_some_and(|page| id.is_none() || page.id.as_deref() == id)
                 {
-                    self.page = None;
+                    self.end_sign_in();
                 }
                 self.elicitations
                     .retain(|form| id.is_none() || form.id.as_deref() != id);
@@ -958,18 +1064,27 @@ impl State {
                     // Signed in before the session: it opens now.
                     self.authenticated = true;
                     self.notice = None;
-                    self.page = None;
+                    self.end_login(id.as_u64().unwrap());
                     self.login_error = None;
                     self.phase = Phase::NeedSession;
                 }
                 None => {}
+                // The person gave up: not an error.
+                Some(_) if message["error"]["code"] == -32800 => {
+                    self.end_login(id.as_u64().unwrap());
+                    if self.phase == Phase::Authenticating
+                        && !self.sent.values().any(|kind| *kind == Sent::Login)
+                    {
+                        self.phase = Phase::SignedOut;
+                    }
+                }
                 // A login that ends once the session is open (signed in
                 // elsewhere, or the person cancelled the page) is not news.
                 Some(_) if !self.signed_out() => {
-                    self.page = None;
+                    self.end_login(id.as_u64().unwrap());
                 }
                 Some(text) => {
-                    self.page = None;
+                    self.end_login(id.as_u64().unwrap());
                     // Another login may still be waiting for the person.
                     if self.sent.values().any(|kind| *kind == Sent::Login) {
                         return;
@@ -1001,6 +1116,18 @@ impl State {
                 // offers that read the environment, in order.
                 Some(_) if auth_required && !self.authenticated => self.next_login_or_fail(),
                 Some(text) => self.fail(text),
+            },
+            Sent::Logout => match failure {
+                Some(text) => self.notice = Some(text),
+                // The agent says the same in a status update, when it knows.
+                None => {
+                    self.end_sign_in();
+                    self.login_error = None;
+                    self.auth = Some(AuthStatus {
+                        signed_in: false,
+                        account: String::new(),
+                    });
+                }
             },
             Sent::Other => {
                 if let Some(text) = failure {
@@ -1095,6 +1222,7 @@ impl State {
 
     /// The next way to log in, or the end of the session with what to do.
     fn next_login_or_fail(&mut self) {
+        self.login_required = true;
         let tried = self.auth_attempts;
         if self.auth_methods.iter().filter(|method| method.env).count() > tried {
             self.phase = Phase::NeedAuth;
@@ -1141,6 +1269,12 @@ impl State {
     /// A request from the agent. Permission is the one we serve.
     fn requested(&mut self, id: &Value, method: &str, message: &Value) {
         if method == "elicitation/create" {
+            let params = &message["params"];
+            if let Some(login) = self.sign_in_request(params)
+                && self.sign_in_prompt(id, params, login)
+            {
+                return;
+            }
             match Elicitation::parse(id, &message["params"]) {
                 Some(form) if self.elicitation.is_none() => self.elicitation = Some(form),
                 Some(form) => self.elicitations.push_back(form),
@@ -1239,6 +1373,15 @@ impl State {
     fn sent_message(&mut self, message: &Value, media: &Media) {
         let id = message.get("id");
         match (message.get("method").and_then(Value::as_str), id) {
+            // The person gave up a login.
+            (Some("$/cancel_request"), None) => {
+                let number = message["params"]["requestId"].as_u64();
+                if let Some(number) =
+                    number.filter(|number| self.sent.get(number) == Some(&Sent::Login))
+                {
+                    self.end_login(number);
+                }
+            }
             (Some(method), Some(id)) => {
                 let Some(number) = id.as_u64() else { return };
                 self.next_id = self.next_id.max(number + 1);
@@ -1273,6 +1416,9 @@ impl State {
                         }
                     }
                     // The person signing in, in a session that is open.
+                    "auth/logout" => {
+                        self.sent.insert(number, Sent::Logout);
+                    }
                     "auth/login"
                         if self.auth_methods.iter().any(|known| {
                             known.agent && known.id == str_of(&message["params"], "methodId")
@@ -1331,14 +1477,35 @@ impl State {
             (None, Some(id)) => {
                 self.refuse.retain(|pending| pending != id);
                 self.cancel.retain(|pending| pending != id);
+                let action = &message["result"]["action"];
+                if self.page.as_ref().is_some_and(|page| &page.request == id) {
+                    if *action == "accept" {
+                        if let Some(page) = self.page.as_mut() {
+                            page.answered = true;
+                        }
+                    } else {
+                        self.page = None;
+                    }
+                }
+                if self.code.as_ref().is_some_and(|code| &code.request == id) {
+                    self.code = None;
+                    if let Some(page) = self.page.as_mut().filter(|_| *action == "accept") {
+                        page.code_sent = true;
+                    }
+                }
                 if let Some(form) = self.elicitation.as_ref().filter(|form| &form.request == id) {
                     // The log tells it, so it is still there after a restart.
                     if let (Some(url), true) = (&form.url, message["result"]["action"] == "accept")
                     {
                         self.page = Some(Page {
+                            login: None,
                             url: url.clone(),
                             message: form.fields[0].question.clone(),
                             id: form.id.clone(),
+                            request: id.clone(),
+                            answered: true,
+                            code_sent: false,
+                            user_code: None,
                         });
                     }
                     self.elicitation = self.elicitations.pop_front();
@@ -1360,7 +1527,7 @@ impl State {
         self.sent.clear();
         self.permission = None;
         self.elicitation = None;
-        self.page = None;
+        self.end_sign_in();
         self.permissions.clear();
         self.elicitations.clear();
         self.stop_helpers();
@@ -1381,7 +1548,18 @@ impl State {
 
     fn push_turn(&mut self, turn: Turn) {
         self.turns.push(turn);
+        self.turn_revs.push(self.version);
         self.turns_rev += 1;
+    }
+
+    /// The turns that changed after `version`, with their positions.
+    pub fn turns_changed_since(&self, version: u64) -> Vec<usize> {
+        self.turn_revs
+            .iter()
+            .enumerate()
+            .filter(|(_, rev)| **rev > version)
+            .map(|(index, _)| index)
+            .collect()
     }
 
     fn flush_draft(&mut self) {
@@ -1500,7 +1678,7 @@ impl State {
             && output.text != report
         {
             output.text = report;
-            self.changed_at(&place);
+            self.changed_at(&place, id);
         }
     }
 
@@ -1514,7 +1692,7 @@ impl State {
     }
 
     /// A tool call shown so far, wherever it is.
-    fn find_tool(&self, id: &str) -> Option<Tool> {
+    pub fn find_tool(&self, id: &str) -> Option<Tool> {
         self.draft
             .iter()
             .chain(self.turns.iter().flat_map(|turn| &turn.parts))
@@ -1577,11 +1755,26 @@ impl State {
     }
 
     /// Tells the views that a part changed where it is.
-    fn changed_at(&mut self, place: &Place) {
+    fn changed_at(&mut self, place: &Place, id: &str) {
         let version = self.version;
         match place {
             Place::Draft => {}
-            Place::Turns => self.turns_rev += 1,
+            Place::Turns => {
+                self.turns_rev += 1;
+                // The turn that holds the call, the latest one when several do.
+                let holds = |part: &Part| match part {
+                    Part::Tool(tool) => tool.id == id,
+                    Part::Question(question) => question.id == id,
+                    _ => false,
+                };
+                if let Some(index) = self
+                    .turns
+                    .iter()
+                    .rposition(|turn| turn.parts.iter().any(holds))
+                {
+                    self.turn_revs[index] = version;
+                }
+            }
             Place::Helper(key) => {
                 if let Some(helper) = self.helpers.get_mut(key) {
                     helper.rev = version;
@@ -1598,7 +1791,7 @@ impl State {
         if let Some(part) = self.part_at(&place, id) {
             change_tool(part, update, media);
         }
-        self.changed_at(&place);
+        self.changed_at(&place, id);
     }
 
     fn set_plan_entries(&mut self, entries: &Value) {
@@ -1812,13 +2005,171 @@ impl State {
         }))
     }
 
-    /// A session opened: the agent is signed in, whatever it said before (a
-    /// login made elsewhere, in another session, is not announced here).
-    fn opened(&mut self) {
+    /// The page and the code the agent asked for are not wanted any more.
+    fn end_sign_in(&mut self) {
         self.page = None;
+        self.code = None;
+    }
+
+    /// A late reply to an older login must not dismiss the current prompt.
+    fn end_login(&mut self, login: u64) {
+        if self
+            .page
+            .as_ref()
+            .is_some_and(|page| page.login == Some(login))
+        {
+            self.page = None;
+        }
+        if self.code.as_ref().is_some_and(|code| code.login == login) {
+            self.code = None;
+        }
+    }
+
+    /// Session questions stay in the menu even while a login is pending.
+    fn sign_in_request(&self, params: &Value) -> Option<u64> {
+        if !params["sessionId"].is_null() {
+            return None;
+        }
+        if !params["requestId"].is_null() {
+            return params["requestId"]
+                .as_u64()
+                .filter(|id| self.sent.get(id) == Some(&Sent::Login));
+        }
+        // Older adapters omit the parent request. Only infer it when unambiguous.
+        let mut logins = self.sent.iter().filter(|(_, kind)| **kind == Sent::Login);
+        let (&id, _) = logins.next()?;
+        logins.next().is_none().then_some(id)
+    }
+
+    /// A page or a code the agent asks for while the person signs in. Anything
+    /// else goes to the menu.
+    fn sign_in_prompt(&mut self, id: &Value, params: &Value, login: u64) -> bool {
+        match params["mode"].as_str() {
+            Some("url") => {
+                let Some(url) = params["url"]
+                    .as_str()
+                    .filter(|url| url.starts_with("https://") || url.starts_with("http://"))
+                else {
+                    return false;
+                };
+                // A new page replaces the old one, which is withdrawn.
+                if let Some(old) = self.page.take().filter(|old| !old.answered) {
+                    self.cancel.push(old.request);
+                }
+                self.page = Some(Page {
+                    login: Some(login),
+                    url: url.to_string(),
+                    message: str_of(params, "message").to_string(),
+                    id: params["elicitationId"].as_str().map(String::from),
+                    request: id.clone(),
+                    answered: false,
+                    code_sent: false,
+                    user_code: codex_user_code(str_of(params, "message")),
+                });
+                true
+            }
+            Some("form") => {
+                let properties = params["requestedSchema"]["properties"].as_object();
+                let text = properties
+                    .filter(|properties| properties.len() == 1)
+                    .and_then(|properties| {
+                        properties.iter().find(|(_, schema)| {
+                            schema["type"] == "string"
+                                && schema.get("oneOf").is_none()
+                                && schema.get("enum").is_none()
+                        })
+                    });
+                let Some((key, schema)) = text else {
+                    return false;
+                };
+                if let Some(old) = self.code.take() {
+                    self.cancel.push(old.request);
+                }
+                self.code = Some(CodeForm {
+                    login,
+                    request: id.clone(),
+                    key: key.clone(),
+                    label: match str_of(schema, "title") {
+                        "" => "Code".to_string(),
+                        title => title.to_string(),
+                    },
+                    message: str_of(params, "message").to_string(),
+                });
+                true
+            }
+            _ => false,
+        }
+    }
+
+    /// The person opened the page, or copied its link.
+    pub fn login_page_opened(&mut self) -> Vec<Value> {
+        match self.page.as_ref().filter(|page| !page.answered) {
+            Some(page) => vec![json!({
+                "jsonrpc": "2.0", "id": page.request, "result": {"action": "accept"}
+            })],
+            None => Vec::new(),
+        }
+    }
+
+    /// The person gave the code the page shows.
+    pub fn login_code(&mut self, text: &str) -> Vec<Value> {
+        let text = text.trim();
+        let Some((request, key)) = self
+            .code
+            .as_ref()
+            .filter(|_| !text.is_empty())
+            .map(|code| (code.request.clone(), code.key.clone()))
+        else {
+            return Vec::new();
+        };
+        // Giving the code means the page was used, whichever way it was opened.
+        let mut messages = self.login_page_opened();
+        messages.push(json!({
+            "jsonrpc": "2.0", "id": request,
+            "result": {"action": "accept", "content": {key: text}}
+        }));
+        messages
+    }
+
+    /// The person gave up signing in: the agent is told, by withdrawing what
+    /// it asked and by cancelling the login.
+    pub fn login_cancel(&mut self) -> Vec<Value> {
+        let mut messages = Vec::new();
+        for request in self
+            .page
+            .iter()
+            .filter(|page| !page.answered)
+            .map(|page| &page.request)
+            .chain(self.code.iter().map(|code| &code.request))
+        {
+            messages.push(json!({
+                "jsonrpc": "2.0", "id": request, "result": {"action": "cancel"}
+            }));
+        }
+        let mut logins: Vec<u64> = self
+            .sent
+            .iter()
+            .filter(|(_, kind)| **kind == Sent::Login)
+            .map(|(number, _)| *number)
+            .collect();
+        logins.sort_unstable();
+        for number in logins {
+            messages.push(json!({
+                "jsonrpc": "2.0", "method": "$/cancel_request", "params": {"requestId": number}
+            }));
+        }
+        messages
+    }
+
+    /// A session opened. An agent that refused it before a login is signed in
+    /// now, whatever it said before (a login made elsewhere, in another
+    /// session, is not announced here). One that never refused says for itself:
+    /// Claude's adapter opens a session without a login.
+    fn opened(&mut self) {
+        self.end_sign_in();
         self.notice = None;
         self.login_error = None;
-        if let Some(auth) = self.auth.as_mut() {
+        if let Some(auth) = self.auth.as_mut().filter(|_| self.login_required) {
             auth.signed_in = true;
         }
     }
@@ -1830,24 +2181,30 @@ impl State {
             || self.auth.as_ref().is_some_and(|auth| !auth.signed_in)
     }
 
-    /// The ways to sign in offered to the person, when the agent says it is not.
-    pub fn login_methods(&self) -> Vec<(&str, &str, &str, bool)> {
-        match self.signed_out() {
-            true => self
-                .auth_methods
-                .iter()
-                .filter(|method| method.agent)
-                .map(|method| {
-                    (
-                        method.id.as_str(),
-                        method.name.as_str(),
-                        method.description.as_str(),
-                        method.secret,
-                    )
-                })
-                .collect(),
-            false => Vec::new(),
+    /// The ways to sign in that the agent runs itself. The person is offered
+    /// them while signed out, and with `/login` to sign in again.
+    pub fn login_methods(&self) -> Vec<LoginMethod<'_>> {
+        self.auth_methods
+            .iter()
+            .filter(|method| method.agent)
+            .map(|method| LoginMethod {
+                id: &method.id,
+                name: &method.name,
+                description: &method.description,
+                secret: method.secret,
+            })
+            .collect()
+    }
+
+    /// `auth/logout`, for an agent that has ways to sign in (`/logout`).
+    pub fn logout(&mut self) -> Option<Value> {
+        if !matches!(self.phase, Phase::Ready | Phase::SignedOut)
+            || !self.auth_methods.iter().any(|method| method.agent)
+        {
+            return None;
         }
+        let id = self.allocate(Sent::Logout);
+        Some(json!({"jsonrpc": "2.0", "id": id, "method": "auth/logout", "params": {}}))
     }
 
     /// The person picked option `index` of the permission menu.
@@ -2351,17 +2708,48 @@ mod tests {
         }
     }
 
-    /// A page the agent asks the person to open, as Codex does for a sign-in.
+    fn signing_in_state() -> (State, Media) {
+        let (mut state, media) = ready_state();
+        state.auth_methods = vec![AuthMethod::parse(
+            &json!({"methodId":"device","type":"agent","name":"Device code"}),
+        )];
+        feed(
+            &mut state,
+            &media,
+            &[out(json!({
+                "jsonrpc":"2.0", "id":42, "method":"auth/login", "params":{"methodId":"device"}
+            }))],
+        );
+        (state, media)
+    }
+
+    /// A page the agent asks the person to open, as Codex does for a sign-in:
+    /// it is tied to the login request.
     fn page_request() -> Value {
         json!({"jsonrpc":"2.0","id":0,"method":"elicitation/create","params":{
-            "mode":"url","requestId":2,"url":"https://auth.example.com/device",
+            "mode":"url","requestId":42,"url":"https://auth.example.com/device",
             "message":"Sign in and enter this code: ABCD-1234","elicitationId":"e1"}})
     }
 
+    /// The form of one text field that asks for the code of the page.
+    fn code_request() -> Value {
+        json!({"jsonrpc":"2.0","id":1,"method":"elicitation/create","params":{
+            "mode":"form","requestId":42,"message":"Paste the code the page showed.",
+            "requestedSchema":{"type":"object","required":["code"],
+                "properties":{"code":{"type":"string","title":"Code"}}}}})
+    }
+
     #[test]
-    fn a_page_to_open_is_a_menu_with_a_link_and_is_answered_with_the_action() {
+    fn a_page_of_a_session_is_a_menu_with_a_link_and_is_answered_with_the_action() {
         let (mut state, media) = ready_state();
-        feed(&mut state, &media, &[incoming(page_request())]);
+        // Tied to the session, as an MCP server's sign-in is: not a sign-in of the agent.
+        let mut request = page_request();
+        request["params"]["sessionId"] = json!("s1");
+        request["params"]
+            .as_object_mut()
+            .unwrap()
+            .remove("requestId");
+        feed(&mut state, &media, &[incoming(request)]);
         let menu = state.menu().unwrap();
         assert_eq!(
             menu.link.as_deref(),
@@ -2371,32 +2759,89 @@ mod tests {
         assert_eq!(menu.options[0].label, "Open the page");
         let replies = state.choose(0).unwrap();
         assert_eq!(replies[0]["result"], json!({"action":"accept"}));
-        // The instructions stay in view while the agent waits for the person.
         feed(&mut state, &media, &[out(replies[0].clone())]);
+        assert!(state.menu().is_none());
+        assert!(state.page.as_ref().unwrap().answered);
+    }
+
+    #[test]
+    fn cancelling_an_older_login_keeps_the_new_login_prompt() {
+        let (mut state, media) = signing_in_state();
+        feed(&mut state, &media, &[incoming(page_request())]);
+        let login = state.login("device", None).unwrap();
+        feed(&mut state, &media, &[out(login.clone())]);
+        let mut page = page_request();
+        page["id"] = json!(10);
+        page["params"]["requestId"] = login["id"].clone();
+        feed(&mut state, &media, &[incoming(page)]);
+        feed(
+            &mut state,
+            &media,
+            &[incoming(json!({
+                "jsonrpc":"2.0", "id":42,
+                "error":{"code":-32800,"message":"Cancelled"}
+            }))],
+        );
+        assert_eq!(state.page.as_ref().unwrap().request, json!(10));
+        assert!(state.login_error.is_none());
+    }
+
+    #[test]
+    fn session_questions_are_not_login_codes() {
+        let (mut state, media) = ready_state();
+        state.sent.insert(42, Sent::Login);
+        let mut request = code_request();
+        request["params"]["sessionId"] = json!("s1");
+        request["params"]
+            .as_object_mut()
+            .unwrap()
+            .remove("requestId");
+        feed(&mut state, &media, &[incoming(request)]);
+        assert!(state.code.is_none());
+        assert!(state.menu().unwrap().options[0].text);
+    }
+
+    #[test]
+    fn a_prompt_request_is_not_a_login() {
+        let (mut state, media) = ready_state();
+        state.sent.insert(42, Sent::Prompt);
+        let mut request = code_request();
+        request["params"]["requestId"] = json!(42);
+        feed(&mut state, &media, &[incoming(request)]);
+        assert!(state.code.is_none());
+        assert!(state.menu().unwrap().options[0].text);
+    }
+
+    #[test]
+    fn the_code_of_codex_is_taken_from_its_words_and_no_other_is_guessed() {
+        assert_eq!(
+            codex_user_code("Sign in to ChatGPT and enter this code: WXYZ-98765"),
+            Some("WXYZ-98765".to_string())
+        );
+        assert_eq!(
+            codex_user_code("Sign in on this page. It shows a code."),
+            None
+        );
+    }
+
+    #[test]
+    fn the_page_of_a_sign_in_is_shown_at_once_and_stays_until_the_agent_is_done() {
+        let (mut state, media) = signing_in_state();
+        feed(&mut state, &media, &[incoming(page_request())]);
+        // No menu: the page is part of the sign-in, with its link and its words.
         assert!(state.menu().is_none());
         let page = state.page.clone().unwrap();
         assert_eq!(page.url, "https://auth.example.com/device");
         assert!(page.message.contains("ABCD-1234"));
-        // A page that is not a web page is refused.
-        let mut other = page_request();
-        other["params"]["url"] = json!("file:///etc/passwd");
-        feed(
-            &mut state,
-            &media,
-            &[out(replies[0].clone()), incoming(other)],
-        );
-        assert!(state.menu().is_none());
-    }
-
-    #[test]
-    fn the_agent_finishing_a_page_takes_its_menu_away() {
-        let (mut state, media) = ready_state();
-        feed(&mut state, &media, &[incoming(page_request())]);
-        assert!(state.menu().is_some());
-        let replies = state.choose(0).unwrap();
-        assert!(state.page.is_none());
+        assert_eq!(page.user_code.as_deref(), Some("ABCD-1234"));
+        assert!(!page.answered);
+        // Opening it, or copying its link, answers the request.
+        let replies = state.login_page_opened();
+        assert_eq!(replies[0]["id"], 0);
+        assert_eq!(replies[0]["result"], json!({"action":"accept"}));
         feed(&mut state, &media, &[out(replies[0].clone())]);
-        assert!(state.page.is_some());
+        assert!(state.page.as_ref().unwrap().answered);
+        assert!(state.login_page_opened().is_empty(), "once is enough");
         feed(
             &mut state,
             &media,
@@ -2405,8 +2850,108 @@ mod tests {
                 "params":{"elicitationId":"e1"}}),
             )],
         );
-        assert!(state.menu().is_none());
         assert!(state.page.is_none());
+        // A page that is not a web page is not shown.
+        let mut other = page_request();
+        other["params"]["url"] = json!("file:///etc/passwd");
+        feed(&mut state, &media, &[incoming(other)]);
+        assert!(state.page.is_none() && state.menu().is_none());
+    }
+
+    #[test]
+    fn the_code_is_asked_with_the_page_and_given_back_in_the_form() {
+        let (mut state, media) = signing_in_state();
+        feed(
+            &mut state,
+            &media,
+            &[incoming(page_request()), incoming(code_request())],
+        );
+        assert!(state.menu().is_none());
+        assert_eq!(state.code.as_ref().unwrap().label, "Code");
+        assert!(state.login_code("   ").is_empty(), "nothing to give");
+        // The code comes first by the person, the page was used somewhere else.
+        let replies = state.login_code(" abc-123 ");
+        assert_eq!(replies.len(), 2);
+        assert_eq!(replies[0]["result"], json!({"action":"accept"}));
+        assert_eq!(replies[1]["id"], 1);
+        assert_eq!(
+            replies[1]["result"],
+            json!({"action":"accept","content":{"code":"abc-123"}})
+        );
+        feed(
+            &mut state,
+            &media,
+            &[out(replies[0].clone()), out(replies[1].clone())],
+        );
+        assert!(state.code.is_none());
+        let page = state.page.as_ref().unwrap();
+        assert!(page.answered && page.code_sent);
+    }
+
+    #[test]
+    fn a_sign_in_can_be_given_up_also_after_the_page_was_opened_and_the_page_is_there_after_a_reload()
+     {
+        let (mut state, media) = signing_in_state();
+        feed(
+            &mut state,
+            &media,
+            &[incoming(page_request()), incoming(code_request())],
+        );
+        // What the browser shows comes from the log: a new view of the same
+        // records shows the same page.
+        let (mut again, again_media) = signing_in_state();
+        feed(
+            &mut again,
+            &again_media,
+            &[incoming(page_request()), incoming(code_request())],
+        );
+        assert_eq!(again.page, state.page);
+        assert_eq!(again.code, state.code);
+        let replies = state.login_cancel();
+        assert_eq!(replies.len(), 3);
+        assert!(
+            replies[..2]
+                .iter()
+                .all(|reply| reply["result"] == json!({"action":"cancel"}))
+        );
+        feed(
+            &mut state,
+            &media,
+            &replies.iter().cloned().map(out).collect::<Vec<_>>(),
+        );
+        assert!(state.page.is_none() && state.code.is_none());
+    }
+
+    #[test]
+    fn giving_up_a_login_that_waits_for_the_person_cancels_the_login_request() {
+        let (mut state, media) = ready_state();
+        state.auth_methods = vec![AuthMethod::parse(
+            &json!({"methodId":"device","type":"agent","name":"Device code"}),
+        )];
+        let login = state.login("device", None).unwrap();
+        feed(&mut state, &media, &[out(login.clone())]);
+        let mut page = page_request();
+        page["params"]["requestId"] = login["id"].clone();
+        feed(&mut state, &media, &[incoming(page)]);
+        let opened = state.login_page_opened();
+        feed(&mut state, &media, &[out(opened[0].clone())]);
+        // The request is answered, and the agent still waits: only cancelling
+        // the login tells it.
+        let messages = state.login_cancel();
+        assert_eq!(messages.len(), 1);
+        assert_eq!(messages[0]["method"], "$/cancel_request");
+        assert_eq!(messages[0]["params"]["requestId"], login["id"]);
+        feed(&mut state, &media, &[out(messages[0].clone())]);
+        assert!(state.page.is_none());
+        // The agent answers the login as cancelled: not an error to show.
+        feed(
+            &mut state,
+            &media,
+            &[incoming(
+                json!({"jsonrpc":"2.0","id":login["id"],"error":{"code":-32800,"message":"Request cancelled: Signing in was cancelled"}}),
+            )],
+        );
+        assert!(state.login_error.is_none());
     }
 
     #[test]
@@ -2434,14 +2979,14 @@ mod tests {
             )],
         );
         assert_eq!(state.phase, Phase::Ready);
-        assert!(state.login_methods().is_empty(), "nothing is said yet");
+        assert!(!state.signed_out(), "nothing is said yet");
         let status = |state: &str| {
             incoming(
                 json!({"jsonrpc":"2.0","method":"auth/status_update","params":{"state":state}}),
             )
         };
         feed(&mut state, &media, &[status("authenticated")]);
-        assert!(state.login_methods().is_empty());
+        assert!(!state.signed_out());
         feed(&mut state, &media, &[status("unauthenticated")]);
         assert_eq!(state.login_methods().len(), 2);
         assert!(state.login("nothing", None).is_none());
@@ -2463,6 +3008,188 @@ mod tests {
         assert!(state.notice.is_none());
         feed(&mut state, &media, &[status("authenticated")]);
         assert!(state.login_error.is_none());
+    }
+
+    /// A turn of the person, and one of the agent that holds a call.
+    fn turn_pair(state: &mut State, number: usize) {
+        state.version += 1;
+        state.push_turn(Turn {
+            role: Role::User,
+            parts: vec![Part::Text {
+                text: format!("question {number}"),
+            }],
+        });
+        state.version += 1;
+        state.push_turn(Turn {
+            role: Role::Assistant,
+            parts: vec![Part::Tool(Tool {
+                id: format!("call{number}"),
+                kind: crate::acp::model::ToolKind::Write,
+                name: "Write".into(),
+                summary: "file".into(),
+                input: json!({"content": "x".repeat(30_000)}),
+                output: None,
+                truncated: None,
+            })],
+        });
+    }
+
+    #[test]
+    fn a_view_sends_the_last_turns_and_then_only_the_ones_that_changed() {
+        let (mut state, media) = ready_state();
+        for number in 0..50 {
+            turn_pair(&mut state, number);
+        }
+        // A browser that connects gets the end of the conversation, with long
+        // calls cut, and where it starts.
+        assert_eq!(state.turns.len(), 100);
+        assert_eq!(crate::acp::view::first_shown(&state), 60);
+        let sent_at = state.version;
+        assert!(state.turns_changed_since(sent_at).is_empty());
+        // A call that gets its result changes its own turn, wherever it is.
+        state.version += 1;
+        state.update_tool(
+            None,
+            &json!({"toolCallId":"call7","status":"completed","rawOutput":"done"}),
+            &media,
+        );
+        assert_eq!(state.turns_changed_since(sent_at), vec![15]);
+        // A new turn is a change too.
+        state.version += 1;
+        state.push_turn(Turn {
+            role: Role::User,
+            parts: vec![Part::Text {
+                text: "more".into(),
+            }],
+        });
+        assert_eq!(state.turns_changed_since(sent_at), vec![15, 100]);
+        // A message of the person that comes in chunks changes the turn it
+        // started, which is the last one.
+        let sent_at = state.version;
+        for text in ["first ", "second"] {
+            feed(
+                &mut state,
+                &media,
+                &[incoming(
+                    json!({"jsonrpc":"2.0","method":"session/update","params":{
+                    "sessionId":"s1","update":{"sessionUpdate":"user_message_chunk",
+                    "messageId":"m9","content":{"type":"text","text":text}}}}),
+                )],
+            );
+        }
+        assert_eq!(state.turns_changed_since(sent_at), vec![101]);
+        let sent_at = state.version - 1;
+        assert_eq!(
+            state.turns_changed_since(sent_at),
+            vec![101],
+            "each chunk is a change"
+        );
+        // The turns asked for come in a range, cut, at most so many at a time.
+        let range = crate::acp::view::range_json(&state, 10, 500);
+        assert_eq!(range["from"], 10);
+        assert_eq!(range["total"], 102);
+        assert_eq!(range["turns"].as_array().unwrap().len(), 60);
+        let call = &range["turns"][1]["parts"][0];
+        assert!(call["truncated"].as_u64().unwrap() > 30_000);
+        assert!(call["input"]["content"].as_str().unwrap().len() < 3_000);
+        // The call whole is asked for apart.
+        let whole = crate::acp::view::tool_json(&state, "call7");
+        assert_eq!(
+            whole["tool"]["input"]["content"].as_str().unwrap().len(),
+            30_000
+        );
+        assert!(whole["tool"].get("truncated").is_none());
+        // A range beyond the end is empty.
+        assert!(
+            crate::acp::view::range_json(&state, 200, 300)["turns"]
+                .as_array()
+                .unwrap()
+                .is_empty()
+        );
+    }
+
+    #[test]
+    fn a_form_with_a_text_field_is_answered_in_words() {
+        let (mut state, media) = ready_state();
+        feed(
+            &mut state,
+            &media,
+            &[incoming(
+                json!({"jsonrpc":"2.0","id":77,"method":"elicitation/create","params":{
+                "mode":"form","sessionId":"s1","message":"Paste the code the page showed.",
+                "requestedSchema":{"type":"object","required":["code"],
+                    "properties":{"code":{"type":"string","title":"Code"}}}}}),
+            )],
+        );
+        let menu = state.menu().expect("the form is asked");
+        assert_eq!(menu.title, "Code");
+        assert_eq!(menu.question, "Paste the code the page showed.");
+        assert_eq!(menu.options.len(), 1);
+        assert!(menu.options[0].text);
+        assert!(
+            state.other(0, "   ").is_none(),
+            "an empty answer is not one"
+        );
+        let reply = state.other(0, " abc-123 ").unwrap();
+        assert_eq!(reply[0]["id"], 77);
+        assert_eq!(
+            reply[0]["result"],
+            json!({"action": "accept", "content": {"code": "abc-123"}})
+        );
+    }
+
+    #[test]
+    fn logging_out_asks_the_agent_and_shows_the_login_again() {
+        let (mut state, media) = (State::default(), Media::new(None));
+        // An agent with no way to sign in has no logout either.
+        assert!(state.logout().is_none());
+        let first = state.take_due("/work", "1", "", &Opening::New);
+        feed(&mut state, &media, &[out(first[0].clone())]);
+        feed(
+            &mut state,
+            &media,
+            &[incoming(
+                json!({"jsonrpc":"2.0","id":1,"result":{"protocolVersion":2,
+                "authMethods":[{"methodId":"device","type":"agent","name":"Device code"}]}}),
+            )],
+        );
+        let due = state.take_due("/work", "1", "", &Opening::New);
+        feed(&mut state, &media, &[out(due[0].clone())]);
+        feed(
+            &mut state,
+            &media,
+            &[incoming(
+                json!({"jsonrpc":"2.0","id":2,"result":{"sessionId":"s1"}}),
+            )],
+        );
+        assert!(!state.signed_out());
+        let request = state.logout().unwrap();
+        assert_eq!(request["method"], "auth/logout");
+        feed(&mut state, &media, &[out(request.clone())]);
+        feed(
+            &mut state,
+            &media,
+            &[incoming(
+                json!({"jsonrpc":"2.0","id":request["id"],"result":{}}),
+            )],
+        );
+        assert!(state.signed_out());
+        // A refused logout is told, and nothing else changes.
+        let (mut state, media) = ready_state();
+        state.auth_methods = vec![AuthMethod::parse(
+            &json!({"methodId":"device","type":"agent","name":"Device code"}),
+        )];
+        let request = state.logout().unwrap();
+        feed(&mut state, &media, &[out(request.clone())]);
+        feed(
+            &mut state,
+            &media,
+            &[incoming(
+                json!({"jsonrpc":"2.0","id":request["id"],"error":{"code":-32601,"message":"No logout"}}),
+            )],
+        );
+        assert_eq!(state.notice.as_deref(), Some("No logout"));
+        assert!(!state.signed_out());
     }
 
     #[test]
@@ -2609,8 +3336,8 @@ mod tests {
             )],
         );
         let methods = state.login_methods();
-        assert!(methods.iter().any(|m| m.0 == "api-key" && m.3));
-        assert!(methods.iter().any(|m| m.0 == "device" && !m.3));
+        assert!(methods.iter().any(|m| m.id == "api-key" && m.secret));
+        assert!(methods.iter().any(|m| m.id == "device" && !m.secret));
         let login = state.login("api-key", Some("sk-test")).unwrap();
         assert_eq!(login["params"]["_meta"]["api-key"]["apiKey"], "sk-test");
         // A method that announced no such field is not given one.
@@ -3286,8 +4013,9 @@ mod tests {
     #[test]
     fn a_form_that_cannot_be_shown_is_cancelled_once() {
         let (mut state, media) = ready_state();
-        let text_field = json!({"type":"object","properties":{"name":{"type":"string"}}});
-        feed(&mut state, &media, &[ask(5, text_field, "Name?")]);
+        // A number cannot be asked: only choices and words can.
+        let number_field = json!({"type":"object","properties":{"age":{"type":"number"}}});
+        feed(&mut state, &media, &[ask(5, number_field, "Age?")]);
         assert!(state.menu().is_none());
         let url = incoming(json!({"jsonrpc":"2.0","id":6,"method":"elicitation/create",
             "params":{"mode":"other","message":"Sign in"}}));

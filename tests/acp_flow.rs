@@ -161,8 +161,15 @@ impl Chat {
             Some("terminals") => self.terminals = message["terminals"].clone(),
             Some("options") => self.options = message["options"].clone(),
             Some("agent") => self.agents[message["id"].as_str().unwrap()] = message.clone(),
+            // The turns that changed, or came: a conversation this short is all here.
             Some("turns") => {
-                self.turns = array(&message["turns"]);
+                for change in array(&message["changes"]) {
+                    let index = change["i"].as_u64().unwrap() as usize;
+                    match self.turns.get_mut(index) {
+                        Some(turn) => *turn = change["turn"].clone(),
+                        None => self.turns.push(change["turn"].clone()),
+                    }
+                }
                 self.draft.clear();
             }
             Some("draft") => self.draft = array(&message["parts"]),

@@ -196,26 +196,60 @@ agent allows it.
   the message; the agent decides what it does. One that opens a menu in the
   agent's own text interface has no equivalent here.
 - **Signing in.** When the agent says it is signed out (`auth/status_update`),
-  a bar above the box offers the ways it announced (`authMethods` of type
-  `agent`; Codex has ChatGPT, ChatGPT with a device code, and an API key). A
-  choice sends `auth/login`. Codex's device code asks the person to open a page
-  (`elicitation/create` in `url` mode): the menu has **Open the page** (a web
-  page only, opened by that click) and **Cancel**. After the click the bar keeps
-  the agent's instructions (the code) and a link to the page until the agent says
-  it is done; the ways to sign in stay offered, to ask for a new code. Ways that
-  need a callback on the machine of the agent (Codex's plain ChatGPT login,
-  `chat-gpt`, which listens on `localhost`) are offered only when the page itself
-  is served from `localhost`: use the device code. A method that announces
-  `_meta.<id>` (Codex's `api-key`) gets a field for the key; it is sent in the
+  a panel above the box offers the ways it announced (`authMethods` of type
+  `agent`; Codex has ChatGPT, ChatGPT with a device code, and an API key; the
+  adapter of Claude has a Claude subscription and the Anthropic Console, see
+  below). A choice sends `auth/login`. When the agent asks the person to sign
+  in on a page (`elicitation/create` in `url` mode, tied to the login request),
+  the panel shows the steps at once: the agent's words, **Open the page** (a
+  web page only, a plain link), **Copy link** (for a page to open on another
+  device, with the link itself to select), and, when the agent asks for the code
+  the page shows in a form of one text field, a field for it. A code form is
+  also shown when the agent sends no page. Opening the
+  page, copying its link, or giving the code answers the agent's request, so
+  the code can be given without ever opening the page here. **Cancel** gives
+  the sign-in up: it withdraws what the agent asked and cancels the login
+  (`$/cancel_request`), and is not an error. What the panel shows comes from
+  the log, so it is the same after a reload and in every tab. Codex's device
+  login puts its code only in its words (`enter this code: ABCD-1234`): the
+  panel shows it whole with **Copy code**. Ways that need a callback on the
+  machine of the agent (Codex's plain ChatGPT login, `chat-gpt`, which listens
+  on `localhost`) are offered only when the page itself is served from
+  `localhost`: use the device code. A method that announces `_meta.<id>`
+  (Codex's `api-key`) gets a field for the key; it is sent in the
   `_meta.<id>.apiKey` of `auth/login`, which is what that adapter reads. The
   request is part of the session's log, which only the Unix account of the
   service can read, like the login file the agent writes itself. A login that
-  failed is told in the bar until the person is signed in. An agent that refuses
-  to open a session before a login of the person (`-32000`) keeps the session
-  waiting with the same bar. Each agent process keeps its own idea of the login:
-  signing in or out in one session does not change another one, which asks for
-  its own login. A login that needs no person goes through the environment
-  (`env_var` methods).
+  failed is told in the panel until the person is signed in. An agent that
+  refuses to open a session before a login of the person (`-32000`) keeps the
+  session waiting with the same panel. Each agent process keeps its own idea of
+  the login: signing in or out in one session does not change another one,
+  which asks for its own login. A login that needs no person goes through the
+  environment (`env_var` methods).
+
+  For an agent that has ways to sign in, the page adds two commands to the list
+  of `/`: **/login** offers the ways again (to sign in as someone else) and
+  **/logout** sends `auth/logout`. Claude Code's own `/login` and `/logout` do
+  nothing over ACP, and an agent's command of the same name wins.
+
+  Claude's adapter announces these ways (`claude-ai-code`, `console-code`) only
+  from the version that runs `claude auth login` itself; before it, it has only
+  ways that run in a terminal, which codeenv does not offer.
+- **Long conversations.** The page has the end of a conversation (the last 40
+  turns), not all of it, so a session of thousands of turns opens at once. When
+  the person scrolls up to what is not there, the page asks for it, 30 turns at
+  a time, and the turn being read stays where it is. What is far from the screen
+  and has not been read for a while (45 seconds), or what exceeds 150 turns
+  before the end, is let go: a blank of the height it had stands in, so the
+  scrollbar stays true, and it is fetched again if the person comes back. The
+  end of the conversation is never let go, nor what is near the screen. A turn
+  that changes is sent alone; a turn the page does not have is fetched fresh
+  when it is scrolled to. The long texts of a call (the file it wrote, the
+  output of a command: more than 8,000 characters) are cut when sent, and the
+  call says so with a button, **Show everything**, that fetches it whole. The
+  content of a step is drawn when it is opened. None of this changes the log
+  of the session or what the agent sees. The history of the messages of the
+  box (the arrows) goes as far back as the turns that are loaded.
 - **MCP servers** for the sessions of a command, in the configuration:
 
   ```toml

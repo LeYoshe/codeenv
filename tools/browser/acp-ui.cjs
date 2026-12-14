@@ -66,9 +66,24 @@ module.exports = async function checkAcpUi(browser, url) {
       const remaining = container.querySelector('.chat-chips').textContent;
       uploads[1].resolve({ ok: true, json: async () => ({ path: '/uploads/second.txt' }) });
       await new Promise(resolve => setTimeout(resolve, 0));
+      const auth = { signed_in: true, methods: [{ id: 'device', name: 'Device' }], code: { label: 'Code', message: 'Enter the code' } };
+      socket.onmessage({ json: { t: 'auth', auth } });
+      const codeVisible = !container.querySelector('.chat-signin').hidden && !!container.querySelector('.signin-code input');
+      if (codeVisible) {
+        const field = container.querySelector('.signin-code input');
+        field.value = 'good';
+        field.dispatchEvent(new Event('input'));
+        socket.readyState = 3;
+        container.querySelector('.signin-code').dispatchEvent(new Event('submit', { cancelable: true }));
+        socket.readyState = Socket.OPEN;
+        container.querySelector('.signin-code').dispatchEvent(new Event('submit', { cancelable: true }));
+      }
+      const codeReply = socket.sent.find(message => message.t === 'login_code');
       chat.destroy();
-      return { disconnected, sent, cleared, stayedOpen, bubbled, remaining };
+      return { disconnected, sent, cleared, stayedOpen, bubbled, remaining, codeVisible, codeReply };
     });
+    assert.equal(result.codeVisible, true, 'a login code without a page remains answerable');
+    assert.equal(result.codeReply?.text, 'good', 'a disconnected submit preserves the code for retry');
     assert.equal(result.disconnected, 'keep my message');
     assert.equal(result.sent.text, 'keep my message');
     assert.equal(result.cleared, '');

@@ -1,6 +1,6 @@
 "use strict";
 // Experimental conversation view of a terminal. The server rebuilds the
-// conversation from the agent's traffic (src/chat) in one format for every
+// conversation from the agent's traffic (src/acp) in one format for every
 // agent; this file only draws it and sends what the person types or picks.
 // Everything is built with DOM nodes, never HTML strings, because the
 // content comes from a model and from files that may be hostile.
@@ -14,6 +14,9 @@
     chev: '<path d="M9 6l6 6-6 6"/>',
     check: '<path d="M5 12.5l4.5 4.5L19 7"/>',
     x: '<path d="M6 6l12 12M18 6L6 18"/>',
+    key: '<circle cx="8" cy="15" r="4"/><path d="M11 12l9-9M16 7l3 3"/>',
+    ext: '<path d="M14 4h6v6M20 4l-9 9M18 14v5a1 1 0 01-1 1H5a1 1 0 01-1-1V7a1 1 0 011-1h5"/>',
+    copy: '<rect x="9" y="9" width="11" height="11" rx="2"/><path d="M5 15V5a1 1 0 011-1h10"/>',
     read: '<path d="M14 3H7a2 2 0 00-2 2v14a2 2 0 002 2h10a2 2 0 002-2V8z"/><path d="M14 3v5h5"/>',
     edit: '<path d="M12 20h9"/><path d="M16.5 3.5a2.1 2.1 0 013 3L7 19l-4 1 1-4z"/>',
     shell: '<path d="M4 17l6-5-6-5M12 19h8"/>',
@@ -65,8 +68,13 @@
     let retry = 0;
     let retryTimer = null;
     let visible = false;
-    const conversation = { turns: [], draft: [], working: false, model: null, notice: null, menu: null, connected: false, agents: {}, ready: false, usage: null, commands: [], auth: null, modes: null, options: [], terminals: [] };
+    // The conversation is a window on the turns of the session: the end of it is
+    // always here, the rest is fetched while the person scrolls up to it and let
+    // go when they leave it (see "the window of turns" below).
+    const conversation = { pending: null, draft: [], working: false, model: null, notice: null, menu: null, connected: false, agents: {}, ready: false, usage: null, commands: [], auth: null, modes: null, options: [], terminals: [] };
     const uploads = []; // attachments of the message being written
+    const loaded = new Map(); // turns the page has, by their number in the session
+    let total = 0;            // how many turns the session has
 
     // ------------------------------------------------------------- DOM
     const feed = element("div", { class: "chat-feed", role: "log", "aria-live": "polite" });
@@ -211,16 +219,25 @@
     function handle(message) {
       switch (message.t) {
         case "state":
-          Object.assign(conversation, { turns: message.turns, draft: message.draft || [], working: message.working, model: message.model, notice: message.notice, agents: message.agents || {} });
+          resetWindow(message);
+          Object.assign(conversation, { pending: null, draft: message.draft || [], working: message.working, model: message.model, notice: message.notice, agents: message.agents || {} });
           Object.assign(conversation, { ready: !!message.ready, usage: message.usage || null, commands: message.commands || [], auth: message.auth || null, menu: message.menu || null, modes: message.modes || null, options: message.options || [], terminals: message.terminals || [] });
           renderFeed();
           renderMenu(); renderStatus(); renderModes(); renderOptions(); renderAuth();
           break;
         case "turns":
-          conversation.turns = message.turns;
+          applyChanges(message);
+          conversation.pending = null;
           conversation.draft = [];
           conversation.notice = null;
           renderFeed();
+          break;
+        case "range":
+          takeRange(message);
+          renderFeed();
+          break;
+        case "tool":
+          if (message.tool) { fullTools.set(message.id, message.tool); fullRev++; renderFeed(); }
           break;
         case "agent":
           conversation.agents[message.id] = { turns: message.turns, draft: message.draft || [], working: message.working, agent_id: message.agent_id, title: message.title, background: message.background, cancelable: message.cancelable };
@@ -243,7 +260,7 @@
         case "ready":
           conversation.ready = message.value;
           // The empty conversation says whether the agent is starting.
-          if (!conversation.turns.length && !conversation.draft.length) renderFeed();
+          if (isEmpty()) renderFeed();
           renderStatus();
           break;
         case "modes":
@@ -276,7 +293,7 @@
           break;
         case "notice":
           conversation.notice = message.text;
-          if (!conversation.turns.length && !conversation.draft.length) renderFeed();
+          if (isEmpty()) renderFeed();
           renderStatus();
           break;
         case "menu":
@@ -667,9 +684,27 @@
       if (helper) box.append(agentBody(tool, helper));
       if (tool.output) {
         for (const image of tool.output.images || []) box.append(picture(image));
-        if (tool.output.text && tool.kind !== "plan") box.append(element("pre", { class: `code out${tool.output.error ? " error" : ""}` }, element("code", {}, clip(tool.output.text))));
+        if (tool.output.text && tool.kind !== "plan") box.append(element("pre", { class: `code out${tool.output.error ? " error" : ""}` }, element("code", {}, fullTools.has(tool.id) ? tool.output.text : clip(tool.output.text))));
+      }
+      // The long texts of a call are cut at first: the rest comes when asked.
+      if (tool.truncated) {
+        const more = element("button", { type: "button", class: "show-all", onclick: () => { more.disabled = true; more.textContent = "Loading…"; send({ t: "tool", id: tool.id }); } },
+          `Showing the start of ${Math.max(1, Math.round(tool.truncated / 1024))} KB · Show everything`);
+        box.append(more);
       }
       return box;
+    }
+
+    /** What a closed <details> holds is built when it is first opened: a
+     *  conversation has thousands of them, and almost none is ever read. */
+    function lazily(details, build) {
+      if (details.open) { details.append(build()); return details; }
+      details.addEventListener("toggle", () => {
+        if (!details.open || details.dataset.built) return;
+        details.dataset.built = "1";
+        details.append(build());
+      });
+      return details;
     }
 
     function todoList(todos) {
@@ -691,8 +726,7 @@
           running ? spinner() : svg(failed ? "x" : KIND_ICON[tool.kind] || "tool"),
           toolLabel(tool), hasDetail ? svg("chev") : null),
       );
-      if (hasDetail) row.append(toolDetail(tool));
-      return row;
+      return hasDetail ? lazily(row, () => toolDetail(tool)) : row;
     }
 
     /** Consecutive tool calls fold into one line once they are done. */
@@ -705,9 +739,9 @@
         counts.set(verb, (counts.get(verb) || 0) + 1);
       }
       const summary = [...counts].map(([verb, count]) => `${verb} ×${count}`).join(" · ");
-      return element("details", { class: "steps group", open: running || live || undefined },
-        element("summary", {}, running ? spinner() : svg("check"), element("span", { class: "step-label" }, running ? `${tools.length} steps, working…` : `${tools.length} steps`, element("span", { class: "muted" }, ` ${summary}`)), svg("chev")),
-        element("div", { class: "group-body" }, tools.map(step)));
+      return lazily(element("details", { class: "steps group", open: running || live || undefined },
+        element("summary", {}, running ? spinner() : svg("check"), element("span", { class: "step-label" }, running ? `${tools.length} steps, working…` : `${tools.length} steps`, element("span", { class: "muted" }, ` ${summary}`)), svg("chev"))),
+        () => element("div", { class: "group-body" }, tools.map(step)));
     }
 
     // ------------------------------------------------------- questions
@@ -809,7 +843,8 @@
         // conversation, not in the text. Its call comes back here with its
         // report once it is done.
         if (part.type === "tool" && inBackgroundList(part)) continue;
-        if (part.type === "tool") { tools.push(part); continue; }
+        // A call whose long texts were cut is shown whole once it was fetched.
+        if (part.type === "tool") { tools.push(fullTools.get(part.id) || part); continue; }
         flush();
         if (part.type === "text") nodes.push(markdown(part.text));
         else if (part.type === "thinking") nodes.push(element("details", { class: "thinking" }, element("summary", {}, svg("think"), "Thinking", svg("chev")), element("div", { class: "thinking-body" }, markdown(part.text))));
@@ -891,13 +926,15 @@
     function cachedTurnViews(turn, index) {
       const hasAgent = turn.parts.some((part) => part.type === "tool" && part.kind === "agent");
       const hasQuestion = turn.parts.some((part) => part.type === "question");
+      const hasCut = turn.parts.some((part) => part.type === "tool" && part.truncated);
       // What else a turn is drawn from: the helpers it shows, the commands that
-      // hide their call, the form of a question.
+      // hide their call, the form of a question, the calls fetched whole.
       const signature = JSON.stringify(turn) + JSON.stringify((conversation.terminals || []).map((command) => [command.tool, command.listed]))
-        + (hasAgent ? JSON.stringify(conversation.agents) : "") + (hasQuestion ? JSON.stringify(conversation.menu) : "");
+        + (hasAgent ? JSON.stringify(conversation.agents) : "") + (hasQuestion ? JSON.stringify(conversation.menu) : "") + (hasCut ? fullRev : "");
       const hit = turnCache.get(index);
       if (hit?.signature === signature) return hit.nodes;
       const nodes = turnViews(turn);
+      for (const node of nodes) node.dataset.turn = String(index);
       turnCache.set(index, { signature, nodes });
       return nodes;
     }
@@ -911,11 +948,180 @@
       });
     }
 
+    // ------------------------------------------------ the window of turns
+    // A conversation of thousands of turns is not sent nor drawn whole. The page
+    // has the end of it, asks for what is above when the person scrolls up to
+    // it, and lets go of what they are not reading any more. What is not here
+    // stands as a blank of the height it had, so the scrollbar stays true.
+    const TAIL = 40;          // the end of the conversation stays loaded
+    const CHUNK = 30;         // turns asked for at a time
+    const MARGIN = 900;       // px around the screen where a blank is filled
+    const KEEP_NEAR = 30;     // turns kept on each side of what is on screen
+    const IDLE_MS = 45000;    // a turn not on screen for so long is let go
+    const MAX_LOADED = 150;   // turns kept before the end, however recent
+    const heights = new Map(); // px a turn took, measured when it left
+    const seenAt = new Map();  // when a turn was last near the screen
+    const asked = new Set();   // chunks being fetched, by their first turn
+    const gaps = new Map();    // the blank nodes, by the range they stand for
+    const fullTools = new Map(); // calls fetched whole, by id
+    let fullRev = 0;
+
+    const isEmpty = () => !total && !conversation.pending && !conversation.draft.length;
+
+    /** The state of a browser that connects: the end of the conversation. */
+    function resetWindow(message) {
+      loaded.clear();
+      heights.clear();
+      seenAt.clear();
+      asked.clear();
+      turnCache.clear();
+      total = message.total ?? message.turns.length;
+      const first = message.first ?? 0;
+      message.turns.forEach((turn, offset) => { loaded.set(first + offset, turn); seenAt.set(first + offset, Date.now()); });
+    }
+
+    /** The turns that changed or came. One that is not here is fetched when it is
+     *  scrolled to, so it comes fresh. */
+    function applyChanges(message) {
+      const before = total;
+      total = message.total;
+      for (const { i, turn } of message.changes) {
+        if (loaded.has(i) || i >= before) { loaded.set(i, turn); seenAt.set(i, Date.now()); }
+      }
+    }
+
+    function takeRange(message) {
+      asked.delete(message.from);
+      total = Math.max(total, message.total);
+      message.turns.forEach((turn, offset) => {
+        const index = message.from + offset;
+        if (!loaded.has(index)) { loaded.set(index, turn); seenAt.set(index, Date.now()); }
+      });
+    }
+
+    const averageHeight = () => {
+      const known = [...heights.values()];
+      return known.length ? known.reduce((sum, height) => sum + height, 0) / known.length : 180;
+    };
+
+    /** The blank for turns `from` to before `to`. */
+    function gapNode(from, to) {
+      const key = `${from}-${to}`;
+      let node = gaps.get(key);
+      if (!node) {
+        node = element("div", { class: "chat-gap", "aria-hidden": "true" });
+        gaps.set(key, node);
+      }
+      node.dataset.from = String(from);
+      node.dataset.to = String(to);
+      let height = 0;
+      for (let index = from; index < to; index++) height += heights.get(index) ?? averageHeight();
+      node.style.height = `${Math.round(height)}px`;
+      const loading = [...asked].some((start) => start >= from && start < to);
+      node.classList.toggle("loading", loading);
+      const label = `${to - from} earlier message${to - from === 1 ? "" : "s"}`;
+      if (node.dataset.label !== `${label}${loading}`) {
+        node.dataset.label = `${label}${loading}`;
+        node.replaceChildren(...(loading ? [spinner()] : []), label);
+      }
+      return node;
+    }
+
+    /** Asks for the turns of the blanks that are near the screen. The chunk is the
+     *  one next to the edge that is in view. */
+    function fillGaps() {
+      if (!visible || ws?.readyState !== mux.OPEN) return;
+      const view = feed.getBoundingClientRect();
+      for (const node of feed.querySelectorAll(".chat-gap")) {
+        const box = node.getBoundingClientRect();
+        if (box.bottom < view.top - MARGIN || box.top > view.bottom + MARGIN) continue;
+        const from = Number(node.dataset.from);
+        const to = Number(node.dataset.to);
+        // The bottom of a blank that goes up past the screen, else its top.
+        const fromBottom = box.top < view.top;
+        const start = fromBottom ? Math.max(from, to - CHUNK) : from;
+        const end = fromBottom ? to : Math.min(to, from + CHUNK);
+        if (asked.has(start)) continue;
+        asked.add(start);
+        ws.send(JSON.stringify({ t: "range", from: start, to: end }));
+        node.classList.add("loading");
+      }
+    }
+    let fillScheduled = false;
+    function scheduleFill() {
+      if (fillScheduled) return;
+      fillScheduled = true;
+      requestAnimationFrame(() => { fillScheduled = false; fillGaps(); });
+    }
+
+    /** The first turn on screen, to keep where it is when what is above changes. */
+    function anchorTurn() {
+      const top = feed.getBoundingClientRect().top;
+      for (const child of feed.children) {
+        if (child.dataset.turn !== undefined && child.getBoundingClientRect().bottom > top + 1) return child;
+      }
+      return null;
+    }
+
+    /** Lets go of the turns far from the screen that have not been read for a
+     *  while, and of the oldest when too many are here. The end stays. */
+    function evict() {
+      if (!visible || !loaded.size) return;
+      const now = Date.now();
+      const view = feed.getBoundingClientRect();
+      const near = [];
+      for (const child of feed.children) {
+        if (child.dataset.turn === undefined) continue;
+        const box = child.getBoundingClientRect();
+        if (box.bottom > view.top - view.height && box.top < view.bottom + view.height) near.push(Number(child.dataset.turn));
+      }
+      if (near.length) {
+        const low = Math.min(...near) - KEEP_NEAR;
+        const high = Math.max(...near) + KEEP_NEAR;
+        for (const index of loaded.keys()) if (index >= low && index <= high) seenAt.set(index, now);
+      }
+      const letGo = [...loaded.keys()].filter((index) => index < total - TAIL);
+      const forgotten = letGo.filter((index) => now - (seenAt.get(index) ?? 0) > IDLE_MS);
+      const rest = letGo.filter((index) => !forgotten.includes(index));
+      if (rest.length > MAX_LOADED) {
+        const middle = near.length ? near[Math.floor(near.length / 2)] : total;
+        rest.sort((a, b) => Math.abs(b - middle) - Math.abs(a - middle));
+        forgotten.push(...rest.slice(0, rest.length - MAX_LOADED));
+      }
+      if (!forgotten.length) return;
+      for (const index of forgotten) {
+        const nodes = turnCache.get(index)?.nodes;
+        if (nodes?.length && nodes[0].isConnected) {
+          const style = getComputedStyle(nodes[0]);
+          heights.set(index, nodes.at(-1).getBoundingClientRect().bottom - nodes[0].getBoundingClientRect().top + parseFloat(style.marginBottom || "0"));
+        }
+        loaded.delete(index);
+        turnCache.delete(index);
+        seenAt.delete(index);
+      }
+      renderFeed();
+    }
+    const evictTimer = setInterval(evict, 5000);
+
     function renderFeed() {
       if (!visible) return;
       const nearBottom = feed.scrollHeight - feed.scrollTop - feed.clientHeight < 80;
       following = nearBottom;
-      const nodes = conversation.turns.flatMap((turn, index) => cachedTurnViews(turn, index));
+      // What is above the screen changes height as turns come and go: the first
+      // turn on screen stays where it was.
+      const anchor = nearBottom ? null : anchorTurn();
+      const anchorTop = anchor?.getBoundingClientRect().top;
+      const nodes = [];
+      const wanted = new Set();
+      let next = 0;
+      for (const index of [...loaded.keys()].sort((a, b) => a - b)) {
+        if (index > next) { const gap = gapNode(next, index); wanted.add(gap); nodes.push(gap); }
+        nodes.push(...cachedTurnViews(loaded.get(index), index));
+        next = index + 1;
+      }
+      if (next < total) { const gap = gapNode(next, total); wanted.add(gap); nodes.push(gap); }
+      for (const [key, node] of gaps) if (!wanted.has(node)) gaps.delete(key);
+      if (conversation.pending) nodes.push(...cachedTurnViews(conversation.pending, total));
       if (conversation.draft.length) nodes.push(...turnViews({ role: "assistant", parts: conversation.draft }, { live: true }));
       if (!nodes.length) {
         // An agent that does not start says why here, where it is seen.
@@ -928,8 +1134,10 @@
       reconcile(feed, nodes);
       restore();
       if (nearBottom) feed.scrollTop = feed.scrollHeight;
+      else if (anchor?.isConnected) feed.scrollTop += anchor.getBoundingClientRect().top - anchorTop;
       renderPanel();
       renderStatus();
+      scheduleFill();
     }
 
     function renderStatus() {
@@ -1009,7 +1217,7 @@
       const primary = menu.options.findIndex((option) => /^(yes|allow|approve|proceed|accept|continue|trust|submit)/i.test(option.label));
       const options = element("div", { class: "menu-options" });
       menu.options.forEach((option, index) => {
-        if (FREE_TEXT.test(option.label)) { options.append(freeText(index, option.label)); return; }
+        if (option.text || FREE_TEXT.test(option.label)) { options.append(freeText(index, option.label)); return; }
         options.append(element("button", { type: "button", class: index === (primary < 0 ? menu.options.findIndex((o) => o.selected) : primary) ? "primary" : "", onclick: () => {
           // A page the agent asks for opens on this click, which the browser allows.
           if (menu.link && index === 0) window.open(menu.link, "_blank", "noopener,noreferrer");
@@ -1018,12 +1226,14 @@
           option.number ? element("kbd", {}, option.number) : null, option.label.replace(/\s*\(esc\)\s*$/i, "")));
       });
       menuBox.append(options);
+      // A page the agent asks for can be copied, to open it on another device.
+      if (menu.link) { const link = linkField(menu.link); menuBox.append(element("div", { class: "menu-link" }, link.field, link.copy)); }
       restore();
       renderStatus();
     }
 
     function pendingQuestion() {
-      const last = conversation.draft.length ? conversation.draft : conversation.turns.at(-1)?.parts || [];
+      const last = conversation.draft.length ? conversation.draft : (conversation.pending ?? loaded.get(total - 1))?.parts || [];
       for (let index = last.length - 1; index >= 0; index--) if (last[index].type === "question" && last[index].answer == null) return last[index];
       return null;
     }
@@ -1068,6 +1278,12 @@
       if ((!text && !ready.length) || uploads.some((upload) => !upload.path && !upload.error)) return;
       if (!conversation.ready) { toast("The agent is not ready to receive a message", "error"); return; }
       if (conversation.menu) { toast("The agent is waiting for an answer first", "error"); return; }
+      if (!ready.length && clientCommand(text)) {
+        input.value = "";
+        renderSlash();
+        grow();
+        return;
+      }
       if (!send({ t: "send", text, files: ready.map((upload) => upload.path) })) return;
       input.value = "";
       historyAt = null;
@@ -1080,7 +1296,7 @@
       const command = text.startsWith("/");
       const parts = command && !ready.length ? [{ type: "event", kind: "command", title: text, detail: "" }]
         : [...(text ? [{ type: "text", text }] : []), ...ready.map((upload) => ({ type: "text", text: `📎 ${upload.name}` }))];
-      conversation.turns = [...conversation.turns, { role: "user", parts }];
+      conversation.pending = { role: "user", parts };
       if (!command) conversation.working = true;
       following = true;
       renderFeed();
@@ -1093,7 +1309,7 @@
     let unsent = "";      // what was being written when the arrows were first used
     function sentMessages() {
       const messages = [];
-      for (const turn of conversation.turns) {
+      for (const turn of [...loaded.keys()].sort((a, b) => a - b).map((index) => loaded.get(index))) {
         if (turn.role !== "user") continue;
         const text = turn.parts.filter((part) => part.type === "text" && !part.text.startsWith("📎")).map((part) => part.text).join("\n").trim()
           || turn.parts.find((part) => part.type === "event" && part.kind === "command")?.title || "";
@@ -1133,31 +1349,97 @@
     const onThisMachine = ["localhost", "127.0.0.1", "[::1]"].includes(location.hostname);
     let secretFor = null;
     let secretText = "";
+    let codeText = "";
+    // `/login` offers the ways again to someone who is signed in, until they
+    // close the panel or what they started is done.
+    let loginAsked = false;
+    let hadLoginPrompt = false;
+    let shownAuth = "";
+
+    /** The link of a page, to select and to copy: it may have to be opened on another device. */
+    function linkField(url, used) {
+      const field = element("input", { class: "link-field", type: "text", readonly: true, value: url, "aria-label": "Link of the page", onfocus: (event) => event.target.select() });
+      const copy = element("button", { type: "button", class: "signin-btn", onclick: async () => {
+        used?.();
+        try { await navigator.clipboard.writeText(url); toast("Link copied", "ok"); }
+        // Not allowed on a page that is not secure: the link is there to select.
+        catch { field.focus(); toast("Could not copy: the link is selected, copy it yourself", "error"); }
+      } }, svg("copy"), "Copy link");
+      return { field, copy };
+    }
+    const signInStep = (number, ...content) => element("li", { class: "signin-step" }, element("span", { class: "step-n" }, String(number)), element("div", { class: "step-body" }, ...content.filter(Boolean)));
+
+    /** The steps of a sign-in on a page: open it (or copy its link), then give the code it shows. */
+    function pageSteps(page, code) {
+      // Opening the page or copying its link both answer the agent's request.
+      const used = () => { if (page && !page.answered) send({ t: "login_page" }); };
+      const link = page && linkField(page.url, used);
+      // A code to type on the page (Codex's device login) is shown whole, to copy.
+      const userCode = page?.user_code ? element("div", { class: "user-code" },
+        element("code", {}, page.user_code),
+        element("button", { type: "button", class: "signin-btn", onclick: async () => {
+          used();
+          try { await navigator.clipboard.writeText(page.user_code); toast("Code copied", "ok"); }
+          catch { toast("Could not copy: select the code and copy it yourself", "error"); }
+        } }, svg("copy"), "Copy code")) : null;
+      const steps = page ? [signInStep(1,
+        element("div", { class: "step-text" }, page.message || "Open this page and sign in."),
+        userCode,
+        element("div", { class: "signin-actions" },
+          element("a", { class: "signin-btn primary", href: page.url, target: "_blank", rel: "noopener noreferrer", onclick: used }, "Open the page", svg("ext")),
+          link.copy),
+        link.field)] : [];
+      if (code) {
+        const submit = (event) => { event.preventDefault(); if (codeText.trim() && send({ t: "login_code", text: codeText })) codeText = ""; };
+        steps.push(signInStep(page ? 2 : 1,
+          element("div", { class: "step-text" }, code.message || "Paste the code the page shows."),
+          element("form", { class: "signin-code", onsubmit: submit },
+            element("input", { type: "text", autocomplete: "off", autocapitalize: "off", spellcheck: "false", placeholder: code.label, "aria-label": code.label, value: codeText, oninput: (e) => { codeText = e.target.value; } }),
+            element("button", { type: "submit", class: "signin-btn primary" }, "Continue"))));
+      } else if (page?.code_sent) {
+        steps.push(signInStep(2, element("div", { class: "step-text waiting" }, element("span", { class: "spinner" }), "Checking the code…")));
+      }
+      return steps;
+    }
+
     function renderAuth() {
       const auth = conversation.auth;
       const page = auth?.page;
-      const methods = (auth && !auth.signed_in ? auth.methods : []).filter((method) => onThisMachine || !LOCAL_ONLY_LOGINS.has(method.id));
-      signIn.hidden = !methods.length && !page && !auth?.error;
-      if (signIn.hidden) { signIn.replaceChildren(); return; }
+      const code = auth?.code;
+      if (hadLoginPrompt && !page && !code) loginAsked = false;
+      hadLoginPrompt = !!(page || code);
+      const asked = loginAsked && auth?.signed_in;
+      const methods = (auth && (!auth.signed_in || asked) ? auth.methods : []).filter((method) => onThisMachine || !LOCAL_ONLY_LOGINS.has(method.id));
+      signIn.hidden = !methods.length && !page && !code && !auth?.error;
+      if (signIn.hidden) { signIn.replaceChildren(); shownAuth = ""; return; }
+      // The panel is drawn again only when something changed: a field being
+      // typed in keeps its focus while the conversation goes on.
+      const drawn = JSON.stringify([auth, asked, secretFor]);
+      if (drawn === shownAuth) return;
+      shownAuth = drawn;
       const key = secretFor && methods.find((method) => method.id === secretFor);
       const submitKey = () => { if (secretText) { send({ t: "login", method: key.id, secret: secretText }); secretFor = null; secretText = ""; renderAuth(); } };
-      // The instructions of a page the person opened (its code) stay in view until the
-      // agent is done with it; a new code can be asked with the same buttons.
+      const subtitle = page || code ? "Follow the steps, the agent waits for you."
+        : asked ? `Signed in${auth.account ? ` as ${auth.account}` : ""}. Choose a way to sign in again.`
+        : "The agent is not signed in. Choose a way to sign in.";
+      const choose = (method) => {
+        if (method.secret) { secretFor = method.id; secretText = ""; renderAuth(); signIn.querySelector(".signin-key input")?.focus(); }
+        else send({ t: "login", method: method.id });
+      };
       signIn.replaceChildren(...[
-        auth?.error ? element("div", { class: "signin-row signin-error" }, svg("warn"), `Signing in failed: ${auth.error}`) : null,
-        page ? element("div", { class: "signin-row signin-page" }, page.message) : null,
-        page ? element("div", { class: "signin-row" }, element("a", { class: "signin-link", href: page.url, target: "_blank", rel: "noopener noreferrer" }, "Open the page again")) : null,
-        !page && !auth?.error ? element("div", { class: "signin-row signin-text" }, "The agent is not signed in.") : null,
-        element("div", { class: "signin-row signin-methods" }, ...methods.map((method) => element("button", {
-          type: "button", title: method.description || "",
-          onclick: () => {
-            if (method.secret) { secretFor = method.id; secretText = ""; renderAuth(); signIn.querySelector("input")?.focus(); }
-            else send({ t: "login", method: method.id });
-          },
-        }, method.name || method.id))),
-        key ? element("form", { class: "signin-row signin-key", onsubmit: (e) => { e.preventDefault(); submitKey(); } },
+        element("div", { class: "signin-head" },
+          ...[element("span", { class: "signin-icon" }, svg("key")),
+          element("div", { class: "signin-title" }, element("b", {}, page || code ? "Sign in" : asked ? "Sign in again" : "Sign in to continue"), element("span", {}, subtitle)),
+          asked && !page && !code ? element("button", { type: "button", class: "signin-x", title: "Close", "aria-label": "Close", onclick: () => { loginAsked = false; renderAuth(); } }, svg("x")) : null].filter(Boolean)),
+        auth?.error ? element("div", { class: "signin-error" }, svg("warn"), `Signing in failed: ${auth.error}`) : null,
+        page || code
+          ? element("ol", { class: "signin-steps" }, ...pageSteps(page, code))
+          : element("div", { class: "signin-methods" }, ...methods.map((method) => element("button", { type: "button", class: "signin-method", onclick: () => choose(method) },
+              ...[element("b", {}, method.name || method.id), method.description ? element("span", {}, method.description) : null].filter(Boolean)))),
+        key ? element("form", { class: "signin-key", onsubmit: (e) => { e.preventDefault(); submitKey(); } },
           element("input", { type: "password", autocomplete: "off", spellcheck: "false", placeholder: `${key.name || key.id}`, "aria-label": key.name || key.id, value: secretText, oninput: (e) => { secretText = e.target.value; } }),
-          element("button", { type: "submit" }, "Sign in")) : null,
+          element("button", { type: "submit", class: "signin-btn primary" }, "Sign in")) : null,
+        page || code ? element("div", { class: "signin-foot" }, element("button", { type: "button", class: "signin-btn quiet", onclick: () => send({ t: "login_cancel" }) }, "Cancel")) : null,
       ].filter(Boolean));
     }
 
@@ -1169,10 +1451,30 @@
       const typed = /^\/(\S*)$/.exec(input.value)?.[1]?.toLowerCase();
       if (typed === undefined) return [];
       const named = (command) => command.name.toLowerCase();
+      const commands = [...conversation.commands, ...clientCommands()];
       return [
-        ...conversation.commands.filter((command) => named(command).startsWith(typed)),
-        ...conversation.commands.filter((command) => !named(command).startsWith(typed) && named(command).includes(typed)),
+        ...commands.filter((command) => named(command).startsWith(typed)),
+        ...commands.filter((command) => !named(command).startsWith(typed) && named(command).includes(typed)),
       ];
+    }
+    /** Signing in and out are the page's: the protocol has `auth/login` and `auth/logout`
+     *  for an agent that has ways to sign in, and its own commands for them (Claude Code's
+     *  `/login`) do nothing here. The agent's own command of that name wins. */
+    function clientCommands() {
+      if (!conversation.auth?.methods?.length) return [];
+      const own = new Set(conversation.commands.map((command) => command.name));
+      return [
+        { name: "login", description: "Sign in, or sign in again" },
+        { name: "logout", description: "Sign out" },
+      ].filter((command) => !own.has(command.name));
+    }
+    /** Runs `/login` or `/logout` when that is what was written. */
+    function clientCommand(text) {
+      const name = /^\/(login|logout)$/.exec(text)?.[1];
+      if (!name || !clientCommands().some((command) => command.name === name)) return false;
+      if (name === "login") { loginAsked = true; renderAuth(); }
+      else send({ t: "logout" });
+      return true;
     }
     function renderSlash() {
       slashShown = slashMatches();
@@ -1219,7 +1521,7 @@
       box.style.overflowY = wanted > 200 ? "auto" : "hidden";
     }
 
-    feed.addEventListener("scroll", () => { following = feed.scrollHeight - feed.scrollTop - feed.clientHeight < 80; });
+    feed.addEventListener("scroll", () => { following = feed.scrollHeight - feed.scrollTop - feed.clientHeight < 80; scheduleFill(); });
     // The on-screen keyboard takes room from the feed: the end of the
     // conversation stays in view if it was.
     new ResizeObserver(() => { if (following && visible) feed.scrollTop = feed.scrollHeight; }).observe(feed);
@@ -1255,7 +1557,7 @@
     return {
       get visible() { return visible; },
       focus: () => input.focus(),
-      destroy() { disconnect(); document.removeEventListener("keydown", onEscape); root.remove(); },
+      destroy() { disconnect(); clearInterval(evictTimer); document.removeEventListener("keydown", onEscape); root.remove(); },
     };
   }
 

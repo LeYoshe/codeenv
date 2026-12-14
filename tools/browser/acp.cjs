@@ -691,27 +691,74 @@ async function waitFor(check, child, what) {
   // An ended session keeps an unsent message instead of clearing it on Enter.
   await page.locator('.tab', { hasText: 'Renamed' }).click();
   await page.locator('.view.active .chat-status', { hasText: /^Ready/ }).waitFor();
-  // The agent says it is signed out: the ways to sign in are offered, and one
-  // that needs a page opens it from the menu the agent asks.
+  // The agent says it is signed out: the ways to sign in are offered, with
+  // what to do for each, all in one panel.
   const signBox = page.locator('.view.active .chat-input');
+  const panel = page.locator('.view.active .chat-signin');
+  const method = name => panel.locator('.signin-method', { hasText: name });
   await signBox.fill('sign out');
   await signBox.press('Enter');
-  await page.locator('.view.active .chat-signin button', { hasText: 'Device code' }).waitFor();
-  await page.locator('.view.active .chat-signin button', { hasText: 'Device code' }).click();
-  await page.locator('.view.active .menu-q', { hasText: 'ABCD-1234' }).waitFor();
+  await method('Device code').waitFor();
+  await panel.screenshot({ path: path.join(temporary, 'signin-methods.png') });
+  await method('Device code').click();
   await page.context().route('https://auth.example.com/**', route => route.fulfill({ body: 'signed in' }));
+  // The code to type on the page is shown whole, with a button to copy it.
+  assert.equal(await panel.locator('.user-code code').textContent(), 'ABCD-1234');
+  await panel.locator('.user-code button', { hasText: 'Copy code' }).waitFor();
+  await panel.screenshot({ path: path.join(temporary, 'signin-device.png') });
   const [popup] = await Promise.all([
     page.waitForEvent('popup'),
-    page.locator('.view.active .menu-options button', { hasText: 'Open the page' }).click(),
+    panel.locator('a', { hasText: 'Open the page' }).click(),
   ]);
   await popup.waitForURL(/auth\.example\.com\/device/);
   await popup.close().catch(() => {});
   // The code stays in view while the person is on the page, until the agent is done.
-  await page.locator('.view.active .chat-signin', { hasText: 'ABCD-1234' }).waitFor({ timeout: 1500 });
-  const barText = await page.locator('.view.active .chat-signin').innerText();
-  if (/null|undefined/.test(barText)) throw new Error('the sign-in bar shows ' + JSON.stringify(barText));
-  await page.locator('.view.active .chat-signin').waitFor({ state: 'hidden' });
-  await page.locator('.view.active .menu-options').waitFor({ state: 'detached' }).catch(() => {});
+  await panel.locator('.user-code code', { hasText: 'ABCD-1234' }).waitFor({ timeout: 1500 });
+  const barText = await panel.innerText();
+  if (/null|undefined/.test(barText)) throw new Error('the sign-in panel shows ' + JSON.stringify(barText));
+  await panel.waitFor({ state: 'hidden' });
+  // A login with a page and a code: both are there at once, the link can be
+  // copied and the code given without opening the page here.
+  await signBox.fill('sign out');
+  await signBox.press('Enter');
+  await method('Page and code').click();
+  assert.equal(await panel.locator('.link-field').inputValue(), 'https://auth.example.com/code');
+  await panel.locator('.signin-btn', { hasText: 'Copy link' }).waitFor();
+  await panel.screenshot({ path: path.join(temporary, 'signin.png') });
+  await panel.locator('.signin-code input').fill('wrong');
+  await panel.locator('.signin-code button', { hasText: 'Continue' }).click();
+  await panel.locator('.signin-error', { hasText: 'The code was refused' }).waitFor();
+  // Asking again works, and the right code signs in.
+  await method('Page and code').click();
+  await panel.locator('.signin-code input').fill('good');
+  await panel.locator('.signin-code button', { hasText: 'Continue' }).click();
+  await panel.waitFor({ state: 'hidden' });
+  // /login and /logout are the page's own commands, for an agent with ways to sign in.
+  await signBox.fill('/log');
+  assert.deepEqual(await page.locator('.view.active .chat-slash li .name').allTextContents(), ['/login', '/logout']);
+  await signBox.fill('/login');
+  await signBox.press('Enter');
+  await panel.locator('.signin-title', { hasText: 'Choose a way to sign in again' }).waitFor();
+  await panel.locator('.signin-x').click();
+  await panel.waitFor({ state: 'hidden' });
+  await signBox.fill('/logout');
+  await signBox.press('Enter');
+  await panel.locator('.signin-title', { hasText: 'The agent is not signed in' }).waitFor();
+  // A sign-in that is under way is still there after a reload, and can be given up.
+  await method('Page and code').click();
+  await panel.locator('.link-field').waitFor();
+  await page.reload();
+  await page.locator('.tab', { hasText: 'Renamed' }).click();
+  await panel.locator('.link-field').waitFor();
+  assert.equal(await panel.locator('.link-field').inputValue(), 'https://auth.example.com/code');
+  await panel.locator('.signin-btn', { hasText: 'Cancel' }).click();
+  await method('Page and code').waitFor();
+  assert.equal(await panel.locator('.signin-error').count(), 0, 'giving up is not an error');
+  // Signing in again after that works.
+  await method('Page and code').click();
+  await panel.locator('.signin-code input').fill('good');
+  await panel.locator('.signin-code button', { hasText: 'Continue' }).click();
+  await panel.waitFor({ state: 'hidden' });
   await page.locator('.view.active .chat-input').fill('crash now');
   await page.locator('.view.active .chat-input').press('Enter');
   await page.locator('.view.active .chat-status', { hasText: 'the agent crashed' }).waitFor();
@@ -724,7 +771,8 @@ async function waitFor(check, child, what) {
   await box.fill('/');
   const slash = page.locator('.view.active .chat-slash li');
   await slash.nth(2).waitFor();
-  assert.deepEqual(await slash.locator('.name').allTextContents(), ['/plan', '/mcp', '/compact']);
+  // The agent's own commands, then the page's (it has ways to sign in).
+  assert.deepEqual(await slash.locator('.name').allTextContents(), ['/plan', '/mcp', '/compact', '/login', '/logout']);
   await box.fill('/mc');
   assert.deepEqual(await slash.locator('.name').allTextContents(), ['/mcp']);
   await box.fill('/pact');
@@ -800,6 +848,73 @@ async function waitFor(check, child, what) {
   await page.locator('.tab.active .t-title', { hasText: 'Copy of it' }).waitFor();
   await page.locator('.view.active .chat-feed', { hasText: 'Earlier answer' }).waitFor();
   await page.locator('.view.active .chat-status', { hasText: /^Ready/ }).waitFor();
+  // A very long conversation: the page has the end of it, fetches what is above
+  // while the person scrolls up, lets go of what is far from the screen, and
+  // keeps the long calls cut until they are asked for.
+  await startCommand(page, 'Fixed agent');
+  await page.locator('#session-form input[name=label]').fill('Long');
+  await page.locator('#session-form .primary-btn').click();
+  await page.locator('.tab.active', { hasText: 'Long' }).waitFor();
+  const longBox = page.locator('.view.active .chat-input');
+  await page.locator('.view.active .chat-status', { hasText: /^Ready/ }).waitFor();
+  await longBox.fill('burst 150');
+  await longBox.press('Enter');
+  await page.locator('.view.active .chat-feed', { hasText: 'Burst done.' }).waitFor({ timeout: 30000 }).catch(async error => { console.log('FEED:', (await page.locator('.view.active .chat-feed').innerText()).slice(-600)); throw error; });
+  await page.reload();
+  await page.locator('.tab', { hasText: 'Long' }).click();
+  await page.locator('.view.active .chat-feed', { hasText: 'Burst done.' }).waitFor();
+  const feedAt = '.view.active .chat-feed';
+  const shown = () => page.evaluate(selector => {
+    const numbers = [...new Set([...document.querySelectorAll(selector + ' [data-turn]')].map(node => Number(node.dataset.turn)))];
+    return { count: numbers.length, first: Math.min(...numbers), last: Math.max(...numbers), gaps: document.querySelectorAll(selector + ' .chat-gap').length };
+  }, feedAt);
+  const atConnect = await shown();
+  assert.ok(atConnect.count <= 45, 'only the end of the conversation is drawn: ' + JSON.stringify(atConnect));
+  assert.ok(atConnect.first > 200 && atConnect.gaps === 1, 'and a blank stands for the rest: ' + JSON.stringify(atConnect));
+  assert.match(await page.locator(feedAt + ' .chat-gap').textContent(), /earlier messages/);
+  // Scrolling up fills the blank, and the turn being read does not move.
+  const reading = () => page.evaluate(selector => {
+    const feed = document.querySelector(selector);
+    const top = feed.getBoundingClientRect().top;
+    const node = [...feed.querySelectorAll('[data-turn]')].find(candidate => candidate.getBoundingClientRect().bottom > top + 1);
+    return { turn: Number(node.dataset.turn), top: node.getBoundingClientRect().top };
+  }, feedAt);
+  let moved = 0;
+  for (let step = 0; step < 300; step++) {
+    const first = await reading();
+    const scrolled = await page.evaluate(selector => { const feed = document.querySelector(selector); const was = feed.scrollTop; feed.scrollTop -= 120; return was - feed.scrollTop; }, feedAt);
+    await pause(50);
+    const second = await reading();
+    // Whatever came in above, the turn on screen is where the scroll put it.
+    if (second.turn === first.turn) assert.ok(Math.abs(second.top - first.top - scrolled) < 3, `the turn read jumped: ${JSON.stringify([first, second, scrolled])}`);
+    moved++;
+    if ((await shown()).first < atConnect.first - 20) break;
+  }
+  const arrived = await shown();
+  assert.ok(arrived.first < atConnect.first, 'scrolling up fetched older turns: ' + JSON.stringify([arrived, moved]));
+  // Moving to the top fetches the top.
+  await page.evaluate(selector => { document.querySelector(selector).scrollTop = 0; }, feedAt);
+  for (let attempt = 0; attempt < 40 && (await shown()).first > 0; attempt++) await pause(150);
+  assert.equal((await shown()).first, 0, 'the first turn of the conversation can be reached');
+  // Reading all the way down loads a lot; what is far from the screen is let go and a blank stands in.
+  for (let step = 0; step < 400; step++) {
+    const done = await page.evaluate(selector => { const feed = document.querySelector(selector); feed.scrollTop += 700; return feed.scrollHeight - feed.scrollTop - feed.clientHeight < 40; }, feedAt);
+    await pause(40);
+    if (done) break;
+  }
+  await page.locator(feedAt + ' .chat-gap').first().waitFor({ timeout: 15000 });
+  const lightened = await shown();
+  assert.ok(lightened.count <= 200 && lightened.last > 280, 'the page lets go of what it does not need: ' + JSON.stringify(lightened));
+  // A long call is sent cut, and whole when asked for.
+  await longBox.fill('huge output');
+  await longBox.press('Enter');
+  await page.locator(feedAt + ' .step', { hasText: 'Print everything' }).waitFor();
+  await page.locator(feedAt + ' .step summary', { hasText: 'Print everything' }).click();
+  const printed = page.locator(feedAt + ' .step-detail pre.code.out code');
+  await printed.waitFor();
+  assert.ok((await printed.textContent()).length < 6000, 'the output is cut at first');
+  await page.locator(feedAt + ' .show-all').click();
+  await page.waitForFunction(selector => (document.querySelector(selector)?.textContent || '').length > 90000, feedAt + ' .step-detail pre.code.out code', { timeout: 10000 });
   assert.deepEqual(errors, []);
   console.log('PASS ACP session: conversation only, permission, answer, usage, helper, questions');
   console.log('Screenshots in', temporary);

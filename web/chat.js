@@ -27,6 +27,7 @@
     list: '<path d="M9 6h11M9 12h11M9 18h11M4 6h.01M4 12h.01M4 18h.01"/>',
     tool: '<path d="M14.7 6.3a4 4 0 00-5.4 5.4L3 18l3 3 6.3-6.3a4 4 0 005.4-5.4l-2.5 2.5-2.4-.6-.6-2.4z"/>',
     ask: '<circle cx="12" cy="12" r="9"/><path d="M9.5 9.5a2.5 2.5 0 114 2c-.9.5-1.5 1.1-1.5 2M12 17h.01"/>',
+    down: '<path d="M12 5v14M6 13l6 6 6-6"/>',
     warn: '<path d="M12 9v4M12 17h.01"/><path d="M10.3 3.9L1.8 18a2 2 0 001.7 3h17a2 2 0 001.7-3L13.7 3.9a2 2 0 00-3.4 0z"/>',
     think: '<path d="M9 18h6M10 21h4M12 3a6 6 0 00-3.5 10.9c.6.5 1 1.2 1 2.1h5c0-.9.4-1.6 1-2.1A6 6 0 0012 3z"/>',
     terminal: '<rect x="3" y="4.5" width="18" height="15" rx="2.5"/><path d="M7.5 10l3 2.2-3 2.2M13 15h3.5"/>',
@@ -78,6 +79,10 @@
 
     // ------------------------------------------------------------- DOM
     const feed = element("div", { class: "chat-feed", role: "log", "aria-live": "polite" });
+    // Shown once the person scrolled away from the end: the way back to the live edge.
+    const jump = element("button", { type: "button", class: "chat-jump", hidden: true, title: "Back to the latest message", "aria-label": "Back to the latest message",
+      onclick: () => { following = true; feed.scrollTop = feed.scrollHeight; updateJump(); } }, svg("down"), "Latest");
+    const jumpAnchor = element("div", { class: "chat-jumpanchor" }, jump);
     // The status line: what the agent does, and on the right the cost and the two
     // quiet buttons for the background work (kept in place, so a click is not lost).
     const taskButton = (kind, label) => element("button", { type: "button", class: `chat-taskbutton kind-${kind}`, hidden: true, "data-kind": kind, "aria-expanded": "false", title: label, "aria-label": label, onclick: () => toggleKind(kind) });
@@ -149,6 +154,7 @@
         settingsButton,
         element("div", { class: "chat-controls" }, optionBar, zoomBox, modeSelect)),
       feed,
+      jumpAnchor,
       drawerAnchor,
       tray,
       status,
@@ -402,8 +408,11 @@
     // ----------------------------------------------------------- parts
     const mediaUrl = (image) => `/api/terminals/${id}/media/${image.id}`;
     // Whether the feed follows new content. Pictures change the height when
-    // they load, after the feed was scrolled.
+    // they load, after the feed was scrolled. It stays on until the person
+    // scrolls up, and comes back only at the very end: a small scroll up must
+    // not be undone by the next piece of text.
     let following = true;
+    function updateJump() { jump.hidden = following; }
     function picture(image) {
       const img = element("img", { src: mediaUrl(image), alt: "Picture", loading: "lazy" });
       img.addEventListener("load", () => { if (following) feed.scrollTop = feed.scrollHeight; });
@@ -1105,8 +1114,7 @@
 
     function renderFeed() {
       if (!visible) return;
-      const nearBottom = feed.scrollHeight - feed.scrollTop - feed.clientHeight < 80;
-      following = nearBottom;
+      const nearBottom = following;
       // What is above the screen changes height as turns come and go: the first
       // turn on screen stays where it was.
       const anchor = nearBottom ? null : anchorTurn();
@@ -1135,6 +1143,7 @@
       restore();
       if (nearBottom) feed.scrollTop = feed.scrollHeight;
       else if (anchor?.isConnected) feed.scrollTop += anchor.getBoundingClientRect().top - anchorTop;
+      updateJump();
       renderPanel();
       renderStatus();
       scheduleFill();
@@ -1521,7 +1530,20 @@
       box.style.overflowY = wanted > 200 ? "auto" : "hidden";
     }
 
-    feed.addEventListener("scroll", () => { following = feed.scrollHeight - feed.scrollTop - feed.clientHeight < 80; scheduleFill(); });
+    // Scrolling up lets go of the end at once; only reaching the end takes it back.
+    // A shorter feed (content that shrinks) moves the position without leaving the end.
+    let lastTop = 0;
+    feed.addEventListener("scroll", () => {
+      if (feed.scrollHeight - feed.scrollTop - feed.clientHeight < 4) following = true;
+      else if (feed.scrollTop < lastTop) following = false;
+      lastTop = feed.scrollTop;
+      updateJump();
+      scheduleFill();
+    });
+    // A wheel turn up counts before the position moves.
+    feed.addEventListener("wheel", (event) => {
+      if (event.deltaY < 0 && feed.scrollHeight > feed.clientHeight) { following = false; updateJump(); }
+    }, { passive: true });
     // The on-screen keyboard takes room from the feed: the end of the
     // conversation stays in view if it was.
     new ResizeObserver(() => { if (following && visible) feed.scrollTop = feed.scrollHeight; }).observe(feed);

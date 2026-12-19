@@ -683,7 +683,25 @@ pub struct Helper {
     pub rev: u64,
 }
 
+/// The steps of a helper the browser gets: the last ones. A helper can work for
+/// a long time, and its whole work is one turn that goes again at each change;
+/// the conversation has its own, larger window of turns.
+const HELPER_PARTS: usize = 30;
+
+/// The most steps one request for earlier steps of a helper gets.
+const MAX_HELPER_RANGE: usize = 60;
+
 impl Helper {
+    /// The steps from `from` to before `to`, at most [`MAX_HELPER_RANGE`] of them,
+    /// for a page that scrolls up to what [`Helper::view`] leaves out.
+    pub fn steps(&self, from: usize, to: usize) -> (usize, Vec<Part>) {
+        let from = from.min(self.parts.len());
+        let to = to
+            .clamp(from, self.parts.len())
+            .min(from + MAX_HELPER_RANGE);
+        (from, super::model::limited_parts(&self.parts[from..to]))
+    }
+
     /// As the browser draws a helper: the prompt, then what it did.
     pub fn view(&self) -> Value {
         let prompt = Turn {
@@ -693,7 +711,8 @@ impl Helper {
             }],
         };
         // The long texts of its calls are cut, as in a conversation.
-        let parts = super::model::limited_parts(&self.parts);
+        let omitted = self.parts.len().saturating_sub(HELPER_PARTS);
+        let parts = super::model::limited_parts(&self.parts[omitted..]);
         let work = Turn {
             role: Role::Assistant,
             parts: parts.clone(),
@@ -707,7 +726,7 @@ impl Helper {
         };
         json!({
             "turns": turns, "draft": draft, "working": self.working,
-            "title": self.title, "background": self.background,
+            "omitted": omitted, "title": self.title, "background": self.background,
             "cancelable": self.cancelable,
         })
     }
@@ -4592,6 +4611,42 @@ mod tests {
                 .cancel_terminal(ended[0]["id"].as_str().unwrap())
                 .is_none()
         );
+    }
+
+    #[test]
+    fn a_helper_is_shown_by_its_last_steps_only() {
+        let steps = |count: usize| -> Vec<Part> {
+            (0..count)
+                .map(|n| Part::Text {
+                    text: format!("step {n}"),
+                })
+                .collect()
+        };
+        let helper = |count: usize| Helper {
+            title: "Look".into(),
+            prompt: "Look around".into(),
+            background: false,
+            parts: steps(count),
+            message_id: None,
+            working: false,
+            report: None,
+            cancelable: false,
+            rev: 1,
+        };
+        let short = helper(HELPER_PARTS).view();
+        assert_eq!(short["omitted"], 0);
+        let long = helper(HELPER_PARTS + 12).view();
+        assert_eq!(long["omitted"], 12);
+        let kept = long["turns"][1]["parts"].as_array().unwrap();
+        assert_eq!(kept.len(), HELPER_PARTS);
+        assert_eq!(kept[0]["text"], "step 12");
+        // What the view leaves out is asked for in pieces, from the one before it.
+        let helper = helper(200);
+        let (from, steps) = helper.steps(100, 150);
+        assert_eq!((from, steps.len()), (100, 50));
+        let (from, steps) = helper.steps(0, 200);
+        assert_eq!((from, steps.len()), (0, MAX_HELPER_RANGE));
+        assert!(helper.steps(500, 600).1.is_empty());
     }
 
     #[test]

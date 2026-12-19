@@ -26,8 +26,13 @@
 //!                                                 commands working in the background
 //!                    {"t":"agent","id":…,"turns":[…],"draft":[…],"working":bool}
 //!                                                 a helper agent, by the id of
-//!                                                 the call that started it
+//!                                                 the call that started it; it
+//!                                                 has its last steps, and "omitted"
+//!                                                 is how many come before them
+//!                                    {"t":"agent_range","id":…,"from":N,"parts":[…]}
+//!                                                 steps of a helper the page asked for
 //!   client → server  {"t":"range","from":N,"to":N}   turns the page does not have
+//!                    {"t":"agent_range","id":…,"from":N,"to":N}   earlier steps of a helper
 //!                    {"t":"tool","id":…}          a call whose long texts were cut
 //!                    {"t":"send","text":…,"files":[path…]}
 //!                    {"t":"choose","index":N}   pick an option (tick it, when several)
@@ -127,6 +132,12 @@ enum Command {
     LoginCancel,
     /// Turns the page does not have: from the first to before the last.
     Range {
+        from: usize,
+        to: usize,
+    },
+    /// Steps of a helper that the page does not have: from the first to before the last.
+    AgentRange {
+        id: String,
         from: usize,
         to: usize,
     },
@@ -318,6 +329,9 @@ fn answer(session: &Session, command: &Command) -> Option<String> {
         Command::Range { from, to } => {
             Some(session.read(|state| range_json(state, *from, *to).to_string()))
         }
+        Command::AgentRange { id, from, to } => {
+            Some(session.read(|state| agent_range_json(state, id, *from, *to).to_string()))
+        }
         Command::Tool { id } => Some(session.read(|state| tool_json(state, id).to_string())),
         _ => None,
     }
@@ -332,6 +346,15 @@ pub(super) fn range_json(state: &State, from: usize, to: usize) -> Value {
         "t": "range", "from": from, "total": total,
         "turns": state.turns[from..to].iter().map(Turn::limited).collect::<Vec<_>>(),
     })
+}
+
+/// The steps of a helper from `from`, as [`range_json`] does for the turns.
+pub(super) fn agent_range_json(state: &State, id: &str, from: usize, to: usize) -> Value {
+    let (from, parts) = state
+        .helpers
+        .get(id)
+        .map_or((from, Vec::new()), |helper| helper.steps(from, to));
+    json!({"t": "agent_range", "id": id, "from": from, "parts": parts})
 }
 
 pub(super) fn tool_json(state: &State, id: &str) -> Value {
@@ -528,7 +551,10 @@ async fn run(app: &Arc<App>, session: &Session, id: &str, command: Command) -> R
         Command::LoginCancel => session.login_answer(State::login_cancel).await,
         Command::Interrupt => session.interrupt().await,
         // Answered before it gets here.
-        Command::Range { .. } | Command::Tool { .. } | Command::Unsupported => Ok(()),
+        Command::Range { .. }
+        | Command::AgentRange { .. }
+        | Command::Tool { .. }
+        | Command::Unsupported => Ok(()),
     }
 }
 

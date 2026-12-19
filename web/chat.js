@@ -79,6 +79,20 @@
 
     // ------------------------------------------------------------- DOM
     const feed = element("div", { class: "chat-feed", role: "log", "aria-live": "polite" });
+    // The text of an answer arrives in many small pieces, from the agent and from
+    // its helpers: they are drawn together, once for each frame.
+    let feedFrame = 0;
+    // A helper is sent by its last steps. What a person scrolled up to is kept
+    // here, apart from the helpers, which are compared as a whole at each drawing.
+    const agentEarlier = new Map(); // id of the helper -> { lo, parts }: the steps from `lo` up to its last ones
+    const askingSteps = new Set();  // helpers whose earlier steps are being fetched
+    const STEP_CHUNK = 30;
+    let stepsPrepended = false;     // the next drawing of the drawer put steps above what is read
+    /** The steps of a helper as the page has them now (what the server sent). */
+    const stepsOf = (agent) => (agent.draft.length ? agent.draft : agent.turns[1]?.parts) || [];
+    function renderFeedSoon() {
+      feedFrame ||= requestAnimationFrame(() => { feedFrame = 0; renderFeed(); });
+    }
     // Shown once the person scrolled away from the end: the way back to the live edge.
     const jump = element("button", { type: "button", class: "chat-jump", hidden: true, title: "Back to the latest message", "aria-label": "Back to the latest message",
       onclick: () => { following = true; feed.scrollTop = feed.scrollHeight; updateJump(); } }, svg("down"), "Latest");
@@ -226,6 +240,8 @@
       switch (message.t) {
         case "state":
           resetWindow(message);
+          agentEarlier.clear();
+          askingSteps.clear();
           Object.assign(conversation, { pending: null, draft: message.draft || [], working: message.working, model: message.model, notice: message.notice, agents: message.agents || {} });
           Object.assign(conversation, { ready: !!message.ready, usage: message.usage || null, commands: message.commands || [], auth: message.auth || null, menu: message.menu || null, modes: message.modes || null, options: message.options || [], terminals: message.terminals || [] });
           renderFeed();
@@ -245,17 +261,38 @@
         case "tool":
           if (message.tool) { fullTools.set(message.id, message.tool); fullRev++; renderFeed(); }
           break;
-        case "agent":
-          conversation.agents[message.id] = { turns: message.turns, draft: message.draft || [], working: message.working, agent_id: message.agent_id, title: message.title, background: message.background, cancelable: message.cancelable };
+        case "agent": {
+          const before = conversation.agents[message.id];
+          const held = agentEarlier.get(message.id);
+          // The window of its last steps moved on: what left it is kept, so what was
+          // scrolled up to stays one piece.
+          if (held && before && held.lo + held.parts.length === before.omitted && (message.omitted || 0) > before.omitted)
+            held.parts.push(...stepsOf(before).slice(0, message.omitted - before.omitted));
+          conversation.agents[message.id] = { turns: message.turns, draft: message.draft || [], working: message.working, agent_id: message.agent_id, title: message.title, background: message.background, cancelable: message.cancelable, omitted: message.omitted || 0 };
+          renderFeedSoon();
+          break;
+        }
+        case "agent_range": {
+          askingSteps.delete(message.id);
+          const agent = conversation.agents[message.id];
+          if (!agent) break;
+          const held = agentEarlier.get(message.id);
+          const start = held ? held.lo : agent.omitted;
+          // Only steps that join what is held, with nothing missing between.
+          if (message.from > start || message.from + message.parts.length < start) break;
+          const take = message.parts.slice(0, start - message.from);
+          agentEarlier.set(message.id, { lo: message.from, parts: take.concat(held ? held.parts : []) });
+          stepsPrepended = true;
           renderFeed();
           break;
+        }
         case "agent_draft":
           if (conversation.agents[message.id]) conversation.agents[message.id].draft = message.parts;
-          renderFeed();
+          renderFeedSoon();
           break;
         case "draft":
           conversation.draft = message.parts;
-          renderFeed();
+          renderFeedSoon();
           break;
         case "working":
           conversation.working = message.value;
@@ -604,7 +641,8 @@
       const fresh = shownKey !== view || !head || !old;
       const headNow = JSON.stringify([task.key, task.title, task.running, task.cancelable, viewFrom]);
       const agent = task.kind === "agent" ? conversation.agents[task.id] : null;
-      const bodyNow = task.kind === "agent" ? JSON.stringify(agent || null) : String(task.command?.output || "");
+      const earlierNow = agentEarlier.get(task.id);
+      const bodyNow = task.kind === "agent" ? JSON.stringify(agent || null) + (earlierNow ? `${earlierNow.lo}:${earlierNow.parts.length}` : "") : String(task.command?.output || "");
       const newHead = () => element("div", { class: "detail-head" },
         // Opened from a bar, there is no list behind it: only the cross.
         viewFrom === "list" ? element("button", { type: "button", class: "detail-back", onclick: backToList, title: "Back to the list (Esc)" }, svg("chev"), "Back") : null,
@@ -615,11 +653,15 @@
         closeButton());
       const newBody = () => {
         let content;
-        if (task.kind === "agent") content = agent ? agentBody({ summary: task.title }, { id: task.id, agent }) : element("p", { class: "muted" }, "This agent is no longer available.");
+        if (task.kind === "agent") content = agent ? agentBody({ summary: task.title }, { id: task.id, agent }, { scrollable: true }) : element("p", { class: "muted" }, "This agent is no longer available.");
         else content = element("div", { class: "agent" }, element("pre", { class: "code out" }, element("code", {}, clip(task.command?.output || "No output yet."))));
-        return element("div", { class: "detail-body" }, element("div", { class: "detail-column" }, content));
+        const body = element("div", { class: "detail-body" }, element("div", { class: "detail-column" }, content));
+        // Scrolling up to the top of a helper asks for the steps before.
+        if (task.kind === "agent") body.addEventListener("scroll", () => { if (body.scrollTop < 120) loadEarlierSteps(task.id); }, { passive: true });
+        return body;
       };
       if (fresh) {
+        stepsPrepended = false;
         const body = newBody();
         drawer.replaceChildren(newHead(), body);
         body.scrollTop = body.scrollHeight;
@@ -628,11 +670,15 @@
         if (headNow !== headSignature) head.replaceWith(newHead());
         if (bodyNow !== bodySignature) {
           const nearBottom = old.scrollHeight - old.scrollTop - old.clientHeight < 80;
+          const was = { top: old.scrollTop, height: old.scrollHeight };
           const restore = preserveControls(drawer);
           const body = newBody();
           old.replaceWith(body);
           restore();
+          // What is read stays where it is: steps put above push it down by their height.
           if (nearBottom) body.scrollTop = body.scrollHeight;
+          else body.scrollTop = was.top + (stepsPrepended ? body.scrollHeight - was.height : 0);
+          stepsPrepended = false;
         }
       }
       headSignature = headNow;
@@ -654,6 +700,13 @@
     document.addEventListener("keydown", onEscape);
     // A tap on the conversation closes the drawer.
     feed.addEventListener("click", () => { if (drawerOpen) closeDrawer(); });
+    // The frame and the title bar of the window put it away, as its cross does; what is
+    // in the bar (the way back, the stop button, the cross) keeps its own action.
+    drawer.addEventListener("click", (event) => {
+      if (!drawerOpen) return;
+      const bar = event.target.closest(".detail-head");
+      if (event.target === drawer || (bar && !event.target.closest("button, a, input, select"))) closeDrawer();
+    });
 
     /** Whether the list under the conversation shows this call. */
     function inBackgroundList(tool) {
@@ -662,8 +715,27 @@
       return !!helper && helper.working && !!helper.background;
     }
 
-    function agentBody(tool, { id, agent }) {
+    /** Asks for the steps before the ones the page has, of a helper. */
+    function loadEarlierSteps(id) {
+      const agent = conversation.agents[id];
+      if (!agent || askingSteps.has(id)) return;
+      const start = agentEarlier.get(id)?.lo ?? agent.omitted;
+      if (start <= 0) return;
+      askingSteps.add(id);
+      if (!send({ t: "agent_range", id, from: Math.max(0, start - STEP_CHUNK), to: start })) askingSteps.delete(id);
+    }
+
+    // `scrollable`: the drawer, which loads the earlier steps as it is scrolled up.
+    // In a call of the conversation a helper keeps to its last steps.
+    function agentBody(tool, { id, agent }, { scrollable = false } = {}) {
       const box = element("div", { class: "agent" });
+      const held = scrollable ? agentEarlier.get(id) : null;
+      const start = held ? held.lo : agent.omitted;
+      if (start > 0) {
+        if (scrollable) box.append(element("button", { type: "button", class: "show-all agent-earlier", onclick: () => loadEarlierSteps(id) }, `Load earlier steps (${start})`));
+        else box.append(element("p", { class: "muted agent-omitted" }, `… ${start} earlier steps are not shown`));
+      }
+      if (held) box.append(...partsView(held.parts.slice(0, Math.max(0, agent.omitted - held.lo)).filter((part) => part.type !== "image"), { live: false }));
       // The first message is the prompt, which the call already shows.
       const turns = agent.turns.slice(1);
       const nodes = turns.flatMap((turn) => partsView(turn.parts.filter((part) => part.type !== "image"), { live: false }));
@@ -1113,6 +1185,7 @@
     const evictTimer = setInterval(evict, 5000);
 
     function renderFeed() {
+      if (feedFrame) { cancelAnimationFrame(feedFrame); feedFrame = 0; }
       if (!visible) return;
       const nearBottom = following;
       // What is above the screen changes height as turns come and go: the first

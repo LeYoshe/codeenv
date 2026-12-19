@@ -167,7 +167,7 @@ body.no-sidebar #sidebar, body.no-sidebar #resizer { display: none; }
 /* tree */
 #tree { outline: none; padding: 0 4px; user-select: none; }
 /* The empty part under the files is a place to drop too (into the root). */
-#panel-files .panel-body { display: flex; flex-direction: column; }
+#panel-files:not(.collapsed) .panel-body { display: flex; flex-direction: column; }
 #panel-files #fs-root { flex: none; }
 #panel-files #tree { flex: 1 0 auto; }
 .node {
@@ -217,7 +217,7 @@ body.no-sidebar #sidebar, body.no-sidebar #resizer { display: none; }
 @media (pointer: coarse) {
   .node .row-actions { display: flex; }
   .list .actions { display: flex; }
-  .list .actions > button:not(.more) { display: none; }
+  #term-list .actions > button:not(.more) { display: none; }
   .sr-file .more { display: inline-grid; }
 }
 .list .empty { color: var(--faint); cursor: default; font-size: 12px; }
@@ -530,6 +530,13 @@ body.no-sidebar #rail { display: flex; }
 .editor-status .es-msg { color: var(--green-soft); }
 .editor-status .es-save { height: 20px; padding: 0 8px; font-size: 11.5px; }
 .editor-status .es-save:disabled { opacity: .5; cursor: default; }
+.editor-status .es-revert { height: 20px; padding: 0 8px; font-size: 11.5px; }
+/* A finger: a taller bar, with the two buttons that matter (Revert, Save) large; the details of the file give way. */
+@media (pointer: coarse) {
+  .editor-status { height: 52px; gap: 10px; padding: 0 10px 0 12px; font-size: 13px; }
+  .editor-status .es-meta { display: none; }
+  .editor-status .es-save, .editor-status .es-revert { height: 38px; min-width: 84px; padding: 0 18px; font-size: 15px; border-radius: 8px; }
+}
 .tab.editor-tab .t-state { background: none; width: 14px; height: 14px; color: var(--accent); display: grid; place-items: center; }
 .tab.editor-tab .t-state svg { width: 14px; height: 14px; }
 .tab.editor-tab .t-title { font-style: normal; }
@@ -627,6 +634,7 @@ body.no-sidebar #rail { display: flex; }
 .chat-gap .spinner { width: 12px; height: 12px; border: 2px solid var(--border-strong); border-top-color: var(--yellow); border-radius: 50%; animation: spin .8s linear infinite; }
 .show-all { align-self: flex-start; margin-top: 6px; padding: 4px 10px; border: 1px solid var(--border-strong); border-radius: 8px; background: var(--surface-2); color: var(--text-strong); font-size: 12px; cursor: pointer; }
 .show-all:disabled { opacity: .6; cursor: default; }
+.agent-earlier { display: inline-flex; align-items: center; gap: 8px; }
 .chat-feed > * { max-width: 820px; margin-left: auto; margin-right: auto; }
 .chat-empty { margin-top: 12vh; text-align: center; color: var(--muted); }
 .chat-empty.error { color: var(--red); }
@@ -722,7 +730,7 @@ details[open] > summary > .ci:last-child { transform: rotate(90deg); }
 
 .chat-composer { flex: none; max-width: 820px; width: calc(100% - 32px); margin: 0 auto 14px; padding: 8px; background: var(--surface-2); border: 1px solid var(--border-strong); border-radius: 14px; }
 .chat-composer { position: relative; }
-.chat-signin { flex: none; display: flex; flex-direction: column; gap: 14px; max-width: 820px; width: calc(100% - 32px); margin: 0 auto 10px; padding: 14px 16px; background: linear-gradient(180deg, var(--surface-2), var(--surface)); border: 1px solid var(--border-strong); border-radius: 14px; box-shadow: 0 6px 24px rgba(0, 0, 0, 0.25); }
+.chat-signin { flex: none; max-height: 55%; overflow-y: auto; display: flex; flex-direction: column; gap: 14px; max-width: 820px; width: calc(100% - 32px); margin: 0 auto 10px; padding: 14px 16px; background: linear-gradient(180deg, var(--surface-2), var(--surface)); border: 1px solid var(--border-strong); border-radius: 14px; box-shadow: 0 6px 24px rgba(0, 0, 0, 0.25); }
 .chat-signin[hidden] { display: none; }
 .signin-head { display: flex; align-items: flex-start; gap: 10px; }
 .signin-icon { flex: none; display: grid; place-items: center; width: 32px; height: 32px; border-radius: 50%; background: color-mix(in srgb, var(--accent) 18%, transparent); color: var(--accent); }
@@ -798,7 +806,7 @@ details[open] > summary > .ci:last-child { transform: rotate(90deg); }
 .chat-session-option { max-width: 160px; background: var(--bg); color: var(--text); border: 1px solid var(--border-strong); border-radius: var(--radius); padding: 3px 6px; font-size: 12px; }
 .chat-session-option:disabled { opacity: .6; }
 .chat-session-mode { margin-left: 0; max-width: 45%; background: var(--bg); color: var(--text); border: 1px solid var(--border-strong); border-radius: var(--radius); padding: 3px 8px; font-size: 12px; }
-.chat-usage { padding-left: 12px; color: var(--faint); font-size: calc(11px * var(--chat-zoom, 1.15)); white-space: nowrap; }
+.chat-usage { overflow: hidden; text-overflow: ellipsis; padding-left: 12px; color: var(--faint); font-size: calc(11px * var(--chat-zoom, 1.15)); white-space: nowrap; }
 /* Work in the background: a thin bar above the message box, and a drawer that
    opens from it. Violet is a helper agent, cyan a command. */
 .chat-tray { flex: none; position: relative; max-width: 820px; width: calc(100% - 32px); margin: 0 auto; }
@@ -819,8 +827,8 @@ details[open] > summary > .ci:last-child { transform: rotate(90deg); }
 .kind-terminal .ci:first-child, .detail-kind.kind-terminal { color: var(--cyan); }
 /* In the status line: the cost, then one quiet button for each list. */
 .chat-status-text { display: inline-flex; align-items: center; gap: 8px; min-width: 0; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
-.chat-statusright { flex: none; margin-left: auto; display: inline-flex; align-items: center; gap: 6px; }
-.chat-taskbutton { position: relative; display: inline-flex; align-items: center; justify-content: center; width: 26px; height: 22px; padding: 0; background: transparent; color: var(--muted); border: 1px solid transparent; border-radius: var(--radius); cursor: pointer; }
+.chat-statusright { min-width: 0; margin-left: auto; display: inline-flex; align-items: center; gap: 6px; }
+.chat-taskbutton { flex: none; position: relative; display: inline-flex; align-items: center; justify-content: center; width: 26px; height: 22px; padding: 0; background: transparent; color: var(--muted); border: 1px solid transparent; border-radius: var(--radius); cursor: pointer; }
 .chat-taskbutton[hidden] { display: none; }
 .chat-taskbutton:hover, .chat-taskbutton.on { color: var(--text-strong); background: var(--surface-3); border-color: var(--border-strong); }
 .chat-taskbutton svg { width: 15px; height: 15px; }

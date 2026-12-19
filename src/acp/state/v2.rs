@@ -177,7 +177,6 @@ impl State {
                 Some(Part::Text { text: last }) => last.push_str(&text),
                 _ => turn.parts.push(Part::Text { text }),
             }
-            self.turns_rev += 1;
             if let Some(rev) = self.turn_revs.last_mut() {
                 *rev = self.version;
             }
@@ -267,7 +266,7 @@ impl State {
             && output.text != text
         {
             output.text = text;
-            self.changed_at(&place, tool_id);
+            self.changed_at(&place);
         }
     }
 
@@ -391,7 +390,7 @@ impl State {
             && let Some(Part::Tool(tool)) = self.part_at(&place, id)
         {
             tool.summary = title.to_string();
-            self.changed_at(&place, id);
+            self.changed_at(&place);
         }
     }
 
@@ -422,7 +421,7 @@ impl State {
                 images: Vec::new(),
                 error: failed,
             });
-            self.changed_at(&place, id);
+            self.changed_at(&place);
         }
         self.apply_report(id);
     }
@@ -454,7 +453,7 @@ impl State {
                 && let Some(Part::Tool(tool)) = self.part_at(&place, recipient)
             {
                 tool.input = json!({"description": tool.summary, "prompt": text});
-                self.changed_at(&place, recipient);
+                self.changed_at(&place);
             }
         } else if self.helpers.contains_key(sender) && Some(recipient) == self.session_id.as_deref()
         {

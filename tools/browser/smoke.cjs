@@ -150,6 +150,33 @@ const json = obj => frame(1, JSON.stringify(obj));
   await ui.reload();
   console.log('PASS long machine names fit beside mobile header controls');
 
+  const touch = await quiet(browser, { hasTouch: true, viewport: { width: 390, height: 740 } });
+  touch.on('pageerror', e => errors.push(e.message));
+  await touch.route('**/api/me', async route => {
+    const response = await route.fetch();
+    await route.fulfill({ response, json: { ...await response.json(), port_host_template: 'p-{port}.example.test' } });
+  });
+  await touch.route('**/api/ports', route => route.fulfill({ json: [{ port: 8080, process: 'test' }] }));
+  await touch.goto(url);
+  await touch.locator('#toggle-sidebar').tap();
+  const filesToggle = touch.locator('#panel-files .panel-toggle');
+  await filesToggle.tap();
+  assert.ok(await touch.locator('#panel-files .panel-body').isHidden(), 'collapsing Files hides the tree');
+  await filesToggle.tap();
+  await touch.locator('#ports-refresh').tap();
+  await touch.locator('#port-list .port-num', { hasText: ':8080' }).waitFor();
+  assert.ok(await touch.locator('#port-list [title="Copy link"]').first().isVisible(), 'port actions remain available on touch screens');
+  await touch.locator('.node.file .name', { hasText: /^note.txt$/ }).tap();
+  await touch.locator('.tab.active').evaluate(tab => {
+    const dataTransfer = new DataTransfer();
+    dataTransfer.setData('text/x-codeenv-tab', 'closed-tab');
+    tab.dispatchEvent(new DragEvent('drop', { dataTransfer, bubbles: true }));
+  });
+  await touch.locator('.tab.active .t-menu').tap();
+  await touch.locator('#ctxmenu').waitFor();
+  await touch.close();
+  console.log('PASS touch sidebar, port actions and tab menu');
+
   await ui.locator('.node.file .name', { hasText: /^note.txt$/ }).click();
   await ui.locator('.cm-content').fill('hello edited\n');
   await ui.getByRole('button', { name: /^Save/ }).click();
@@ -258,6 +285,13 @@ const json = obj => frame(1, JSON.stringify(obj));
   await ui.locator('.node.dir .name', { hasText: /^renamed$/ }).waitFor();
   await ui.locator('.node.file .name', { hasText: /^child.txt$/ }).waitFor();
   console.log('PASS renaming an expanded directory keeps its contents visible');
+
+  ui.once('dialog', dialog => dialog.accept());
+  await ui.locator('.node.file', { hasText: 'child.txt' }).dragTo(ui.locator('#fs-root'));
+  await ui.waitForFunction(() => [...document.querySelectorAll('.node.file')].some(row =>
+    row.dataset.path.endsWith('/child.txt') && !row.dataset.path.endsWith('/renamed/child.txt') || row.dataset.path === 'child.txt'));
+  assert.equal(await fs.readFile(path.join(files, 'child.txt'), 'utf8'), 'child\n');
+  console.log('PASS dropping a nested file on the root moves it out of its folder');
 
   await ui.locator('#panel-search .panel-toggle').click();
   await ui.locator('#search-input').fill('content');

@@ -693,6 +693,7 @@
       if (this.dirty === dirty) return;
       this.dirty = dirty;
       this.tab.classList.toggle("dirty", dirty);
+      this.renderStatus();
     }
 
     renderStatus(msg) {
@@ -707,11 +708,13 @@
         element("span", { class: "spacer" }),
         msg ? element("span", { class: "es-msg" }, msg) : null,
         this.readonly ? element("span", { class: "badge" }, "read-only") : null,
-        element("span", {}, `Ln ${line.number}, Col ${head - line.from + 1}`),
-        element("span", {}, indent),
-        element("span", {}, this.eol),
-        element("span", {}, this.lang),
-        element("button", { class: "ghost-btn es-save", disabled: this.readonly || null, onclick: () => this.save() }, this.dirty ? "Save •" : "Save"),
+        element("span", { class: "es-meta" }, `Ln ${line.number}, Col ${head - line.from + 1}`),
+        element("span", { class: "es-meta" }, indent),
+        element("span", { class: "es-meta" }, this.eol),
+        element("span", { class: "es-meta" }, this.lang),
+        // Going back to what is on disk is offered only when there is something to lose.
+        this.dirty && !this.readonly ? element("button", { class: "ghost-btn es-revert", title: "Discard the changes and reload the file", onclick: () => this.reload() }, "Revert") : null,
+        element("button", { class: `${this.dirty ? "primary-btn" : "ghost-btn"} es-save`, disabled: this.readonly || null, onclick: () => this.save() }, this.dirty ? "Save •" : "Save"),
       ];
       this.statusEl.replaceChildren(...parts.filter(Boolean));
       if (msg === "Saved") setTimeout(() => this.renderStatus(), 1500);
@@ -1069,6 +1072,8 @@
   }
 
   function moveTab(from, to, { after = false } = {}) {
+    // Either tab can disappear while a drag is in progress.
+    if (from === to || !state.order.includes(from) || !state.order.includes(to)) return;
     const order = state.order.filter((x) => x !== from);
     order.splice(order.indexOf(to) + (after ? 1 : 0), 0, from);
     state.order = order;
@@ -1081,7 +1086,7 @@
    *  other tabs step aside as it passes them. */
   const tabDrag = { justDropped: false };
   function startTabDrag(down, tab, id) {
-    if (down.target.closest("button, input")) return;
+    if (!down.isPrimary || down.target.closest("button, input")) return;
     const strip = tab.parentElement;
     const startX = down.clientX, startY = down.clientY;
     let lifted = false, timer = null, slot = 0, home = 0, width = 0, spots = [], others = [];
@@ -1091,6 +1096,7 @@
     const pickUp = () => {
       const row = state.order.map((x) => state.views.get(x)?.tab).filter(Boolean);
       home = row.indexOf(tab);
+      if (home < 0 || !tab.isConnected) return finish(false);
       others = row.filter((t) => t !== tab);
       spots = others.map((t) => { const r = t.getBoundingClientRect(); return r.left + r.width / 2; });
       width = tab.getBoundingClientRect().width;
@@ -1102,6 +1108,7 @@
       navigator.vibrate?.(12);
     };
     const onMove = (e) => {
+      if (e.pointerId !== down.pointerId) return;
       if (!lifted) {
         if (Math.hypot(e.clientX - startX, e.clientY - startY) > 10) finish(false);
         return;
@@ -1119,6 +1126,7 @@
       tab.removeEventListener("pointermove", onMove);
       tab.removeEventListener("pointerup", onUp);
       tab.removeEventListener("pointercancel", onCancel);
+      tab.removeEventListener("lostpointercapture", onCancel);
       tab.removeEventListener("touchmove", hold);
       if (!lifted) return;
       lifted = false;
@@ -1133,11 +1141,15 @@
       if (slot < others.length) moveTab(id, others[slot].dataset.id);
       else moveTab(id, others.at(-1).dataset.id, { after: true });
     };
-    const onUp = () => finish(true);
-    const onCancel = () => finish(false);
+    const onUp = (e) => { if (e.pointerId === down.pointerId) finish(true); };
+    const onCancel = (e) => {
+      if (e.type === "lostpointercapture" && e.target !== tab) return;
+      if (e.pointerId === down.pointerId) finish(false);
+    };
     tab.addEventListener("pointermove", onMove);
     tab.addEventListener("pointerup", onUp);
     tab.addEventListener("pointercancel", onCancel);
+    tab.addEventListener("lostpointercapture", onCancel);
     tab.addEventListener("touchmove", hold, { passive: false });
     timer = setTimeout(pickUp, 400);
   }
@@ -3300,18 +3312,19 @@
       return from;
     };
     // Only the root line lights up: the whole tree in blue would look like a selection.
-    const rootMarks = () => [$("#fs-root")];
+    const rootLine = $("#fs-root");
     body.addEventListener("dragover", (e) => {
-      if (!rootDrop(e)) return;
+      const from = rootDrop(e);
+      rootLine.classList.toggle("drop-into", !!from);
+      if (!from) return;
       e.preventDefault();
       e.dataTransfer.dropEffect = "move";
-      for (const el of rootMarks()) el.classList.add("drop-into");
     });
     body.addEventListener("dragleave", (e) => {
-      if (!body.contains(e.relatedTarget)) for (const el of rootMarks()) el.classList.remove("drop-into");
+      if (!body.contains(e.relatedTarget)) rootLine.classList.remove("drop-into");
     });
     body.addEventListener("drop", (e) => {
-      for (const el of rootMarks()) el.classList.remove("drop-into");
+      rootLine.classList.remove("drop-into");
       const from = rootDrop(e);
       if (!from) return;
       e.preventDefault();

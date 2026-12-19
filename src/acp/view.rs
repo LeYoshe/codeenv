@@ -10,14 +10,14 @@
 //!                                                 new
 //!                    {"t":"range","from":N,"turns":[…],"total":N}
 //!                                                 the turns asked for with `range`
-//!                    {"t":"tool","tool":{…}}     a call, whole, asked for with `tool`
+//!                    {"t":"tool","id":…,"tool":{…}|null}     a call, whole, asked for with `tool`
 //!                    {"t":"draft","parts":[…]}   the answer being written
 //!                    {"t":"working","value":bool}
 //!                    {"t":"notice","text":…|null}
 //!                    {"t":"menu","menu":{…}|null}  a permission to give
 //!                    {"t":"usage","usage":{…}}
 //!                    {"t":"commands","commands":[{name,description,hint}]}
-//!                    {"t":"auth","auth":{signed_in,account,methods:[{id,name,description}]}|null}
+//!                    {"t":"auth","auth":{signed_in,account,methods,login,page,code,error}|null}
 //!                    {"t":"title","title":…|null}
 //!                    {"t":"ready","value":bool}  the agent accepts messages
 //!                    {"t":"modes","modes":[{id,name,description}],"mode":id}
@@ -29,7 +29,7 @@
 //!                                                 the call that started it; it
 //!                                                 has its last steps, and "omitted"
 //!                                                 is how many come before them
-//!                                    {"t":"agent_range","id":…,"from":N,"parts":[…]}
+//!                    {"t":"agent_range","id":…,"from":N,"parts":[…]}
 //!                                                 steps of a helper the page asked for
 //!   client → server  {"t":"range","from":N,"to":N}   turns the page does not have
 //!                    {"t":"agent_range","id":…,"from":N,"to":N}   earlier steps of a helper
@@ -42,6 +42,11 @@
 //!                    {"t":"option","id":…,"value":…}  the model, the effort…
 //!                    {"t":"cancel_terminal","id":…}   stop a command in the background
 //!                    {"t":"cancel_agent","id":…}      stop a helper agent
+//!                    {"t":"login","method":…,"secret":…}
+//!                    {"t":"logout"}
+//!                    {"t":"login_page","login":N}
+//!                    {"t":"login_code","login":N,"text":…}
+//!                    {"t":"login_cancel","login":N}
 //!                    {"t":"interrupt"}
 //!
 //! Anyone who can see the terminal can use the view, as with a terminal.
@@ -123,13 +128,18 @@ enum Command {
     /// Sign out (`/logout`).
     Logout,
     /// The person opened the page of a sign-in, or copied its link.
-    LoginPage,
+    LoginPage {
+        login: u64,
+    },
     /// The code the page of a sign-in shows.
     LoginCode {
+        login: u64,
         text: String,
     },
     /// The person gave up signing in.
-    LoginCancel,
+    LoginCancel {
+        login: u64,
+    },
     /// Turns the page does not have: from the first to before the last.
     Range {
         from: usize,
@@ -287,6 +297,7 @@ fn auth_json(state: &State) -> Value {
         return Value::Null;
     }
     json!({
+        "login": state.displayed_login(),
         "error": state.login_error,
         "page": state.page.as_ref().map(|page| json!({
             "url": page.url, "message": page.message, "answered": page.answered,
@@ -542,13 +553,13 @@ async fn run(app: &Arc<App>, session: &Session, id: &str, command: Command) -> R
         Command::Option { id, value } => session.set_option(&id, &value).await,
         Command::Login { method, secret } => session.login(&method, secret.as_deref()).await,
         Command::Logout => session.logout().await,
-        Command::LoginPage => {
+        Command::LoginPage { login } => session.login_answer(login, State::login_page_opened).await,
+        Command::LoginCode { login, text } => {
             session
-                .login_answer(|state| state.login_page_opened())
+                .login_answer(login, |state| state.login_code(&text))
                 .await
         }
-        Command::LoginCode { text } => session.login_answer(|state| state.login_code(&text)).await,
-        Command::LoginCancel => session.login_answer(State::login_cancel).await,
+        Command::LoginCancel { login } => session.login_answer(login, State::login_cancel).await,
         Command::Interrupt => session.interrupt().await,
         // Answered before it gets here.
         Command::Range { .. }

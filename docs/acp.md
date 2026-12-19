@@ -107,21 +107,25 @@ agent allows it.
 ## What it shows
 
 - Messages, reasoning, tool calls with their results, images in both
-  directions, and the agent's task list.
+  directions, and the agent's task list. The page starts with the latest 40
+  turns and loads older turns as you scroll up. Open a tool call and choose
+  **Show everything** to fetch the full text of a long input or result.
 - A permission request is a menu with the options the agent gives, with the
   plan or the change to a file when the agent attaches one. Stop declines it
   and cancels the turn.
 - The questions the agent asks with its question tool, as cards in the
   conversation: pick an option, tick several, or write an answer. The agent
   sends them as a form (`elicitation/create`), which codeenv shows one
-  question at a time and returns whole. Unsupported form fields, such as
-  unrestricted text fields, are cancelled. URL requests are handled separately
-  for sign-in (see below). If codeenv restarts while a question waits, the
+  question at a time and returns whole. A string field without choices accepts
+  free text. Unsupported fields, such as numbers, cancel the form. URL requests
+  are handled separately for sign-in (see below). If codeenv restarts while a question waits, the
   answers given so far are asked again.
 - Helper agents (sub-agents). A helper is a session of its own, announced by
   the agent (`subagent_update`), with its instructions and its report as
   messages between the sessions. The page keeps it under a call in the
-  conversation, with the helper's steps inside, and the report is the result of that call. A helper that
+  conversation. The call shows the latest 30 steps and the final report.
+  To see earlier steps, open the helper in the drawer and scroll up or
+  choose **Load earlier steps**. A helper that
   works in the background is not in the text while it works: it is in the
   list of background work (below), and its call comes back in the text, with
   its report, once it is done.
@@ -147,8 +151,9 @@ agent allows it.
   Choosing an item shows its detail in the drawer, the conversation staying in
   view: a helper's steps, or what a command printed, with a **Stop** button
   when the agent can cancel it (`terminal/cancel`, `session/cancel` for a
-  helper). From a list, **Back** (or Esc) returns to it; opened from a bar, there is
-  no list behind it, so only the cross (or Esc) closes the drawer. Stop and the cross of a line show when it is hovered. The daemon's log
+  helper). **Back** or Esc returns to the list if you started there. Esc
+  closes a detail opened from a bar. You can also close the drawer with
+  the cross or by tapping its header or the conversation. The daemon's log
   keeps what ended, so the lists come back with the page; what you remove with
   the cross is remembered by the browser. The conversation rests (no Working,
   no Stop at the bottom) while they run, and works again when the agent goes on
@@ -210,7 +215,8 @@ agent allows it.
   the code can be given without ever opening the page here. **Cancel** gives
   the sign-in up: it withdraws what the agent asked and cancels the login
   (`$/cancel_request`), and is not an error. What the panel shows comes from
-  the log, so it is the same after a reload and in every tab. Codex's device
+  the log, so it is the same after a reload and in every tab. Starting a new
+  sign-in invalidates the previous form in all tabs. Codex's device
   login puts its code only in its words (`enter this code: ABCD-1234`): the
   panel shows it whole with **Copy code**. Ways that need a callback on the
   machine of the agent (Codex's plain ChatGPT login, `chat-gpt`, which listens
@@ -335,8 +341,8 @@ What a session does, by where it comes from. The protocol is the one of
 - The names of modes, models and efforts (`bypassPermissions`,
   `agent-full-access`, `gpt-5.4`) are the agent's.
 - A command that opens a menu in the agent's own interface has nothing to
-  show here. `/login` is not a command of either adapter: sign in with the bar
-  above the box.
+  show here. When an agent offers sign-in methods, codeenv handles
+  `/login` and `/logout` itself.
 
 **Particular to codeenv, not protocol**
 
@@ -357,8 +363,9 @@ What a session does, by where it comes from. The protocol is the one of
   file access and no terminals of its own. The agent uses its own tools, with the permissions of the
   service's Unix account, like any program started here.
 - A session has no terminal. A command that exists only in an agent's text
-  interface (a slash command that opens a menu, a login) is not available.
-- The log is a plain copy of the conversation, including pictures, in
+  interface, such as a command that opens a terminal menu, is unavailable.
+- The log is a plain copy of the conversation, including images and
+  any sign-in codes exchanged with the agent, in
   `<data_dir>/ptyd.pipes/` (mode `0600`). It grows with the session, and codeenv
   reads all of it when it restarts. It is removed when the session is closed.
 - When the agent stops on its own, the session stays in the list, marked

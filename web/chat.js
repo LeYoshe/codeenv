@@ -214,6 +214,8 @@
         if (ws !== socket) return;
         ws = null;
         conversation.connected = false;
+        // An answer that was on its way will not come: no wheel left turning.
+        askingSteps.clear();
         renderStatus();
         if (visible) retryTimer = setTimeout(connect, Math.min(1000 * 2 ** retry++, 10000));
       };
@@ -259,15 +261,26 @@
           renderFeed();
           break;
         case "tool":
-          if (message.tool) { fullTools.set(message.id, message.tool); fullRev++; renderFeed(); }
+          for (const show of pendingTools.get(message.id) || []) show(message.tool);
+          pendingTools.delete(message.id);
           break;
         case "agent": {
           const before = conversation.agents[message.id];
-          const held = agentEarlier.get(message.id);
+          let held = agentEarlier.get(message.id);
+          if (!held && before && askingSteps.has(message.id)) {
+            held = { lo: before.omitted, parts: [] };
+            agentEarlier.set(message.id, held);
+          }
           // The window of its last steps moved on: what left it is kept, so what was
           // scrolled up to stays one piece.
-          if (held && before && held.lo + held.parts.length === before.omitted && (message.omitted || 0) > before.omitted)
-            held.parts.push(...stepsOf(before).slice(0, message.omitted - before.omitted));
+          if (held && before && message.omitted > before.omitted) {
+            const moved = message.omitted - before.omitted;
+            const previous = stepsOf(before);
+            // A burst can skip an entire window. Keep the load button at the
+            // new boundary instead of joining two unrelated ranges.
+            if (moved > previous.length) agentEarlier.delete(message.id);
+            else held.parts.push(...previous.slice(0, moved));
+          }
           conversation.agents[message.id] = { turns: message.turns, draft: message.draft || [], working: message.working, agent_id: message.agent_id, title: message.title, background: message.background, cancelable: message.cancelable, omitted: message.omitted || 0 };
           renderFeedSoon();
           break;
@@ -275,11 +288,11 @@
         case "agent_range": {
           askingSteps.delete(message.id);
           const agent = conversation.agents[message.id];
-          if (!agent) break;
+          if (!agent) { renderFeedSoon(); break; }
           const held = agentEarlier.get(message.id);
           const start = held ? held.lo : agent.omitted;
           // Only steps that join what is held, with nothing missing between.
-          if (message.from > start || message.from + message.parts.length < start) break;
+          if (message.from > start || message.from + message.parts.length < start) { renderFeedSoon(); break; }
           const take = message.parts.slice(0, start - message.from);
           agentEarlier.set(message.id, { lo: message.from, parts: take.concat(held ? held.parts : []) });
           stepsPrepended = true;
@@ -466,7 +479,7 @@
     }
 
     function diffLines(label, text, cls) {
-      return element("pre", { class: `diff ${cls}` }, ...text.split("\n").slice(0, 80).map((line) => element("span", {}, `${label} ${line}\n`)));
+      return element("pre", { class: `diff ${cls}` }, text.replace(/^/gm, `${label} `));
     }
 
     /** The helper agent a tool call started. The result of the call names it
@@ -642,7 +655,7 @@
       const headNow = JSON.stringify([task.key, task.title, task.running, task.cancelable, viewFrom]);
       const agent = task.kind === "agent" ? conversation.agents[task.id] : null;
       const earlierNow = agentEarlier.get(task.id);
-      const bodyNow = task.kind === "agent" ? JSON.stringify(agent || null) + (earlierNow ? `${earlierNow.lo}:${earlierNow.parts.length}` : "") : String(task.command?.output || "");
+      const bodyNow = task.kind === "agent" ? JSON.stringify(agent || null) + (askingSteps.has(task.id) ? "~" : "") + (earlierNow ? `${earlierNow.lo}:${earlierNow.parts.length}` : "") : String(task.command?.output || "");
       const newHead = () => element("div", { class: "detail-head" },
         // Opened from a bar, there is no list behind it: only the cross.
         viewFrom === "list" ? element("button", { type: "button", class: "detail-back", onclick: backToList, title: "Back to the list (Esc)" }, svg("chev"), "Back") : null,
@@ -723,6 +736,7 @@
       if (start <= 0) return;
       askingSteps.add(id);
       if (!send({ t: "agent_range", id, from: Math.max(0, start - STEP_CHUNK), to: start })) askingSteps.delete(id);
+      else renderPanel(); // the wheel
     }
 
     // `scrollable`: the drawer, which loads the earlier steps as it is scrolled up.
@@ -732,7 +746,10 @@
       const held = scrollable ? agentEarlier.get(id) : null;
       const start = held ? held.lo : agent.omitted;
       if (start > 0) {
-        if (scrollable) box.append(element("button", { type: "button", class: "show-all agent-earlier", onclick: () => loadEarlierSteps(id) }, `Load earlier steps (${start})`));
+        // While the steps come, a wheel turns in place of the label, as in the blank of the conversation.
+        const loading = scrollable && askingSteps.has(id);
+        if (scrollable) box.append(element("button", { type: "button", class: "show-all agent-earlier", disabled: loading || null, onclick: () => loadEarlierSteps(id) },
+          ...(loading ? [spinner(), "Loading earlier steps…"] : [`Load earlier steps (${start})`])));
         else box.append(element("p", { class: "muted agent-omitted" }, `… ${start} earlier steps are not shown`));
       }
       if (held) box.append(...partsView(held.parts.slice(0, Math.max(0, agent.omitted - held.lo)).filter((part) => part.type !== "image"), { live: false }));
@@ -746,7 +763,7 @@
       return box;
     }
 
-    function toolDetail(tool) {
+    function toolDetail(tool, full = false) {
       const box = element("div", { class: "step-detail" });
       const input = tool.input || {};
       if (tool.kind === "shell" && input.command) box.append(element("pre", { class: "code" }, element("code", {}, `$ ${input.command}`)));
@@ -760,16 +777,33 @@
       else if (tool.kind === "plan" && input.plan) box.append(markdown(String(input.plan)));
       else if (tool.kind === "todo" && Array.isArray(input.todos)) box.append(todoList(input.todos));
       else if (tool.kind === "agent" && input.prompt) box.append(element("details", { class: "agent-prompt" }, element("summary", {}, "Instructions"), markdown(String(input.prompt))));
-      else if (!tool.output && tool.kind !== "read") box.append(element("pre", { class: "code" }, element("code", {}, clip(JSON.stringify(input, null, 2)))));
+      else if (full || (!tool.output && tool.kind !== "read")) {
+        const json = JSON.stringify(input, null, 2);
+        box.append(element("pre", { class: "code" }, element("code", {}, full ? json : clip(json))));
+      }
       const helper = agentOf(tool);
       if (helper) box.append(agentBody(tool, helper));
       if (tool.output) {
         for (const image of tool.output.images || []) box.append(picture(image));
-        if (tool.output.text && tool.kind !== "plan") box.append(element("pre", { class: `code out${tool.output.error ? " error" : ""}` }, element("code", {}, fullTools.has(tool.id) ? tool.output.text : clip(tool.output.text))));
+        if (tool.output.text && tool.kind !== "plan") box.append(element("pre", { class: `code out${tool.output.error ? " error" : ""}` }, element("code", {}, full ? tool.output.text : clip(tool.output.text))));
       }
       // The long texts of a call are cut at first: the rest comes when asked.
       if (tool.truncated) {
-        const more = element("button", { type: "button", class: "show-all", onclick: () => { more.disabled = true; more.textContent = "Loading…"; send({ t: "tool", id: tool.id }); } },
+        // Update just this detail. Rebuilding the feed would close folded
+        // groups and would not update the copy inside a helper's drawer.
+        const more = element("button", { type: "button", class: "show-all", onclick: () => {
+          if (!pendingTools.has(tool.id)) {
+            if (!send({ t: "tool", id: tool.id })) return;
+            pendingTools.set(tool.id, []);
+          }
+          more.disabled = true;
+          more.textContent = "Loading…";
+          pendingTools.get(tool.id).push((whole) => {
+            if (!box.isConnected) return;
+            if (whole) box.replaceWith(toolDetail(whole, true));
+            else { more.disabled = false; more.textContent = "Try again"; }
+          });
+        } },
           `Showing the start of ${Math.max(1, Math.round(tool.truncated / 1024))} KB · Show everything`);
         box.append(more);
       }
@@ -799,7 +833,7 @@
       // the step was open until then, and a new key forgets that.
       const background = !!agentOf(tool)?.agent.background;
       const failed = tool.output?.error;
-      const hasDetail = !!(tool.output?.text || tool.output?.images?.length || ["shell", "edit", "write", "plan", "todo", "agent"].includes(tool.kind) || running);
+      const hasDetail = !!(tool.truncated || tool.output?.text || tool.output?.images?.length || ["shell", "edit", "write", "plan", "todo", "agent"].includes(tool.kind) || running);
       const row = element(
         "details",
         { "data-chat-key": `tool:${tool.id}${background ? ":bg" : ""}`, class: `step${running ? " running" : ""}${failed ? " failed" : ""}`, open: tool.kind === "plan" || tool.kind === "todo" || (tool.kind === "agent" && running && !agentOf(tool)?.agent.background) || undefined },
@@ -924,8 +958,7 @@
         // conversation, not in the text. Its call comes back here with its
         // report once it is done.
         if (part.type === "tool" && inBackgroundList(part)) continue;
-        // A call whose long texts were cut is shown whole once it was fetched.
-        if (part.type === "tool") { tools.push(fullTools.get(part.id) || part); continue; }
+        if (part.type === "tool") { tools.push(part); continue; }
         flush();
         if (part.type === "text") nodes.push(markdown(part.text));
         else if (part.type === "thinking") nodes.push(element("details", { class: "thinking" }, element("summary", {}, svg("think"), "Thinking", svg("chev")), element("div", { class: "thinking-body" }, markdown(part.text))));
@@ -1007,11 +1040,10 @@
     function cachedTurnViews(turn, index) {
       const hasAgent = turn.parts.some((part) => part.type === "tool" && part.kind === "agent");
       const hasQuestion = turn.parts.some((part) => part.type === "question");
-      const hasCut = turn.parts.some((part) => part.type === "tool" && part.truncated);
       // What else a turn is drawn from: the helpers it shows, the commands that
-      // hide their call, the form of a question, the calls fetched whole.
+      // hide their call, the form of a question.
       const signature = JSON.stringify(turn) + JSON.stringify((conversation.terminals || []).map((command) => [command.tool, command.listed]))
-        + (hasAgent ? JSON.stringify(conversation.agents) : "") + (hasQuestion ? JSON.stringify(conversation.menu) : "") + (hasCut ? fullRev : "");
+        + (hasAgent ? JSON.stringify(conversation.agents) : "") + (hasQuestion ? JSON.stringify(conversation.menu) : "");
       const hit = turnCache.get(index);
       if (hit?.signature === signature) return hit.nodes;
       const nodes = turnViews(turn);
@@ -1044,8 +1076,7 @@
     const seenAt = new Map();  // when a turn was last near the screen
     const asked = new Set();   // chunks being fetched, by their first turn
     const gaps = new Map();    // the blank nodes, by the range they stand for
-    const fullTools = new Map(); // calls fetched whole, by id
-    let fullRev = 0;
+    const pendingTools = new Map(); // open details waiting for a full call, by id
 
     const isEmpty = () => !total && !conversation.pending && !conversation.draft.length;
 
@@ -1055,6 +1086,7 @@
       heights.clear();
       seenAt.clear();
       asked.clear();
+      pendingTools.clear();
       turnCache.clear();
       total = message.total ?? message.turns.length;
       const first = message.first ?? 0;
@@ -1073,7 +1105,8 @@
 
     function takeRange(message) {
       asked.delete(message.from);
-      total = Math.max(total, message.total);
+      // Only a snapshot or a turns update advances the live end. A range
+      // can arrive before the update that announces the newest turns.
       message.turns.forEach((turn, offset) => {
         const index = message.from + offset;
         if (!loaded.has(index)) { loaded.set(index, turn); seenAt.set(index, Date.now()); }
@@ -1096,7 +1129,8 @@
       node.dataset.from = String(from);
       node.dataset.to = String(to);
       let height = 0;
-      for (let index = from; index < to; index++) height += heights.get(index) ?? averageHeight();
+      const estimate = averageHeight();
+      for (let index = from; index < to; index++) height += heights.get(index) ?? estimate;
       node.style.height = `${Math.round(height)}px`;
       const loading = [...asked].some((start) => start >= from && start < to);
       node.classList.toggle("loading", loading);
@@ -1137,9 +1171,12 @@
 
     /** The first turn on screen, to keep where it is when what is above changes. */
     function anchorTurn() {
-      const top = feed.getBoundingClientRect().top;
+      const view = feed.getBoundingClientRect();
       for (const child of feed.children) {
-        if (child.dataset.turn !== undefined && child.getBoundingClientRect().bottom > top + 1) return child;
+        if (child.dataset.turn === undefined) continue;
+        const box = child.getBoundingClientRect();
+        if (box.top >= view.bottom) break;
+        if (box.bottom > view.top + 1) return child;
       }
       return null;
     }
@@ -1432,6 +1469,7 @@
     let secretFor = null;
     let secretText = "";
     let codeText = "";
+    let codeLogin = null;
     // `/login` offers the ways again to someone who is signed in, until they
     // close the panel or what they started is done.
     let loginAsked = false;
@@ -1440,10 +1478,9 @@
 
     /** The link of a page, to select and to copy: it may have to be opened on another device. */
     function linkField(url, used) {
-      const field = element("input", { class: "link-field", type: "text", readonly: true, value: url, "aria-label": "Link of the page", onfocus: (event) => event.target.select() });
+      const field = element("input", { class: "link-field", type: "text", readonly: true, value: url, oncopy: used, "aria-label": "Link of the page", onfocus: (event) => event.target.select() });
       const copy = element("button", { type: "button", class: "signin-btn", onclick: async () => {
-        used?.();
-        try { await navigator.clipboard.writeText(url); toast("Link copied", "ok"); }
+        try { await navigator.clipboard.writeText(url); used?.(); toast("Link copied", "ok"); }
         // Not allowed on a page that is not secure: the link is there to select.
         catch { field.focus(); toast("Could not copy: the link is selected, copy it yourself", "error"); }
       } }, svg("copy"), "Copy link");
@@ -1452,15 +1489,14 @@
     const signInStep = (number, ...content) => element("li", { class: "signin-step" }, element("span", { class: "step-n" }, String(number)), element("div", { class: "step-body" }, ...content.filter(Boolean)));
 
     /** The steps of a sign-in on a page: open it (or copy its link), then give the code it shows. */
-    function pageSteps(page, code) {
+    function pageSteps(page, code, login) {
       // Opening the page or copying its link both answer the agent's request.
-      const used = () => { if (page && !page.answered) send({ t: "login_page" }); };
+      const used = () => { if (page && !page.answered) send({ t: "login_page", login }); };
       const link = page && linkField(page.url, used);
       // A code to type on the page (Codex's device login) is shown whole, to copy.
       const userCode = page?.user_code ? element("div", { class: "user-code" },
         element("code", {}, page.user_code),
         element("button", { type: "button", class: "signin-btn", onclick: async () => {
-          used();
           try { await navigator.clipboard.writeText(page.user_code); toast("Code copied", "ok"); }
           catch { toast("Could not copy: select the code and copy it yourself", "error"); }
         } }, svg("copy"), "Copy code")) : null;
@@ -1472,7 +1508,7 @@
           link.copy),
         link.field)] : [];
       if (code) {
-        const submit = (event) => { event.preventDefault(); if (codeText.trim() && send({ t: "login_code", text: codeText })) codeText = ""; };
+        const submit = (event) => { event.preventDefault(); if (codeText.trim() && send({ t: "login_code", login, text: codeText })) codeText = ""; };
         steps.push(signInStep(page ? 2 : 1,
           element("div", { class: "step-text" }, code.message || "Paste the code the page shows."),
           element("form", { class: "signin-code", onsubmit: submit },
@@ -1488,25 +1524,27 @@
       const auth = conversation.auth;
       const page = auth?.page;
       const code = auth?.code;
+      if (!code || codeLogin !== auth.login) codeText = "";
+      codeLogin = auth?.login;
       if (hadLoginPrompt && !page && !code) loginAsked = false;
       hadLoginPrompt = !!(page || code);
       const asked = loginAsked && auth?.signed_in;
       const methods = (auth && (!auth.signed_in || asked) ? auth.methods : []).filter((method) => onThisMachine || !LOCAL_ONLY_LOGINS.has(method.id));
       signIn.hidden = !methods.length && !page && !code && !auth?.error;
-      if (signIn.hidden) { signIn.replaceChildren(); shownAuth = ""; return; }
+      if (signIn.hidden) { secretFor = null; secretText = ""; signIn.replaceChildren(); shownAuth = ""; return; }
       // The panel is drawn again only when something changed: a field being
       // typed in keeps its focus while the conversation goes on.
       const drawn = JSON.stringify([auth, asked, secretFor]);
       if (drawn === shownAuth) return;
       shownAuth = drawn;
       const key = secretFor && methods.find((method) => method.id === secretFor);
-      const submitKey = () => { if (secretText) { send({ t: "login", method: key.id, secret: secretText }); secretFor = null; secretText = ""; renderAuth(); } };
+      const submitKey = () => { if (secretText && send({ t: "login", method: key.id, secret: secretText })) { secretFor = null; secretText = ""; renderAuth(); } };
       const subtitle = page || code ? "Follow the steps, the agent waits for you."
         : asked ? `Signed in${auth.account ? ` as ${auth.account}` : ""}. Choose a way to sign in again.`
         : "The agent is not signed in. Choose a way to sign in.";
       const choose = (method) => {
         if (method.secret) { secretFor = method.id; secretText = ""; renderAuth(); signIn.querySelector(".signin-key input")?.focus(); }
-        else send({ t: "login", method: method.id });
+        else if (send({ t: "login", method: method.id })) { secretFor = null; secretText = ""; renderAuth(); }
       };
       signIn.replaceChildren(...[
         element("div", { class: "signin-head" },
@@ -1515,13 +1553,13 @@
           asked && !page && !code ? element("button", { type: "button", class: "signin-x", title: "Close", "aria-label": "Close", onclick: () => { loginAsked = false; renderAuth(); } }, svg("x")) : null].filter(Boolean)),
         auth?.error ? element("div", { class: "signin-error" }, svg("warn"), `Signing in failed: ${auth.error}`) : null,
         page || code
-          ? element("ol", { class: "signin-steps" }, ...pageSteps(page, code))
+          ? element("ol", { class: "signin-steps" }, ...pageSteps(page, code, auth.login))
           : element("div", { class: "signin-methods" }, ...methods.map((method) => element("button", { type: "button", class: "signin-method", onclick: () => choose(method) },
               ...[element("b", {}, method.name || method.id), method.description ? element("span", {}, method.description) : null].filter(Boolean)))),
         key ? element("form", { class: "signin-key", onsubmit: (e) => { e.preventDefault(); submitKey(); } },
           element("input", { type: "password", autocomplete: "off", spellcheck: "false", placeholder: `${key.name || key.id}`, "aria-label": key.name || key.id, value: secretText, oninput: (e) => { secretText = e.target.value; } }),
           element("button", { type: "submit", class: "signin-btn primary" }, "Sign in")) : null,
-        page || code ? element("div", { class: "signin-foot" }, element("button", { type: "button", class: "signin-btn quiet", onclick: () => send({ t: "login_cancel" }) }, "Cancel")) : null,
+        auth?.login != null ? element("div", { class: "signin-foot" }, element("button", { type: "button", class: "signin-btn quiet", onclick: () => send({ t: "login_cancel", login: auth.login }) }, "Cancel")) : null,
       ].filter(Boolean));
     }
 

@@ -16,25 +16,32 @@ particular version belongs here.
   values), which is answered in words.
 - `/login` and `/logout` in the conversation of an agent that has ways to sign
   in: the first offers them again, the second sends `auth/logout`.
+- The helper drawer loads earlier steps on demand, starting with the latest 30.
+- The editor offers **Revert** when a file has unsaved changes. On touch screens its
+  bar and its Save and Revert buttons are larger.
+- On touch screens, hold a tab to move it or tap its menu to see its actions.
+  Drag a nested file onto the root of the file tree to move it there.
 
 ### Fixed
 
 - Session questions stay separate from sign-in forms, including while a login
   is pending. A late cancellation of an older login preserves the current form.
 - Login code forms work without an accompanying page, and retain the entered
-  code when the connection is unavailable.
+  code when the connection is unavailable. Starting a new sign-in discards
+  the previous code and prevents stale tabs from answering the new request.
+- Expanding a tool call shows the entire file, including in the helper drawer.
+  New results stay visible when older history loads.
 
 ### Changed
 
-- A conversation is no longer sent whole. The page has the last 40 turns and
-  fetches what is above while the person scrolls up, a turn that changes is sent
-  alone, what is far from the screen is let go after a while, and the long
-  texts of a call (a written file, a command's output) are cut until the person
-  asks for them. On a session of 213 turns, the message that opens the page goes
-  from 2.2 MB to 0.2 MB. The content of a step is drawn when it is opened. The
-  messages of the page and of the server change (`turns` carries the changes,
-  `state` has `first` and `total`, and there are `range` and `tool`), so a page
-  loaded before the upgrade must be reloaded.
+- Conversations open with the latest 40 turns. The browser loads older turns
+  as you scroll up and releases distant turns after a delay. It requests long
+  tool inputs and results when you expand the preview. In a session with 213
+  turns, the initial message shrank from 2.2 MB to 0.2 MB.
+- **Reload open tabs after upgrading.** The server sends incremental updates
+  in `turns` and includes `first` and `total` in `state`. The browser requests
+  details with `range`, `agent_range` and `tool`, and includes the login request
+  ID when answering a sign-in prompt.
 - An agent that opens a session without a login (Claude's adapter) keeps what it
   said about its login: the sign-in bar stays until it says it is signed in.
   Before, opening the session marked it as signed in.

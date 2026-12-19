@@ -296,9 +296,19 @@ impl Session {
         }
     }
 
-    /// What the person does about a sign-in: the answers it makes to the agent.
-    pub async fn login_answer(&self, answer: impl FnOnce(&mut State) -> Vec<Value>) -> Result<()> {
-        let messages = answer(&mut self.state.lock().unwrap());
+    /// A delayed click in another tab must not answer a replacement login.
+    pub async fn login_answer(
+        &self,
+        login: u64,
+        answer: impl FnOnce(&mut State) -> Vec<Value>,
+    ) -> Result<()> {
+        let messages = {
+            let mut state = self.state.lock().unwrap();
+            if state.displayed_login() != Some(login) {
+                anyhow::bail!("This sign-in request has expired");
+            }
+            answer(&mut state)
+        };
         self.send(messages).await
     }
 

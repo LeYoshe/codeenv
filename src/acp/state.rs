@@ -618,7 +618,7 @@ impl Elicitation {
         Some(self.settle(&field.key, json!(value)).into_iter().collect())
     }
 
-    /// The person wrote an answer where the menu offers `Other`.
+    /// Free text, either a field of its own or an alternative to the choices.
     fn other(&mut self, index: usize, text: &str) -> Option<Vec<Value>> {
         let field = self.fields.get(self.current)?.clone();
         if field.text {
@@ -783,11 +783,9 @@ pub struct State {
     pub mode: Option<String>,
     /// Bumped by every record, so a view knows something changed.
     pub version: u64,
-    /// Bumped when `turns` changes, so a view sends them only then.
-    pub turns_rev: u64,
     /// The version of the state at the last change of each turn, so a view
     /// sends only the turns that changed.
-    pub turn_revs: Vec<u64>,
+    turn_revs: Vec<u64>,
     next_id: u64,
     sent: HashMap<u64, Sent>,
     /// Requests of the agent we do not serve; each gets an error reply.
@@ -863,7 +861,6 @@ impl Default for State {
             modes: Vec::new(),
             mode: None,
             version: 0,
-            turns_rev: 0,
             turn_revs: Vec::new(),
             next_id: 1,
             sent: HashMap::new(),
@@ -1018,7 +1015,8 @@ impl State {
 
     /// The agent's answer to one of our requests.
     fn answered(&mut self, id: &Value, message: &Value) {
-        let Some(kind) = id.as_u64().and_then(|id| self.sent.remove(&id)) else {
+        let Some(id) = id.as_u64() else { return };
+        let Some(kind) = self.sent.remove(&id) else {
             return;
         };
         let failure = message.get("error").map(error_text);
@@ -1083,14 +1081,14 @@ impl State {
                     // Signed in before the session: it opens now.
                     self.authenticated = true;
                     self.notice = None;
-                    self.end_login(id.as_u64().unwrap());
+                    self.end_login(id);
                     self.login_error = None;
                     self.phase = Phase::NeedSession;
                 }
                 None => {}
                 // The person gave up: not an error.
                 Some(_) if message["error"]["code"] == -32800 => {
-                    self.end_login(id.as_u64().unwrap());
+                    self.end_login(id);
                     if self.phase == Phase::Authenticating
                         && !self.sent.values().any(|kind| *kind == Sent::Login)
                     {
@@ -1100,10 +1098,10 @@ impl State {
                 // A login that ends once the session is open (signed in
                 // elsewhere, or the person cancelled the page) is not news.
                 Some(_) if !self.signed_out() => {
-                    self.end_login(id.as_u64().unwrap());
+                    self.end_login(id);
                 }
                 Some(text) => {
-                    self.end_login(id.as_u64().unwrap());
+                    self.end_login(id);
                     // Another login may still be waiting for the person.
                     if self.sent.values().any(|kind| *kind == Sent::Login) {
                         return;
@@ -1443,6 +1441,14 @@ impl State {
                             known.agent && known.id == str_of(&message["params"], "methodId")
                         }) =>
                     {
+                        // A retry can start in another tab before the first
+                        // login finishes. Never pair its page with the old form.
+                        if let Some(page) = self.page.take().filter(|page| !page.answered) {
+                            self.cancel.push(page.request);
+                        }
+                        if let Some(code) = self.code.take() {
+                            self.cancel.push(code.request);
+                        }
                         self.sent.insert(number, Sent::Login);
                         self.login_error = None;
                         if self.phase == Phase::SignedOut {
@@ -1514,7 +1520,9 @@ impl State {
                 }
                 if let Some(form) = self.elicitation.as_ref().filter(|form| &form.request == id) {
                     // The log tells it, so it is still there after a restart.
-                    if let (Some(url), true) = (&form.url, message["result"]["action"] == "accept")
+                    if let Some(url) = &form.url
+                        && *action == "accept"
+                        && self.displayed_login().is_none()
                     {
                         self.page = Some(Page {
                             login: None,
@@ -1568,7 +1576,6 @@ impl State {
     fn push_turn(&mut self, turn: Turn) {
         self.turns.push(turn);
         self.turn_revs.push(self.version);
-        self.turns_rev += 1;
     }
 
     /// The turns that changed after `version`, with their positions.
@@ -1697,7 +1704,7 @@ impl State {
             && output.text != report
         {
             output.text = report;
-            self.changed_at(&place, id);
+            self.changed_at(&place);
         }
     }
 
@@ -1740,8 +1747,12 @@ impl State {
             return Some(Place::Draft);
         }
         // In an earlier turn if a message of the person moved the draft there.
-        if self.turns.iter().any(|turn| turn.parts.iter().any(is_call)) {
-            return Some(Place::Turns);
+        if let Some(index) = self
+            .turns
+            .iter()
+            .rposition(|turn| turn.parts.iter().any(is_call))
+        {
+            return Some(Place::Turn(index));
         }
         self.helpers
             .keys()
@@ -1757,12 +1768,7 @@ impl State {
         };
         match place {
             Place::Draft => self.draft.iter_mut().rev().find(is_call),
-            Place::Turns => self
-                .turns
-                .iter_mut()
-                .rev()
-                .flat_map(|turn| turn.parts.iter_mut().rev())
-                .find(is_call),
+            Place::Turn(index) => self.turns[*index].parts.iter_mut().rev().find(is_call),
             Place::Helper(key) => self
                 .helpers
                 .get_mut(key)?
@@ -1774,26 +1780,11 @@ impl State {
     }
 
     /// Tells the views that a part changed where it is.
-    fn changed_at(&mut self, place: &Place, id: &str) {
+    fn changed_at(&mut self, place: &Place) {
         let version = self.version;
         match place {
             Place::Draft => {}
-            Place::Turns => {
-                self.turns_rev += 1;
-                // The turn that holds the call, the latest one when several do.
-                let holds = |part: &Part| match part {
-                    Part::Tool(tool) => tool.id == id,
-                    Part::Question(question) => question.id == id,
-                    _ => false,
-                };
-                if let Some(index) = self
-                    .turns
-                    .iter()
-                    .rposition(|turn| turn.parts.iter().any(holds))
-                {
-                    self.turn_revs[index] = version;
-                }
-            }
+            Place::Turn(index) => self.turn_revs[*index] = version,
             Place::Helper(key) => {
                 if let Some(helper) = self.helpers.get_mut(key) {
                     helper.rev = version;
@@ -1810,7 +1801,7 @@ impl State {
         if let Some(part) = self.part_at(&place, id) {
             change_tool(part, update, media);
         }
-        self.changed_at(&place, id);
+        self.changed_at(&place);
     }
 
     fn set_plan_entries(&mut self, entries: &Value) {
@@ -2044,6 +2035,13 @@ impl State {
         }
     }
 
+    pub fn displayed_login(&self) -> Option<u64> {
+        self.code
+            .as_ref()
+            .map(|code| code.login)
+            .or_else(|| self.page.as_ref().and_then(|page| page.login))
+    }
+
     /// Session questions stay in the menu even while a login is pending.
     fn sign_in_request(&self, params: &Value) -> Option<u64> {
         if !params["sessionId"].is_null() {
@@ -2063,6 +2061,14 @@ impl State {
     /// A page or a code the agent asks for while the person signs in. Anything
     /// else goes to the menu.
     fn sign_in_prompt(&mut self, id: &Value, params: &Value, login: u64) -> bool {
+        if self
+            .sent
+            .iter()
+            .any(|(&id, kind)| id > login && *kind == Sent::Login)
+        {
+            self.cancel.push(id.clone());
+            return true;
+        }
         match params["mode"].as_str() {
             Some("url") => {
                 let Some(url) = params["url"]
@@ -2299,7 +2305,7 @@ impl State {
 /// in the work of a helper agent.
 enum Place {
     Draft,
-    Turns,
+    Turn(usize),
     Helper(String),
 }
 
@@ -2781,6 +2787,29 @@ mod tests {
         feed(&mut state, &media, &[out(replies[0].clone())]);
         assert!(state.menu().is_none());
         assert!(state.page.as_ref().unwrap().answered);
+    }
+
+    #[test]
+    fn a_new_login_page_cannot_submit_the_previous_code_form() {
+        let (mut state, media) = signing_in_state();
+        feed(
+            &mut state,
+            &media,
+            &[incoming(page_request()), incoming(code_request())],
+        );
+        let login = state.login("device", None).unwrap();
+        let mut page = page_request();
+        page["id"] = json!(10);
+        page["params"]["requestId"] = login["id"].clone();
+        feed(&mut state, &media, &[out(login), incoming(page)]);
+        assert!(state.login_code("previous code").is_empty());
+        assert_eq!(state.page.as_ref().unwrap().request, 10);
+        assert!(state.code.is_none());
+        let due = state.take_due("/work", "1", "", &Opening::New);
+        assert!(
+            due.iter()
+                .any(|message| message["id"] == 1 && message["result"]["action"] == "cancel")
+        );
     }
 
     #[test]

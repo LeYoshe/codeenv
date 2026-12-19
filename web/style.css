@@ -162,8 +162,14 @@ body.no-sidebar #sidebar, body.no-sidebar #resizer { display: none; }
   white-space: nowrap; overflow: hidden; text-overflow: ellipsis; direction: rtl; text-align: left;
 }
 
+#fs-root.drop-into { background: rgba(56, 139, 253, .22); box-shadow: inset 0 0 0 1px var(--accent); }
+
 /* tree */
 #tree { outline: none; padding: 0 4px; user-select: none; }
+/* The empty part under the files is a place to drop too (into the root). */
+#panel-files .panel-body { display: flex; flex-direction: column; }
+#panel-files #fs-root { flex: none; }
+#panel-files #tree { flex: 1 0 auto; }
 .node {
   display: flex; align-items: center; gap: 4px;
   height: 24px; padding-right: 4px;
@@ -205,6 +211,15 @@ body.no-sidebar #sidebar, body.no-sidebar #resizer { display: none; }
 .list .sub { font-size: 11.5px; color: var(--faint); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; font-family: var(--font-mono); }
 .list .actions { display: none; gap: 1px; }
 .list li:hover .actions { display: flex; }
+.sr-file .more { display: none; margin-left: 2px; }
+.sr-file:hover .more { display: inline-grid; }
+/* A touch screen has no hover and no right click: the menu button of each row stays in view. */
+@media (pointer: coarse) {
+  .node .row-actions { display: flex; }
+  .list .actions { display: flex; }
+  .list .actions > button:not(.more) { display: none; }
+  .sr-file .more { display: inline-grid; }
+}
 .list .empty { color: var(--faint); cursor: default; font-size: 12px; }
 .list .empty:hover { background: none; }
 .badge {
@@ -270,6 +285,8 @@ dialog label.check input { width: auto; }
 #tabs { display: flex; overflow-x: auto; overflow-y: hidden; scrollbar-width: thin; min-width: 0; }
 #tabs::-webkit-scrollbar { height: 3px; }
 #tabs::-webkit-scrollbar-thumb { background: var(--border-strong); }
+/* A touch screen scrolls the tabs by dragging: a styled scrollbar would stay on screen. */
+@media (pointer: coarse) { #tabs { scrollbar-width: none; } #tabs::-webkit-scrollbar { display: none; } }
 #tabs-fold { display: none; }
 @media (max-width: 760px) { #tabs-fold { display: inline-grid; } }
 #tab-new, #tabs-fold, #kbd-lock { align-self: center; margin: 0 4px; width: 28px; height: 28px; flex: none; }
@@ -301,6 +318,23 @@ dialog label.check input { width: auto; }
 .tab .t-close:hover { background: var(--hover); color: var(--text); }
 .tab .t-close svg { width: 13px; height: 13px; }
 .tab.drag-over { box-shadow: inset 2px 0 0 var(--accent); }
+#tabs.reordering .tab:not(.lifted) { transition: transform .15s ease; }
+/* Picked up with a long press: it follows the finger above the others. */
+.tab.lifted { z-index: 3; background: var(--surface-2); color: var(--text-strong); box-shadow: 0 6px 18px rgba(0, 0, 0, .5); opacity: .95; transition: none; }
+.tab { -webkit-touch-callout: none; touch-action: manipulation; }
+/* The session menu next to the right click: a button on the tab in front. Not shown on hover: iOS holds the tap back when a hover changes the page. */
+.tab .t-menu { display: none; width: 20px; height: 20px; border: 0; background: none; border-radius: 4px; color: var(--faint); place-items: center; padding: 0; }
+.tab .t-menu svg { width: 14px; height: 14px; fill: currentColor; }
+.tab.active .t-menu { display: grid; }
+/* Touch screens scroll the strip: a tab keeps the room its title needs, up to a limit, instead of shrinking to dots. */
+@media (pointer: coarse) {
+  .tab { flex: none; max-width: 280px; }
+  /* Big fingers: a taller bar, so the browser's own top bar is hit less. */
+  :root { --tabbar-h: 46px; }
+  #tab-new, #tabs-fold, #kbd-lock { width: 36px; height: 36px; }
+  #tabbar > #toggle-sidebar { width: 38px; height: 38px; }
+  .tab .t-close, .tab .t-menu { width: 30px; height: 30px; }
+}
 .tab input { width: 100%; background: var(--bg); border: 1px solid var(--accent); border-radius: 3px; padding: 1px 4px; outline: none; }
 @keyframes pulse { 50% { opacity: .35; } }
 
@@ -566,9 +600,9 @@ body.no-sidebar #rail { display: flex; }
   #transfers:not([hidden]) ~ #toasts { right: 16px; bottom: 300px; }
   .tab { min-width: 90px; }
   /* The tabs fold to a strip with one button, when the person asks. */
-  body.tabs-folded #tabbar { height: 20px; justify-content: center; }
+  body.tabs-folded #tabbar { height: 20px; justify-content: flex-end; }
   body.tabs-folded #tabbar > :not(#tabs-fold) { display: none; }
-  body.tabs-folded #tabs-fold { width: 64px; height: 20px; margin: 0; }
+  body.tabs-folded #tabs-fold { height: 20px; margin: 0 4px; }
   body.tabs-folded #tabs-fold svg { transform: rotate(180deg); }
   /* A conversation has a bar just below: the button to show the tabs is there, and no strip is left. */
   body.tabs-folded .view.active .chat-tabs-show { display: inline-flex; align-items: center; justify-content: center; width: 30px; height: 24px; padding: 0; background: transparent; color: var(--muted); border: 1px solid transparent; border-radius: var(--radius); }
@@ -835,7 +869,7 @@ details[open] > summary > .ci:last-child { transform: rotate(90deg); }
 .task-dismiss:hover { background: var(--bg); color: var(--text); }
 .task-dismiss svg { width: 12px; height: 12px; }
 /* The detail, in the drawer: a way back, then what is shown. */
-.detail-head { flex: none; display: flex; align-items: center; gap: 10px; padding: 8px 12px; border-bottom: 1px solid var(--border); }
+.detail-head { flex: none; display: flex; align-items: center; gap: 10px; padding: 8px 12px; border-bottom: 1px solid var(--border); cursor: pointer; }
 .detail-back { flex: none; display: inline-flex; align-items: center; gap: 2px; padding: 3px 8px 3px 4px; background: transparent; color: var(--muted); border: 0; border-radius: var(--radius); font: inherit; cursor: pointer; }
 .detail-back:hover { color: var(--text); background: var(--surface-3); }
 .detail-back .ci svg { width: 14px; height: 14px; transform: rotate(180deg); }
@@ -864,6 +898,10 @@ details[open] > summary > .ci:last-child { transform: rotate(90deg); }
   .chat-settings { display: inline-flex; align-items: center; justify-content: center; width: 30px; height: 24px; padding: 0; background: transparent; color: var(--muted); border: 1px solid transparent; border-radius: var(--radius); }
   .chat-settings svg { width: 16px; height: 16px; }
   .chat-settings[aria-expanded="true"] { color: var(--text); border-color: var(--border-strong); background: var(--bg); }
+  /* The button that brings the tabs back sits at the right end of the first row, where the one that hides them is. */
+  .chat-settings { order: 5; }
+  .chat-tabs-show { order: 10; }
+  .chat-controls { order: 20; }
   .chat-controls { display: none; flex: 1 0 100%; flex-wrap: wrap; align-items: center; gap: 8px; padding-bottom: 2px; }
   .chat.controls-open .chat-controls { display: flex; }
   .chat-zoom { margin-left: 0; }

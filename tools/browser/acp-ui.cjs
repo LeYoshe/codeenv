@@ -79,6 +79,12 @@ module.exports = async function checkAcpUi(browser, url) {
         container.querySelector('.signin-code').dispatchEvent(new Event('submit', { cancelable: true }));
       }
       const codeReply = socket.sent.find(message => message.t === 'login_code');
+      const stop = container.querySelector('.chat-stop');
+      const send = container.querySelector('.chat-send');
+      const gap = parseFloat(getComputedStyle(send.parentElement).columnGap);
+      const stopEdge = parseFloat(getComputedStyle(stop, '::after').right);
+      const sendEdge = parseFloat(getComputedStyle(send, '::after').left);
+      const separateTargets = gap + stopEdge + sendEdge >= 0;
       const oldCode = container.querySelector('.signin-code input');
       oldCode.value = 'do not reuse';
       oldCode.dispatchEvent(new Event('input'));
@@ -115,13 +121,24 @@ module.exports = async function checkAcpUi(browser, url) {
       await tick();
       const helperExpanded = container.querySelector('.detail-body pre.diff')?.textContent.includes('last line');
       container.querySelector('.agent-earlier').click();
+      const keptDetail = container.querySelector('.detail-body pre.diff')?.textContent.includes('last line');
       receive({ t: 'agent', id: 'helper', ...helper, omitted: 3, draft: [{ type: 'text', text: 'new step' }] });
       receive({ t: 'agent_range', id: 'helper', from: 0, parts: [{ type: 'text', text: 'first step' }, { type: 'text', text: 'second step' }] });
       await tick();
       const earlier = container.querySelector('.detail-body').textContent.includes('first step');
+      receive({ ...state, turns: [], agents: { helper } });
+      container.querySelector('.agent-earlier').click();
+      const loading = !!container.querySelector('.agent-earlier:disabled .spin');
+      socket.readyState = 3;
+      socket.onclose();
+      const stopped = !!container.querySelector('.agent-earlier:enabled');
       chat.destroy();
-      return { disconnected, sent, cleared, stayedOpen, bubbled, remaining, codeVisible, codeReply, replacementCode, liveReply, lastLine, completed, helperExpanded, earlier };
+      return { separateTargets, keptDetail, loading, stopped, disconnected, sent, cleared, stayedOpen, bubbled, remaining, codeVisible, codeReply, replacementCode, liveReply, lastLine, completed, helperExpanded, earlier };
     });
+    assert.ok(result.separateTargets, 'Stop and Send hit areas do not overlap');
+    assert.ok(result.keptDetail, 'showing progress preserves an expanded tool');
+    assert.ok(result.loading, 'loading earlier steps shows progress');
+    assert.ok(result.stopped, 'a disconnected helper stops showing progress');
     assert.ok(result.liveReply, 'a history response cannot hide a new turn');
     assert.ok(result.lastLine, 'the full file includes its last line');
     assert.ok(result.completed, 'the completion replaces the expanded preview');

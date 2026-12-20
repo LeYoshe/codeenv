@@ -572,6 +572,7 @@
 
     async load() {
       const loadVersion = ++this.loadVersion;
+      const previousDoc = this.editor?.state.doc;
       let CM, file;
       try {
         [CM, file] = await Promise.all([
@@ -580,6 +581,11 @@
         ]);
       } catch (e) {
         if (loadVersion !== this.loadVersion) return;
+        if (this.editor) {
+          this.renderStatus();
+          toast(e.message, "error");
+          return;
+        }
         this.host.replaceChildren(
           element(
             "div",
@@ -593,6 +599,11 @@
         return;
       }
       if (loadVersion !== this.loadVersion) return;
+      // Keep the draft until the read succeeds. The user can keep typing while it runs.
+      if (this.editor?.state.doc !== previousDoc) {
+        this.renderStatus("Reload cancelled: file edited");
+        return;
+      }
       this.CM = CM;
       this.version = file.version;
       this.readonly = file.readonly;
@@ -601,7 +612,7 @@
       this.indent = detectIndent(file.content);
       this.eol = file.content.includes("\r\n") ? "CRLF" : "LF";
       this.fontConf = new CM.Compartment();
-      const doc = CM.EditorState.create({
+      const editorState = CM.EditorState.create({
         doc: file.content,
         extensions: [
           CM.basicSetup,
@@ -629,13 +640,16 @@
           this.eol === "CRLF" ? CM.EditorState.lineSeparator.of("\r\n") : [],
           CM.EditorState.readOnly.of(file.readonly),
           CM.EditorView.updateListener.of((update) => {
-            if (update.docChanged) this.setDirty(true);
+            if (update.docChanged) this.setDirty(!update.state.doc.eq(this.savedDoc));
             if (update.docChanged || update.selectionSet) this.renderStatus();
           }),
         ],
       });
+      this.editor?.destroy();
+      this.savedDoc = editorState.doc;
+      this.setDirty(false);
       this.host.replaceChildren();
-      this.editor = new CM.EditorView({ state: doc, parent: this.host });
+      this.editor = new CM.EditorView({ state: editorState, parent: this.host });
       this.renderStatus();
       if (this.pendingGoto) {
         this.goto(...this.pendingGoto);
@@ -647,10 +661,7 @@
     async reload() {
       if (this.saving) return;
       if (this.dirty && !confirm("Discard unsaved changes?")) return;
-      this.editor?.destroy();
-      this.editor = null;
-      this.setDirty(false);
-      this.host.replaceChildren(element("div", { class: "editor-msg" }, "Loading…"));
+      this.renderStatus("Reloading…");
       await this.load();
     }
 
@@ -666,13 +677,16 @@
     async save(force = false) {
       if (!this.editor || this.saving) return;
       if (this.readonly) return toast("Read-only file", "error");
+      this.loadVersion++; // Ignore a pending reload that may still return the old file.
       this.saving = true;
       this.renderStatus("Saving…");
+      const savedDoc = this.editor.state.doc;
       const content = this.text();
       try {
         const result = await api("PUT", "/api/fs/file", { path: this.path, content, version: force ? undefined : this.version });
         this.version = result.version;
-        if (this.editor && this.text() === content) this.setDirty(false);
+        this.savedDoc = savedDoc;
+        if (this.editor) this.setDirty(!this.editor.state.doc.eq(savedDoc));
         this.renderStatus("Saved");
       } catch (e) {
         this.saving = false;
@@ -693,7 +707,6 @@
       if (this.dirty === dirty) return;
       this.dirty = dirty;
       this.tab.classList.toggle("dirty", dirty);
-      this.renderStatus();
     }
 
     renderStatus(msg) {

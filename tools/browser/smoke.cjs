@@ -167,6 +167,14 @@ const json = obj => frame(1, JSON.stringify(obj));
   await touch.locator('#port-list .port-num', { hasText: ':8080' }).waitFor();
   assert.ok(await touch.locator('#port-list [title="Copy link"]').first().isVisible(), 'port actions remain available on touch screens');
   await touch.locator('.node.file .name', { hasText: /^note.txt$/ }).tap();
+  await touch.locator('.cm-content').fill('touch edit');
+  for (const selector of ['.es-save', '.es-revert']) {
+    const box = await touch.locator(selector).boundingBox();
+    assert.ok(box.height >= 38 && box.x + box.width <= 390, selector + ' fits the touch viewport');
+  }
+  touch.once('dialog', dialog => dialog.accept());
+  await touch.locator('.es-revert').tap();
+  await touch.locator('.cm-line', { hasText: 'hello original' }).waitFor();
   await touch.locator('.tab.active').evaluate(tab => {
     const dataTransfer = new DataTransfer();
     dataTransfer.setData('text/x-codeenv-tab', 'closed-tab');
@@ -183,6 +191,46 @@ const json = obj => frame(1, JSON.stringify(obj));
   await ui.getByText('Saved', { exact: true }).waitFor();
   assert.equal(await fs.readFile(path.join(files, 'note.txt'), 'utf8'), 'hello edited\n');
   console.log('PASS browser editor saves files');
+
+  const revert = ui.getByRole('button', { name: 'Revert', exact: true });
+  assert.equal(await revert.count(), 0);
+  await ui.locator('.cm-content').fill('keep this draft');
+  ui.once('dialog', dialog => dialog.dismiss());
+  await revert.click();
+  assert.equal(await ui.locator('.cm-content').innerText(), 'keep this draft');
+  await ui.route('**/api/fs/file?path=*note.txt', route => route.fulfill({
+    status: 500, json: { error: 'Revert unavailable' },
+  }), { times: 1 });
+  ui.once('dialog', dialog => dialog.accept());
+  await revert.click();
+  await ui.getByText('Revert unavailable', { exact: true }).first().waitFor({ timeout: 3000 });
+  assert.equal(await ui.locator('.cm-content').count(), 1, 'a failed revert keeps the editor open');
+  assert.equal(await ui.locator('.cm-content').innerText(), 'keep this draft');
+  ui.once('dialog', dialog => dialog.accept());
+  await revert.click();
+  await ui.locator('.cm-line', { hasText: 'hello edited' }).waitFor();
+  assert.equal(await revert.count(), 0);
+  await ui.locator('.cm-content').press('End');
+  await ui.keyboard.type('x');
+  await revert.waitFor();
+  await ui.keyboard.press('Control+z');
+  await revert.waitFor({ state: 'detached', timeout: 3000 });
+
+  await ui.locator('.cm-content').fill('before reload');
+  const pendingRead = new Promise(resolve => ui.route('**/api/fs/file?path=*note.txt', resolve, { times: 1 }));
+  ui.once('dialog', dialog => dialog.accept());
+  await revert.click();
+  const read = await pendingRead;
+  await ui.locator('.cm-content').fill('typed while reloading');
+  const duringReload = await ui.locator('.cm-content').innerText();
+  assert.ok(duringReload.includes('typed while reloading'));
+  await read.continue();
+  await ui.getByText('Reload cancelled: file edited').waitFor();
+  assert.equal(await ui.locator('.cm-content').innerText(), duringReload);
+  ui.once('dialog', dialog => dialog.accept());
+  await revert.click();
+  await revert.waitFor({ state: 'detached' });
+  console.log('PASS Revert, failed reads, undo and edits during reload');
 
   await ui.route('**/api/fs/file?path=*slow.txt', async route => { await sleep(350); await route.continue(); });
   await ui.locator('.node.file .name', { hasText: /^slow.txt$/ }).click();

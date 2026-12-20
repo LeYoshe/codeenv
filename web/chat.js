@@ -214,8 +214,10 @@
         if (ws !== socket) return;
         ws = null;
         conversation.connected = false;
-        // An answer that was on its way will not come: no wheel left turning.
         askingSteps.clear();
+        for (const callbacks of pendingTools.values()) for (const show of callbacks) show(null);
+        pendingTools.clear();
+        renderPanel();
         renderStatus();
         if (visible) retryTimer = setTimeout(connect, Math.min(1000 * 2 ** retry++, 10000));
       };
@@ -655,7 +657,7 @@
       const headNow = JSON.stringify([task.key, task.title, task.running, task.cancelable, viewFrom]);
       const agent = task.kind === "agent" ? conversation.agents[task.id] : null;
       const earlierNow = agentEarlier.get(task.id);
-      const bodyNow = task.kind === "agent" ? JSON.stringify(agent || null) + (askingSteps.has(task.id) ? "~" : "") + (earlierNow ? `${earlierNow.lo}:${earlierNow.parts.length}` : "") : String(task.command?.output || "");
+      const bodyNow = task.kind === "agent" ? JSON.stringify(agent || null) + (earlierNow ? `${earlierNow.lo}:${earlierNow.parts.length}` : "") : String(task.command?.output || "");
       const newHead = () => element("div", { class: "detail-head" },
         // Opened from a bar, there is no list behind it: only the cross.
         viewFrom === "list" ? element("button", { type: "button", class: "detail-back", onclick: backToList, title: "Back to the list (Esc)" }, svg("chev"), "Back") : null,
@@ -694,6 +696,9 @@
           stepsPrepended = false;
         }
       }
+      // Changing the loading indicator must not rebuild open tool details.
+      const earlier = drawer.querySelector(".agent-earlier");
+      if (earlier) earlier.disabled = askingSteps.has(task.id);
       headSignature = headNow;
       bodySignature = bodyNow;
       shownKey = view;
@@ -736,7 +741,7 @@
       if (start <= 0) return;
       askingSteps.add(id);
       if (!send({ t: "agent_range", id, from: Math.max(0, start - STEP_CHUNK), to: start })) askingSteps.delete(id);
-      else renderPanel(); // the wheel
+      else renderPanel();
     }
 
     // `scrollable`: the drawer, which loads the earlier steps as it is scrolled up.
@@ -746,10 +751,9 @@
       const held = scrollable ? agentEarlier.get(id) : null;
       const start = held ? held.lo : agent.omitted;
       if (start > 0) {
-        // While the steps come, a wheel turns in place of the label, as in the blank of the conversation.
-        const loading = scrollable && askingSteps.has(id);
-        if (scrollable) box.append(element("button", { type: "button", class: "show-all agent-earlier", disabled: loading || null, onclick: () => loadEarlierSteps(id) },
-          ...(loading ? [spinner(), "Loading earlier steps…"] : [`Load earlier steps (${start})`])));
+        if (scrollable) box.append(element("button", { type: "button", class: "show-all agent-earlier", onclick: () => loadEarlierSteps(id) },
+          element("span", { class: "earlier-label" }, `Load earlier steps (${start})`),
+          element("span", { class: "earlier-loading" }, spinner(), "Loading earlier steps…")));
         else box.append(element("p", { class: "muted agent-omitted" }, `… ${start} earlier steps are not shown`));
       }
       if (held) box.append(...partsView(held.parts.slice(0, Math.max(0, agent.omitted - held.lo)).filter((part) => part.type !== "image"), { live: false }));

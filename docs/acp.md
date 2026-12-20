@@ -128,7 +128,9 @@ agent allows it.
   choose **Load earlier steps**. A helper that
   works in the background is not in the text while it works: it is in the
   list of background work (below), and its call comes back in the text, with
-  its report, once it is done.
+  its report, once it is done. A helper that is idle while its background
+  commands or its own helpers run stays in the working list until they finish
+  or the helper stops with an error or cancellation.
 - The helpers and the work that goes on in the background. Every helper of the
   session is shown, whether the agent says it works in the background (Claude
   does) or not (Codex starts its helpers without saying so). The commands that
@@ -179,8 +181,8 @@ agent allows it.
   The choice is kept by the browser, for every conversation.
 - The **model** and the **effort** (reasoning level), as lists at the top of
   the conversation, when the agent offers them as session settings (Claude and
-  Codex do). They apply from the next message, so they wait while the agent
-  works. The values are the agent's own. Other settings (Claude's fast mode,
+  Codex do). You can change either setting during a turn. The lists show
+  the values the agent confirms for the next message. Other settings (Claude's fast mode,
   for example) are left to the agent's own commands. A command can start its
   sessions with a model and an effort (`acp_model`, `acp_effort`: the value or
   the name the agent shows), which the person can change afterwards. One the

@@ -294,6 +294,14 @@ impl State {
         if update.get("capabilities").is_some() {
             terminal.cancelable = update["capabilities"]["cancel"].is_object();
         }
+        if terminal.exited
+            && let Some(helper) = self.helpers.get_mut(session)
+            && helper.background_terminals.remove(&id)
+            && !helper.working()
+        {
+            helper.rev = self.version;
+            self.helper_done(session, false);
+        }
         self.terminal_shown(&id);
     }
 
@@ -338,7 +346,7 @@ impl State {
                 id.to_string(),
                 Helper {
                     background,
-                    working: true,
+                    running: true,
                     rev: version,
                     ..Helper::default()
                 },
@@ -397,19 +405,68 @@ impl State {
     /// A helper works until its own state says it is idle and the commands it
     /// started have ended.
     fn child_state(&mut self, id: &str, state: &Value) {
-        let version = self.version;
-        let idle = state["state"] == "idle";
-        let failed = state["stopReason"] == "error";
-        if let Some(helper) = self.helpers.get_mut(id) {
-            // Only a state that lists its commands says whether any still run.
-            if let Some(commands) = state["background"].as_array() {
-                helper.waits = commands.iter().any(|entry| entry["sessionId"] != id);
-            }
-            helper.working = !idle || helper.waits;
-            helper.rev = version;
+        let Some(helper) = self.helpers.get_mut(id) else {
+            return;
+        };
+        helper.running = state["state"] != "idle";
+        let reason = str_of(state, "stopReason");
+        // A helper's own update can omit the list supplied by its parent.
+        if matches!(reason, "cancelled" | "error") {
+            helper.background_terminals.clear();
+            helper.background_helpers.clear();
+        } else if let Some(entries) = state["background"].as_array() {
+            helper.background_terminals = entries
+                .iter()
+                .filter(|entry| entry["type"] == "terminal")
+                .filter_map(|entry| entry["terminalId"].as_str())
+                .filter(|terminal| {
+                    !terminal.is_empty()
+                        && !self
+                            .terminals
+                            .get(*terminal)
+                            .is_some_and(|known| known.session == id && known.exited)
+                })
+                .map(str::to_owned)
+                .collect();
+            // A helper it started that is known to be done is not waited for.
+            let helpers = &self.helpers;
+            let waited: HashSet<String> = entries
+                .iter()
+                .filter(|entry| entry["type"] == "subagent")
+                .filter_map(|entry| entry["sessionId"].as_str())
+                .filter(|child| {
+                    !child.is_empty()
+                        && *child != id
+                        && helpers.get(*child).is_none_or(Helper::working)
+                })
+                .map(str::to_owned)
+                .collect();
+            let helper = self.helpers.get_mut(id).expect("checked above");
+            helper.background_helpers = waited;
         }
-        if idle {
-            self.finish_child(id, failed);
+        let helper = self.helpers.get_mut(id).expect("checked above");
+        helper.rev = self.version;
+        if !helper.working() {
+            self.helper_done(id, reason == "error");
+        }
+    }
+
+    /// A helper is done: its call gets its result, and a helper that waited
+    /// only for it is done too.
+    fn helper_done(&mut self, id: &str, failed: bool) {
+        self.finish_child(id, failed);
+        let version = self.version;
+        let mut done = Vec::new();
+        for (parent, helper) in &mut self.helpers {
+            if helper.background_helpers.remove(id) {
+                helper.rev = version;
+                if !helper.working() {
+                    done.push(parent.clone());
+                }
+            }
+        }
+        for parent in done {
+            self.helper_done(&parent, false);
         }
     }
 

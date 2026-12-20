@@ -1283,8 +1283,7 @@
       if (usageSpan.textContent !== used) usageSpan.textContent = used;
     }
 
-    /** A list for each setting the agent offers (the model, the effort): it
-     *  applies from the next message, also when the agent is working. */
+    /** The model and effort can change while a turn is in progress. */
     function renderOptions() {
       if (!optionBar) return;
       const options = conversation.options || [];
@@ -1293,7 +1292,12 @@
         const select = element("select", { class: "chat-session-option", "aria-label": option.name, title: conversation.working ? `${option.name}: applies from the next message` : option.name },
           ...option.choices.map((choice) => element("option", { value: choice.value, title: choice.description }, choice.name)));
         select.value = option.current;
-        select.addEventListener("change", () => send({ t: "option", id: option.id, value: select.value }));
+        select.addEventListener("change", () => {
+          // A refusal leaves the server's options unchanged, so no update follows.
+          const value = select.value;
+          select.value = option.current;
+          send({ t: "option", id: option.id, value });
+        });
         return element("label", { class: "chat-option" }, element("span", {}, option.name), select);
       }));
     }

@@ -189,6 +189,14 @@ async function waitFor(check, child, what) {
   await page.keyboard.press('Enter');
   await page.locator('.chat-menu .menu-title', { hasText: 'Allow Bash?' }).waitFor();
   await page.locator('.chat-menu', { hasText: 'echo hi' }).waitFor();
+  // The pending permission keeps the turn open while the agent handles settings.
+  const effort = page.locator('.view.active .chat-session-option[aria-label="Effort"]');
+  assert.ok(await model.isEnabled() && await effort.isEnabled());
+  await model.selectOption('broken');
+  await page.locator('.chat-status', { hasText: 'The model is not available' }).waitFor();
+  assert.equal(await model.inputValue(), 'deep', 'a rejected model is never shown as active');
+  await effort.selectOption('low');
+  await page.waitForFunction(() => document.querySelector('.view.active select[aria-label="Effort"]').value === 'low');
   await page.screenshot({ path: path.join(temporary, 'permission.png') });
   await page.locator('.chat-menu button', { hasText: 'Yes' }).click();
   await page.locator('.chat-feed', { hasText: 'Permission: allow' }).waitFor();

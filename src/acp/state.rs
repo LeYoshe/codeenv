@@ -674,10 +674,11 @@ pub struct Helper {
     background: bool,
     parts: Vec<Part>,
     message_id: Option<String>,
-    pub working: bool,
-    /// It is idle, but commands it started still run: it waits for them and
-    /// goes on when they end.
-    waits: bool,
+    running: bool,
+    /// An idle helper can still be waiting for its own background commands.
+    background_terminals: HashSet<String>,
+    /// Or for helpers of its own that work in the background.
+    background_helpers: HashSet<String>,
     /// What it handed back, which becomes the result of the call.
     report: Option<String>,
     /// The agent lets the person stop it.
@@ -695,6 +696,10 @@ const HELPER_PARTS: usize = 30;
 const MAX_HELPER_RANGE: usize = 60;
 
 impl Helper {
+    fn working(&self) -> bool {
+        self.running || !self.background_terminals.is_empty() || !self.background_helpers.is_empty()
+    }
+
     /// The steps from `from` to before `to`, at most [`MAX_HELPER_RANGE`] of them,
     /// for a page that scrolls up to what [`Helper::view`] leaves out.
     pub fn steps(&self, from: usize, to: usize) -> (usize, Vec<Part>) {
@@ -720,7 +725,7 @@ impl Helper {
             role: Role::Assistant,
             parts: parts.clone(),
         };
-        let (turns, draft) = if self.working {
+        let (turns, draft) = if self.working() {
             (vec![prompt], parts)
         } else if self.parts.is_empty() {
             (vec![prompt], Vec::new())
@@ -728,7 +733,7 @@ impl Helper {
             (vec![prompt, work], Vec::new())
         };
         json!({
-            "turns": turns, "draft": draft, "working": self.working,
+            "turns": turns, "draft": draft, "working": self.working(),
             "omitted": omitted, "title": self.title, "background": self.background,
             "cancelable": self.cancelable,
         })
@@ -1714,9 +1719,10 @@ impl State {
     /// No helper works any more: the turn was cancelled, or the agent ended.
     fn stop_helpers(&mut self) {
         let version = self.version;
-        for helper in self.helpers.values_mut().filter(|helper| helper.working) {
-            helper.working = false;
-            helper.waits = false;
+        for helper in self.helpers.values_mut().filter(|helper| helper.working()) {
+            helper.running = false;
+            helper.background_terminals.clear();
+            helper.background_helpers.clear();
             helper.rev = version;
         }
     }
@@ -3821,43 +3827,125 @@ mod tests {
                     "state":{"state":"idle","stopReason":"end_turn"}})),
             ],
         );
-        assert!(!state.helpers["h1"].working);
-        assert!(state.helpers["h2"].working);
+        assert!(!state.helpers["h1"].working());
+        assert!(state.helpers["h2"].working());
         assert_eq!(state.helpers["h1"].title, "Look");
         feed(
             &mut state,
             &media,
             &[json!({"d":"exit","code":1,"stderr":""})],
         );
-        assert!(!state.helpers["h2"].working);
+        assert!(!state.helpers["h2"].working());
+    }
+
+    fn helper_update(body: Value) -> Value {
+        incoming(json!({"jsonrpc":"2.0","method":"session/update",
+            "params":{"sessionId":"h1","update":body}}))
+    }
+
+    fn idle_helper_with_commands(commands: Value) -> Value {
+        update(json!({"sessionUpdate":"subagent_update","sessionId":"h1",
+            "state":{"state":"idle","stopReason":"end_turn","background":commands}}))
     }
 
     #[test]
     fn a_helper_that_waits_for_its_commands_still_works() {
         let (mut state, media) = ready_state();
-        let child = |body: Value| {
-            incoming(json!({"jsonrpc":"2.0","method":"session/update",
-                "params":{"sessionId":"s1","update":body}}))
+        feed(
+            &mut state,
+            &media,
+            &[
+                update(json!({"sessionUpdate":"subagent_update","sessionId":"h1","title":"Tests"})),
+                idle_helper_with_commands(json!([{"type":"terminal","terminalId":"t1"}])),
+                // Its own update does not list the commands.
+                helper_update(json!({"sessionUpdate":"state_update","state":"idle"})),
+            ],
+        );
+        assert!(state.helpers["h1"].working());
+        feed(&mut state, &media, &[idle_helper_with_commands(json!([]))]);
+        assert!(!state.helpers["h1"].working());
+    }
+
+    #[test]
+    fn a_helper_finishes_when_its_last_background_terminal_exits() {
+        let (mut state, media) = ready_state();
+        let exit = |id: &str| {
+            helper_update(json!({"sessionUpdate":"terminal_update",
+                "terminalId":id,"exitStatus":{"exitCode":0}}))
         };
-        let idle = |commands: Value| {
-            child(json!({"sessionUpdate":"subagent_update","sessionId":"h1",
-                "state":{"state":"idle","stopReason":"end_turn","background":commands}}))
+        let idle = idle_helper_with_commands(json!([
+            {"type":"terminal","terminalId":"t1"},
+            {"type":"terminal","terminalId":"t2"}
+        ]));
+        feed(&mut state, &media, &[idle.clone(), exit("t1")]);
+        assert_eq!(state.helpers["h1"].view()["working"], true);
+        feed(&mut state, &media, &[exit("t2")]);
+        assert_eq!(state.helpers["h1"].view()["working"], false);
+        // The parent can replay an older list after the exit.
+        feed(&mut state, &media, &[idle]);
+        assert_eq!(state.helpers["h1"].view()["working"], false);
+    }
+
+    #[test]
+    fn a_helper_that_waits_for_a_helper_of_its_own_still_works() {
+        let (mut state, media) = ready_state();
+        let nested = |body: Value| {
+            incoming(json!({"jsonrpc":"2.0","method":"session/update",
+                "params":{"sessionId":"h2","update":body}}))
         };
         feed(
             &mut state,
             &media,
             &[
-                child(json!({"sessionUpdate":"subagent_update","sessionId":"h1","title":"Tests"})),
-                idle(json!([{"type":"terminal","terminalId":"t1"}])),
-                // Its own update does not list the commands.
-                incoming(json!({"jsonrpc":"2.0","method":"session/update",
-                    "params":{"sessionId":"h1","update":{"sessionUpdate":"state_update","state":"idle"}}})),
+                update(json!({"sessionUpdate":"subagent_update","sessionId":"h1","title":"Lead"})),
+                helper_update(
+                    json!({"sessionUpdate":"subagent_update","sessionId":"h2","title":"Tests"}),
+                ),
+                idle_helper_with_commands(json!([
+                    {"type":"subagent","sessionId":"h1"},
+                    {"type":"subagent","sessionId":"h2"}
+                ])),
             ],
         );
-        // The turn of the helper ended, but its tests run.
-        assert!(state.helpers["h1"].working);
-        feed(&mut state, &media, &[idle(json!([]))]);
-        assert!(!state.helpers["h1"].working);
+        // It waits for the helper it started, not for itself.
+        assert!(state.helpers["h1"].working());
+        feed(
+            &mut state,
+            &media,
+            &[nested(
+                json!({"sessionUpdate":"state_update","state":"idle","stopReason":"end_turn"}),
+            )],
+        );
+        assert!(!state.helpers["h2"].working());
+        assert!(!state.helpers["h1"].working());
+        let finished = |id: &str| {
+            state.draft.iter().any(
+                |part| matches!(part, Part::Tool(tool) if tool.id == id && tool.output.is_some()),
+            )
+        };
+        assert!(finished("h1") && finished("h2"));
+    }
+
+    #[test]
+    fn an_error_or_cancellation_ends_the_wait_for_commands() {
+        for reason in ["error", "cancelled"] {
+            let (mut state, media) = ready_state();
+            feed(
+                &mut state,
+                &media,
+                &[
+                    idle_helper_with_commands(json!([{"type":"terminal","terminalId":"t1"}])),
+                    helper_update(
+                        json!({"sessionUpdate":"state_update","state":"idle","stopReason":reason}),
+                    ),
+                ],
+            );
+            assert!(!state.helpers["h1"].working());
+            let Part::Tool(tool) = &state.draft[0] else {
+                panic!("expected helper call")
+            };
+            assert_eq!(tool.output.as_ref().unwrap().error, reason == "error");
+        }
     }
 
     #[test]
@@ -4603,7 +4691,7 @@ mod tests {
         assert!(write.output.is_some());
         // Two helpers, each a session of its own, each with the report it gave.
         assert_eq!(state.helpers.len(), 2);
-        assert!(state.helpers.values().all(|helper| !helper.working));
+        assert!(state.helpers.values().all(|helper| !helper.working()));
         let reports: Vec<String> = state
             .turns
             .iter()
@@ -4689,8 +4777,9 @@ mod tests {
             background: false,
             parts: steps(count),
             message_id: None,
-            working: false,
-            waits: false,
+            running: false,
+            background_terminals: HashSet::new(),
+            background_helpers: HashSet::new(),
             report: None,
             cancelable: false,
             rev: 1,
@@ -4732,7 +4821,7 @@ mod tests {
             state
                 .helpers
                 .values()
-                .any(|helper| helper.working && helper.background)
+                .any(|helper| helper.working() && helper.background)
         });
         let (id, helper) = state
             .helpers
@@ -4767,7 +4856,7 @@ mod tests {
         assert_eq!(state.helpers.len(), 1);
         let helper = state.helpers.values().next().unwrap();
         assert_eq!(helper.title, "Hostname");
-        assert!(!helper.working);
+        assert!(!helper.working());
         assert!(state.terminals.values().any(|terminal| terminal.exited));
         assert!(state.take_due("/work", "1", "", &Opening::New).is_empty());
     }

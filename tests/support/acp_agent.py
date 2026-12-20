@@ -39,8 +39,9 @@ BACKGROUND = []
 
 
 def state(name, session=None, **more):
+    # The commands of a helper are its own, not the ones the agent lists.
     update({"sessionUpdate": "state_update", "state": name,
-            "background": list(BACKGROUND), **more}, session)
+            "background": [] if session else list(BACKGROUND), **more}, session)
 
 
 def prompt_text(params):

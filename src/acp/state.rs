@@ -675,6 +675,9 @@ pub struct Helper {
     parts: Vec<Part>,
     message_id: Option<String>,
     pub working: bool,
+    /// It is idle, but commands it started still run: it waits for them and
+    /// goes on when they end.
+    waits: bool,
     /// What it handed back, which becomes the result of the call.
     report: Option<String>,
     /// The agent lets the person stop it.
@@ -1713,6 +1716,7 @@ impl State {
         let version = self.version;
         for helper in self.helpers.values_mut().filter(|helper| helper.working) {
             helper.working = false;
+            helper.waits = false;
             helper.rev = version;
         }
     }
@@ -3829,6 +3833,34 @@ mod tests {
     }
 
     #[test]
+    fn a_helper_that_waits_for_its_commands_still_works() {
+        let (mut state, media) = ready_state();
+        let child = |body: Value| {
+            incoming(json!({"jsonrpc":"2.0","method":"session/update",
+                "params":{"sessionId":"s1","update":body}}))
+        };
+        let idle = |commands: Value| {
+            child(json!({"sessionUpdate":"subagent_update","sessionId":"h1",
+                "state":{"state":"idle","stopReason":"end_turn","background":commands}}))
+        };
+        feed(
+            &mut state,
+            &media,
+            &[
+                child(json!({"sessionUpdate":"subagent_update","sessionId":"h1","title":"Tests"})),
+                idle(json!([{"type":"terminal","terminalId":"t1"}])),
+                // Its own update does not list the commands.
+                incoming(json!({"jsonrpc":"2.0","method":"session/update",
+                    "params":{"sessionId":"h1","update":{"sessionUpdate":"state_update","state":"idle"}}})),
+            ],
+        );
+        // The turn of the helper ended, but its tests run.
+        assert!(state.helpers["h1"].working);
+        feed(&mut state, &media, &[idle(json!([]))]);
+        assert!(!state.helpers["h1"].working);
+    }
+
+    #[test]
     fn a_failed_start_and_an_exit_leave_a_notice() {
         let (mut state, media) = (State::default(), Media::new(None));
         let due = state.take_due("/work", "1", "", &Opening::New);
@@ -4658,6 +4690,7 @@ mod tests {
             parts: steps(count),
             message_id: None,
             working: false,
+            waits: false,
             report: None,
             cancelable: false,
             rev: 1,

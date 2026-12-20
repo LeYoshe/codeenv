@@ -1284,13 +1284,13 @@
     }
 
     /** A list for each setting the agent offers (the model, the effort): it
-     *  applies from the next message, so it waits while the agent works. */
+     *  applies from the next message, also when the agent is working. */
     function renderOptions() {
       if (!optionBar) return;
       const options = conversation.options || [];
       optionBar.hidden = !options.length;
       optionBar.replaceChildren(...options.map((option) => {
-        const select = element("select", { class: "chat-session-option", "aria-label": option.name, title: option.name, disabled: conversation.working || undefined },
+        const select = element("select", { class: "chat-session-option", "aria-label": option.name, title: conversation.working ? `${option.name}: applies from the next message` : option.name },
           ...option.choices.map((choice) => element("option", { value: choice.value, title: choice.description }, choice.name)));
         select.value = option.current;
         select.addEventListener("change", () => send({ t: "option", id: option.id, value: select.value }));

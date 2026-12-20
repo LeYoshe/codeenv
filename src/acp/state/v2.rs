@@ -394,13 +394,18 @@ impl State {
         }
     }
 
-    /// A helper works until its own state says it is idle.
+    /// A helper works until its own state says it is idle and the commands it
+    /// started have ended.
     fn child_state(&mut self, id: &str, state: &Value) {
         let version = self.version;
         let idle = state["state"] == "idle";
         let failed = state["stopReason"] == "error";
         if let Some(helper) = self.helpers.get_mut(id) {
-            helper.working = !idle;
+            // Only a state that lists its commands says whether any still run.
+            if let Some(commands) = state["background"].as_array() {
+                helper.waits = commands.iter().any(|entry| entry["sessionId"] != id);
+            }
+            helper.working = !idle || helper.waits;
             helper.rev = version;
         }
         if idle {

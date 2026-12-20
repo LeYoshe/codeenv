@@ -879,6 +879,14 @@ async function waitFor(check, child, what) {
     const node = [...feed.querySelectorAll('[data-turn]')].find(candidate => candidate.getBoundingClientRect().bottom > top + 1);
     return { turn: Number(node.dataset.turn), top: node.getBoundingClientRect().top };
   }, feedAt);
+  const longFeed = await page.locator(feedAt).elementHandle();
+  await longFeed.evaluate(feed => { feed.scrollTop -= 350; });
+  await page.locator('.view.active .chat-jump').waitFor();
+  const beforeSwitch = await reading();
+  await page.locator('.tab .t-title', { hasText: /^Copy of it$/ }).click();
+  await longFeed.evaluate(feed => { feed.scrollTop = 0; });
+  await page.locator('.tab .t-title', { hasText: /^Long$/ }).click();
+  assert.deepEqual(await reading(), beforeSwitch, 'switching tabs restores the turn being read');
   let moved = 0;
   for (let step = 0; step < 300; step++) {
     const first = await reading();

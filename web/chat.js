@@ -1149,7 +1149,7 @@
     /** Asks for the turns of the blanks that are near the screen. The chunk is the
      *  one next to the edge that is in view. */
     function fillGaps() {
-      if (!visible || ws?.readyState !== mux.OPEN) return;
+      if (parked || !visible || ws?.readyState !== mux.OPEN) return;
       const view = feed.getBoundingClientRect();
       for (const node of feed.querySelectorAll(".chat-gap")) {
         const box = node.getBoundingClientRect();
@@ -1192,10 +1192,14 @@
       const now = Date.now();
       const view = feed.getBoundingClientRect();
       const near = [];
-      for (const child of feed.children) {
-        if (child.dataset.turn === undefined) continue;
-        const box = child.getBoundingClientRect();
-        if (box.bottom > view.top - view.height && box.top < view.bottom + view.height) near.push(Number(child.dataset.turn));
+      if (parked?.turn != null) {
+        near.push(parked.turn);
+      } else {
+        for (const child of feed.children) {
+          if (child.dataset.turn === undefined) continue;
+          const box = child.getBoundingClientRect();
+          if (box.bottom > view.top - view.height && box.top < view.bottom + view.height) near.push(Number(child.dataset.turn));
+        }
       }
       if (near.length) {
         const low = Math.min(...near) - KEEP_NEAR;
@@ -1645,10 +1649,37 @@
       box.style.overflowY = wanted > 200 ? "auto" : "hidden";
     }
 
+    // A hidden tab can lose its scroll position. Keep the visible turn at
+    // the same offset even if earlier content changes height in the meantime.
+    let parked = null;
+    function park() {
+      const anchor = following ? null : anchorTurn();
+      parked = { top: feed.scrollTop };
+      if (anchor) {
+        parked.turn = Number(anchor.dataset.turn);
+        parked.part = turnCache.get(parked.turn).nodes.indexOf(anchor);
+        parked.offset = anchor.getBoundingClientRect().top - feed.getBoundingClientRect().top;
+      }
+    }
+
+    function unpark() {
+      if (!parked) return;
+      const { top, turn, part, offset } = parked;
+      const anchor = turnCache.get(turn)?.nodes[part];
+      parked = null;
+      if (following) feed.scrollTop = feed.scrollHeight;
+      else if (anchor?.isConnected) feed.scrollTop += anchor.getBoundingClientRect().top - feed.getBoundingClientRect().top - offset;
+      else feed.scrollTop = top;
+      lastTop = feed.scrollTop;
+      updateJump();
+      scheduleFill();
+    }
+
     // Scrolling up lets go of the end at once; only reaching the end takes it back.
     // A shorter feed (content that shrinks) moves the position without leaving the end.
     let lastTop = 0;
     feed.addEventListener("scroll", () => {
+      if (parked) return;
       if (feed.scrollHeight - feed.scrollTop - feed.clientHeight < 4) following = true;
       else if (feed.scrollTop < lastTop) following = false;
       lastTop = feed.scrollTop;
@@ -1693,6 +1724,8 @@
 
     return {
       get visible() { return visible; },
+      park,
+      unpark,
       focus: () => input.focus(),
       destroy() { disconnect(); clearInterval(evictTimer); document.removeEventListener("keydown", onEscape); root.remove(); },
     };

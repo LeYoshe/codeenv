@@ -1004,6 +1004,8 @@
   function activate(id, { focus = true } = {}) {
     const activeView = state.views.get(id);
     if (!activeView) return;
+    const leaving = state.views.get(state.active);
+    if (leaving && leaving !== activeView) leaving.chat?.park();
     state.active = id;
     for (const [vid, view] of state.views) {
       const on = vid === id;
@@ -1014,11 +1016,13 @@
     activeView.tab.classList.remove("activity");
     activeView.tab.scrollIntoView({ block: "nearest", inline: "nearest" });
     requestAnimationFrame(() => {
+      if (state.views.get(state.active) !== activeView) return;
       activeView.fitNow();
       if (focus) activeView.focus();
     });
     $("#empty").hidden = true;
     if (isTouch) $("#mobile-keys").hidden = activeView.kind !== "term";
+    activeView.chat?.unpark();
     renderTermList();
     saveTabs();
     if (window.matchMedia("(max-width: 760px)").matches) document.body.classList.remove("sidebar-open");

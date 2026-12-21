@@ -4,7 +4,7 @@ What changed in each version, and what to do when upgrading. The documents in
 `docs/` describe the current version only; anything that depends on a
 particular version belongs here.
 
-## 0.6.0 - 2026-12-20
+## 0.6.0 - 2026-12-21
 
 ### Added
 
@@ -19,8 +19,16 @@ particular version belongs here.
 - The helper drawer loads earlier steps on demand, starting with the latest 30.
 - The editor offers **Revert** when a file has unsaved changes. On touch screens its
   bar and its Save and Revert buttons are larger.
-- On touch screens, hold a tab to move it or tap its menu to see its actions.
-  Drag a nested file onto the root of the file tree to move it there.
+- On touch screens, hold a tab to move it; the other tabs make room as it
+  moves. Drag a nested file onto the root of the file tree to move it there.
+- Tabs, sessions and search results have a **⋯** button for their actions, on
+  every screen, beside the right-click menu.
+- A conversation stops following new messages once you scroll up. **Latest**
+  takes you back to the end.
+- The model and the effort can be changed while the agent works. The choice
+  applies from the next message and shows once the agent accepts it.
+- `acp_mode_locked = false` on a command makes `acp_mode` the mode its sessions
+  start in, which the person can change. By default the mode stays locked.
 
 ### Fixed
 
@@ -31,6 +39,11 @@ particular version belongs here.
   the previous code and prevents stale tabs from answering the new request.
 - Expanding a tool call shows the entire file, including in the helper drawer.
   New results stay visible when older history loads.
+- A conversation keeps its place when you come back to its tab.
+- A helper that waits for its own background commands or helpers stays in the
+  list of work and in the bar. Before, it disappeared until it went on.
+- The send and stop buttons of the chat take taps around them, and are
+  centered in the input box. The sidebar header is centered too.
 
 ### Changed
 
@@ -45,6 +58,12 @@ particular version belongs here.
 - An agent that opens a session without a login (Claude's adapter) keeps what it
   said about its login: the sign-in bar stays until it says it is signed in.
   Before, opening the session marked it as signed in.
+- On touch screens: the tab bar is taller and keeps room for titles, the
+  sidebar closes when you tap outside it, scrollbars are hidden, and terminals
+  keep 10,000 lines of scrollback instead of 50,000.
+- Clicking the frame or the title of a helper's window closes it. A wheel turns
+  while its earlier steps load.
+- Updates of a working agent are drawn at most once per frame.
 - TLS now uses `aws-lc-rs` instead of `ring`, which rustls 0.23.48 deprecates for
   lacking post-quantum key exchange. `aws-lc-rs` was already built for the
   JWT checks, so no new dependency is added.

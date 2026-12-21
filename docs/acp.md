@@ -169,7 +169,10 @@ agent allows it.
   Set `acp_mode` on the command to start the session in a mode and keep it
   there: codeenv asks for it once the session is open, the selector is locked,
   and the server refuses any change. If the agent does not offer that mode,
-  its own default applies, and the selector stays locked. For Claude,
+  its own default applies, and the selector stays locked. With
+  `acp_mode_locked = false`, the session only starts in that mode and the
+  person can choose another. Sessions that are already open follow the
+  setting of their command once codeenv restarts. For Claude,
   `acp_mode = "bypassPermissions"` is what `--dangerously-skip-permissions`
   did: a command line flag of Claude Code does not reach the adapter.
 - The messages you sent in this session, with the up and down arrows in the

@@ -43,6 +43,8 @@ pub struct Acp {
 #[derive(Debug, Clone, Default)]
 pub struct Wanted {
     pub mode: String,
+    /// The session stays in `mode`; otherwise it only starts in it.
+    pub mode_locked: bool,
     pub model: String,
     pub effort: String,
     /// A new conversation, or one the agent already has.
@@ -57,12 +59,28 @@ impl From<&crate::ptyd::TerminalInfo> for Wanted {
     fn from(terminal: &crate::ptyd::TerminalInfo) -> Self {
         Self {
             mode: terminal.acp_mode.clone(),
+            // The daemon does not keep it: see `Wanted::of`.
+            mode_locked: true,
             model: terminal.acp_model.clone(),
             effort: terminal.acp_effort.clone(),
             open: Opening::parse(&terminal.acp_open),
             mcp: serde_json::from_str(&terminal.acp_mcp).unwrap_or_default(),
             providers: serde_json::from_str(&terminal.acp_providers).unwrap_or_default(),
         }
+    }
+}
+
+impl Wanted {
+    /// What the configuration asks of the session of `terminal`. Whether its
+    /// mode is locked comes from the command that started it, as configured
+    /// now; a command that is gone or has another mode keeps it locked.
+    pub fn of(terminal: &crate::ptyd::TerminalInfo, buttons: &[crate::config::Button]) -> Self {
+        let mut wanted = Self::from(terminal);
+        wanted.mode_locked = buttons
+            .iter()
+            .find(|button| button.name == terminal.button && button.acp_mode == terminal.acp_mode)
+            .is_none_or(|button| button.acp_mode_locked);
+        wanted
     }
 }
 
@@ -116,10 +134,10 @@ impl Acp {
     }
 
     /// Takes up the sessions the daemon already has, after a restart.
-    pub async fn resume(self: &Arc<Self>) -> Result<()> {
+    pub async fn resume(self: &Arc<Self>, buttons: &[crate::config::Button]) -> Result<()> {
         for terminal in self.pty.list_all().await? {
             if terminal.acp {
-                self.open(&terminal.id, &terminal.cwd, Wanted::from(&terminal));
+                self.open(&terminal.id, &terminal.cwd, Wanted::of(&terminal, buttons));
             }
         }
         Ok(())
@@ -274,7 +292,7 @@ impl Session {
 
     /// Whether the person may not change the mode of the session.
     pub fn mode_is_fixed(&self) -> bool {
-        !self.wanted.mode.is_empty()
+        self.wanted.mode_locked && !self.wanted.mode.is_empty()
     }
 
     pub async fn set_mode(&self, mode: &str) -> Result<()> {
@@ -433,6 +451,25 @@ async fn drive(session: &Session) -> Result<()> {
 mod tests {
     use super::*;
     use crate::ptyd::{KIND_JSON, Response, write_frame, write_json};
+
+    #[test]
+    fn a_session_keeps_the_mode_lock_of_its_command_as_configured_now() {
+        let terminal: crate::ptyd::TerminalInfo = serde_json::from_value(serde_json::json!({
+            "id": "t1", "title": "", "created": 0, "cwd": "/", "cols": 80, "command": "agent", "clients": 0, "activity": 0,
+            "acp": true, "acp_mode": "bypassPermissions", "button": "claude",
+        }))
+        .unwrap();
+        let button = |extra: &str| -> crate::config::Button {
+            toml::from_str(&format!(
+                "name = \"claude\"\ncommand = \"agent\"\nmode = \"acp\"\nacp_mode = \"bypassPermissions\"\n{extra}"
+            ))
+            .unwrap()
+        };
+        assert!(Wanted::of(&terminal, &[button("")]).mode_locked);
+        assert!(!Wanted::of(&terminal, &[button("acp_mode_locked = false")]).mode_locked);
+        // Gone from the configuration: it stays locked.
+        assert!(Wanted::of(&terminal, &[]).mode_locked);
+    }
 
     #[tokio::test]
     async fn a_failed_send_rebuilds_the_conversation_without_a_phantom_prompt() {

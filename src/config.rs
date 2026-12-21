@@ -114,6 +114,11 @@ pub struct Button {
     /// default applies. Empty: the person chooses.
     #[serde(default)]
     pub acp_mode: String,
+    /// For `mode = "acp"`: whether the session stays in `acp_mode`. With
+    /// `false`, `acp_mode` is only the mode it starts in, and the person may
+    /// choose another.
+    #[serde(default = "yes")]
+    pub acp_mode_locked: bool,
     /// For `mode = "acp"`: the model the agent starts the session with, by its
     /// value or its name in the agent's list (for Codex, `gpt-5.4`). The person
     /// may choose another afterwards. One the agent does not offer is ignored.
@@ -502,6 +507,14 @@ mod tests {
         assert_eq!(fixed.acp_mode, "bypassPermissions");
         assert_eq!(button_with("mode = \"acp\"").unwrap().acp_mode, "");
         assert!(button_with("acp_mode = \"plan\"").is_err());
+    }
+
+    #[test]
+    fn the_mode_of_an_agent_is_locked_unless_the_command_says_otherwise() {
+        let locked = button("mode = \"acp\"\nacp_mode = \"plan\"").unwrap();
+        assert!(locked.acp_mode_locked);
+        let free = button("mode = \"acp\"\nacp_mode = \"plan\"\nacp_mode_locked = false").unwrap();
+        assert!(!free.acp_mode_locked);
     }
 
     #[test]

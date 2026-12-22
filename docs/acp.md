@@ -108,7 +108,9 @@ agent allows it.
 
 - Messages, reasoning, tool calls with their results, images in both
   directions, and the agent's task list. The page starts with the latest 40
-  turns and loads older turns as you scroll up. Open a tool call and choose
+  turns and loads older turns as you scroll up. It follows new messages until
+  you scroll up; **Latest** goes back to the end. A conversation keeps its
+  place while you are on other tabs. Open a tool call and choose
   **Show everything** to fetch the full text of a long input or result.
 - A permission request is a menu with the options the agent gives, with the
   plan or the change to a file when the agent attaches one. Stop declines it

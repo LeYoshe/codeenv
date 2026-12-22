@@ -4,10 +4,71 @@ What changed in each version, and what to do when upgrading. The documents in
 `docs/` describe the current version only; anything that depends on a
 particular version belongs here.
 
-## Unreleased
+## 0.6.0 - 2026-12-21
+
+### Added
+
+- The sign-in has one panel: the steps (open the page or copy its link, then
+  give the code), **Cancel**, and the code of Codex's device login with
+  **Copy code**. The code can be given without opening the page here. The
+  panel survives a reload, and a sign-in given up is not an error.
+- A form of the agent can ask for a text (a `string` field with no list of
+  values), which is answered in words.
+- `/login` and `/logout` in the conversation of an agent that has ways to sign
+  in: the first offers them again, the second sends `auth/logout`.
+- The helper drawer loads earlier steps on demand, starting with the latest 30.
+- The editor offers **Revert** when a file has unsaved changes. On touch screens its
+  bar and its Save and Revert buttons are larger.
+- On touch screens, hold a tab to move it; the other tabs make room as it
+  moves. Drag a nested file onto the root of the file tree to move it there.
+- Active tabs, sessions and search results have a **⋯** button for their
+  actions on both desktop and touch screens.
+- A conversation stops following new messages once you scroll up. **Latest**
+  takes you back to the end.
+- The model and the effort can be changed while the agent works. The choice
+  applies from the next message and shows once the agent accepts it.
+- `acp_mode_locked = false` on a command makes `acp_mode` the mode its sessions
+  start in, which the person can change. By default the mode stays locked.
+
+### Fixed
+
+- Session questions stay separate from sign-in forms, including while a login
+  is pending. A late cancellation of an older login preserves the current form.
+- Login code forms work without an accompanying page, and retain the entered
+  code when the connection is unavailable. Starting a new sign-in discards
+  the previous code and prevents stale tabs from answering the new request.
+- Expanding a tool call shows the entire file, including in the helper drawer.
+  New results stay visible when older history loads.
+- A conversation keeps its place when you come back to its tab.
+- A helper that waits for its own background commands or helpers stays in the
+  list of work and in the bar. Before, it disappeared until it went on.
+- The send and stop buttons of the chat take taps around them, and are
+  centered in the input box. The sidebar header is centered too.
 
 ### Changed
 
+- Conversations open with the latest 40 turns. The browser loads older turns
+  as you scroll up and releases distant turns after a delay. It requests long
+  tool inputs and results when you expand the preview. In a session with 213
+  turns, the initial message shrank from 2.2 MB to 0.2 MB.
+- **Reload open tabs after upgrading.** The server sends incremental updates
+  in `turns` and includes `first` and `total` in `state`. The browser requests
+  details with `range`, `agent_range` and `tool`, and includes the login request
+  ID when answering a sign-in prompt.
+- An agent that opens a session without a login (Claude's adapter) keeps what it
+  said about its login: the sign-in bar stays until it says it is signed in.
+  Before, opening the session marked it as signed in.
+- Tabs keep room for their titles. Scroll the tab strip with a touch gesture,
+  a trackpad or the mouse wheel. The scrollbar is hidden.
+- On touch screens: the tab bar is taller, the sidebar closes when you tap
+  outside it, scrollbars are hidden, and terminals keep 10,000 lines of
+  scrollback instead of 50,000.
+- Clicking the frame or the title of a helper's window closes it. A wheel turns
+  while its earlier steps load.
+- The browser groups streaming draft updates into one redraw per frame.
+- Dependency updates: rustls 0.23.49, hyper 1.13.1, hyper-util 0.1.22,
+  serde 1.0.230, rand 0.10.5, CodeMirror view 6.44.4 and Java 6.0.3, and
+  Playwright 1.66.0 for the browser tests.
 - TLS now uses `aws-lc-rs` instead of `ring`, which rustls 0.23.48 deprecates for
   lacking post-quantum key exchange. `aws-lc-rs` was already built for the
   JWT checks, so no new dependency is added.

@@ -348,6 +348,7 @@ async fn create_terminal(
             button.mode,
             acp::Wanted {
                 mode: button.acp_mode.clone(),
+                mode_locked: button.acp_mode_locked,
                 model: button.acp_model.clone(),
                 effort: button.acp_effort.clone(),
                 open: acp::state::Opening::New,
@@ -776,7 +777,11 @@ async fn chat_media(
     let found = if terminal.acp
         && app
             .acp
-            .open(&id, &terminal.cwd, acp::Wanted::from(&terminal))
+            .open(
+                &id,
+                &terminal.cwd,
+                acp::Wanted::of(&terminal, &app.config.buttons),
+            )
             .contains_media(&media)
     {
         app.acp.media().get(&media)

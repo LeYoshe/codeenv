@@ -356,7 +356,7 @@ impl Connection {
                     return Ok(Serving::Acp {
                         id: id.into(),
                         cwd: terminal.cwd.clone(),
-                        wanted: crate::acp::Wanted::from(&terminal),
+                        wanted: crate::acp::Wanted::of(&terminal, &self.app.config.buttons),
                     });
                 }
                 Err(refuse("forbidden", "this session has no conversation"))

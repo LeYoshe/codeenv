@@ -1,6 +1,6 @@
 "use strict";
 // Experimental conversation view of a terminal. The server rebuilds the
-// conversation from the agent's traffic (src/chat) in one format for every
+// conversation from the agent's traffic (src/acp) in one format for every
 // agent; this file only draws it and sends what the person types or picks.
 // Everything is built with DOM nodes, never HTML strings, because the
 // content comes from a model and from files that may be hostile.
@@ -14,6 +14,9 @@
     chev: '<path d="M9 6l6 6-6 6"/>',
     check: '<path d="M5 12.5l4.5 4.5L19 7"/>',
     x: '<path d="M6 6l12 12M18 6L6 18"/>',
+    key: '<circle cx="8" cy="15" r="4"/><path d="M11 12l9-9M16 7l3 3"/>',
+    ext: '<path d="M14 4h6v6M20 4l-9 9M18 14v5a1 1 0 01-1 1H5a1 1 0 01-1-1V7a1 1 0 011-1h5"/>',
+    copy: '<rect x="9" y="9" width="11" height="11" rx="2"/><path d="M5 15V5a1 1 0 011-1h10"/>',
     read: '<path d="M14 3H7a2 2 0 00-2 2v14a2 2 0 002 2h10a2 2 0 002-2V8z"/><path d="M14 3v5h5"/>',
     edit: '<path d="M12 20h9"/><path d="M16.5 3.5a2.1 2.1 0 013 3L7 19l-4 1 1-4z"/>',
     shell: '<path d="M4 17l6-5-6-5M12 19h8"/>',
@@ -24,6 +27,7 @@
     list: '<path d="M9 6h11M9 12h11M9 18h11M4 6h.01M4 12h.01M4 18h.01"/>',
     tool: '<path d="M14.7 6.3a4 4 0 00-5.4 5.4L3 18l3 3 6.3-6.3a4 4 0 005.4-5.4l-2.5 2.5-2.4-.6-.6-2.4z"/>',
     ask: '<circle cx="12" cy="12" r="9"/><path d="M9.5 9.5a2.5 2.5 0 114 2c-.9.5-1.5 1.1-1.5 2M12 17h.01"/>',
+    down: '<path d="M12 5v14M6 13l6 6 6-6"/>',
     warn: '<path d="M12 9v4M12 17h.01"/><path d="M10.3 3.9L1.8 18a2 2 0 001.7 3h17a2 2 0 001.7-3L13.7 3.9a2 2 0 00-3.4 0z"/>',
     think: '<path d="M9 18h6M10 21h4M12 3a6 6 0 00-3.5 10.9c.6.5 1 1.2 1 2.1h5c0-.9.4-1.6 1-2.1A6 6 0 0012 3z"/>',
     terminal: '<rect x="3" y="4.5" width="18" height="15" rx="2.5"/><path d="M7.5 10l3 2.2-3 2.2M13 15h3.5"/>',
@@ -65,11 +69,34 @@
     let retry = 0;
     let retryTimer = null;
     let visible = false;
-    const conversation = { turns: [], draft: [], working: false, model: null, notice: null, menu: null, connected: false, agents: {}, ready: false, usage: null, commands: [], auth: null, modes: null, options: [], terminals: [] };
+    // The conversation is a window on the turns of the session: the end of it is
+    // always here, the rest is fetched while the person scrolls up to it and let
+    // go when they leave it (see "the window of turns" below).
+    const conversation = { pending: null, draft: [], working: false, model: null, notice: null, menu: null, connected: false, agents: {}, ready: false, usage: null, commands: [], auth: null, modes: null, options: [], terminals: [] };
     const uploads = []; // attachments of the message being written
+    const loaded = new Map(); // turns the page has, by their number in the session
+    let total = 0;            // how many turns the session has
 
     // ------------------------------------------------------------- DOM
     const feed = element("div", { class: "chat-feed", role: "log", "aria-live": "polite" });
+    // The text of an answer arrives in many small pieces, from the agent and from
+    // its helpers: they are drawn together, once for each frame.
+    let feedFrame = 0;
+    // A helper is sent by its last steps. What a person scrolled up to is kept
+    // here, apart from the helpers, which are compared as a whole at each drawing.
+    const agentEarlier = new Map(); // id of the helper -> { lo, parts }: the steps from `lo` up to its last ones
+    const askingSteps = new Set();  // helpers whose earlier steps are being fetched
+    const STEP_CHUNK = 30;
+    let stepsPrepended = false;     // the next drawing of the drawer put steps above what is read
+    /** The steps of a helper as the page has them now (what the server sent). */
+    const stepsOf = (agent) => (agent.draft.length ? agent.draft : agent.turns[1]?.parts) || [];
+    function renderFeedSoon() {
+      feedFrame ||= requestAnimationFrame(() => { feedFrame = 0; renderFeed(); });
+    }
+    // Shown once the person scrolled away from the end: the way back to the live edge.
+    const jump = element("button", { type: "button", class: "chat-jump", hidden: true, title: "Back to the latest message", "aria-label": "Back to the latest message",
+      onclick: () => { following = true; feed.scrollTop = feed.scrollHeight; updateJump(); } }, svg("down"), "Latest");
+    const jumpAnchor = element("div", { class: "chat-jumpanchor" }, jump);
     // The status line: what the agent does, and on the right the cost and the two
     // quiet buttons for the background work (kept in place, so a click is not lost).
     const taskButton = (kind, label) => element("button", { type: "button", class: `chat-taskbutton kind-${kind}`, hidden: true, "data-kind": kind, "aria-expanded": "false", title: label, "aria-label": label, onclick: () => toggleKind(kind) });
@@ -115,7 +142,11 @@
     // The model and the effort, as the agent offers them.
     const optionBar = element("div", { class: "chat-options" });
     const modeSelect = element("select", { class: "chat-session-mode", title: "How often the agent asks before it acts", "aria-label": "Mode", hidden: true });
-    modeSelect.addEventListener("change", () => send({ t: "mode", id: modeSelect.value }));
+    modeSelect.addEventListener("change", () => {
+      const mode = modeSelect.value;
+      modeSelect.value = conversation.modes.current;
+      send({ t: "mode", id: mode });
+    });
     // The size of the text, kept for every conversation of this browser.
     const ZOOMS = [0.85, 1, 1.15, 1.3, 1.5, 1.75, 2];
     const DEFAULT_ZOOM = 1.15;
@@ -141,6 +172,7 @@
         settingsButton,
         element("div", { class: "chat-controls" }, optionBar, zoomBox, modeSelect)),
       feed,
+      jumpAnchor,
       drawerAnchor,
       tray,
       status,
@@ -186,6 +218,10 @@
         if (ws !== socket) return;
         ws = null;
         conversation.connected = false;
+        askingSteps.clear();
+        for (const callbacks of pendingTools.values()) for (const show of callbacks) show(null);
+        pendingTools.clear();
+        renderPanel();
         renderStatus();
         if (visible) retryTimer = setTimeout(connect, Math.min(1000 * 2 ** retry++, 10000));
       };
@@ -211,28 +247,71 @@
     function handle(message) {
       switch (message.t) {
         case "state":
-          Object.assign(conversation, { turns: message.turns, draft: message.draft || [], working: message.working, model: message.model, notice: message.notice, agents: message.agents || {} });
+          resetWindow(message);
+          agentEarlier.clear();
+          askingSteps.clear();
+          Object.assign(conversation, { pending: null, draft: message.draft || [], working: message.working, model: message.model, notice: message.notice, agents: message.agents || {} });
           Object.assign(conversation, { ready: !!message.ready, usage: message.usage || null, commands: message.commands || [], auth: message.auth || null, menu: message.menu || null, modes: message.modes || null, options: message.options || [], terminals: message.terminals || [] });
           renderFeed();
           renderMenu(); renderStatus(); renderModes(); renderOptions(); renderAuth();
           break;
         case "turns":
-          conversation.turns = message.turns;
+          applyChanges(message);
+          conversation.pending = null;
           conversation.draft = [];
           conversation.notice = null;
           renderFeed();
           break;
-        case "agent":
-          conversation.agents[message.id] = { turns: message.turns, draft: message.draft || [], working: message.working, agent_id: message.agent_id, title: message.title, background: message.background, cancelable: message.cancelable };
+        case "range":
+          takeRange(message);
           renderFeed();
           break;
+        case "tool":
+          for (const show of pendingTools.get(message.id) || []) show(message.tool);
+          pendingTools.delete(message.id);
+          break;
+        case "agent": {
+          const before = conversation.agents[message.id];
+          let held = agentEarlier.get(message.id);
+          if (!held && before && askingSteps.has(message.id)) {
+            held = { lo: before.omitted, parts: [] };
+            agentEarlier.set(message.id, held);
+          }
+          // The window of its last steps moved on: what left it is kept, so what was
+          // scrolled up to stays one piece.
+          if (held && before && message.omitted > before.omitted) {
+            const moved = message.omitted - before.omitted;
+            const previous = stepsOf(before);
+            // A burst can skip an entire window. Keep the load button at the
+            // new boundary instead of joining two unrelated ranges.
+            if (moved > previous.length) agentEarlier.delete(message.id);
+            else held.parts.push(...previous.slice(0, moved));
+          }
+          conversation.agents[message.id] = { turns: message.turns, draft: message.draft || [], working: message.working, agent_id: message.agent_id, title: message.title, background: message.background, cancelable: message.cancelable, omitted: message.omitted || 0 };
+          renderFeedSoon();
+          break;
+        }
+        case "agent_range": {
+          askingSteps.delete(message.id);
+          const agent = conversation.agents[message.id];
+          if (!agent) { renderFeedSoon(); break; }
+          const held = agentEarlier.get(message.id);
+          const start = held ? held.lo : agent.omitted;
+          // Only steps that join what is held, with nothing missing between.
+          if (message.from > start || message.from + message.parts.length < start) { renderFeedSoon(); break; }
+          const take = message.parts.slice(0, start - message.from);
+          agentEarlier.set(message.id, { lo: message.from, parts: take.concat(held ? held.parts : []) });
+          stepsPrepended = true;
+          renderFeed();
+          break;
+        }
         case "agent_draft":
           if (conversation.agents[message.id]) conversation.agents[message.id].draft = message.parts;
-          renderFeed();
+          renderFeedSoon();
           break;
         case "draft":
           conversation.draft = message.parts;
-          renderFeed();
+          renderFeedSoon();
           break;
         case "working":
           conversation.working = message.value;
@@ -243,7 +322,7 @@
         case "ready":
           conversation.ready = message.value;
           // The empty conversation says whether the agent is starting.
-          if (!conversation.turns.length && !conversation.draft.length) renderFeed();
+          if (isEmpty()) renderFeed();
           renderStatus();
           break;
         case "modes":
@@ -276,7 +355,7 @@
           break;
         case "notice":
           conversation.notice = message.text;
-          if (!conversation.turns.length && !conversation.draft.length) renderFeed();
+          if (isEmpty()) renderFeed();
           renderStatus();
           break;
         case "menu":
@@ -385,8 +464,11 @@
     // ----------------------------------------------------------- parts
     const mediaUrl = (image) => `/api/terminals/${id}/media/${image.id}`;
     // Whether the feed follows new content. Pictures change the height when
-    // they load, after the feed was scrolled.
+    // they load, after the feed was scrolled. It stays on until the person
+    // scrolls up, and comes back only at the very end: a small scroll up must
+    // not be undone by the next piece of text.
     let following = true;
+    function updateJump() { jump.hidden = following; }
     function picture(image) {
       const img = element("img", { src: mediaUrl(image), alt: "Picture", loading: "lazy" });
       img.addEventListener("load", () => { if (following) feed.scrollTop = feed.scrollHeight; });
@@ -403,7 +485,7 @@
     }
 
     function diffLines(label, text, cls) {
-      return element("pre", { class: `diff ${cls}` }, ...text.split("\n").slice(0, 80).map((line) => element("span", {}, `${label} ${line}\n`)));
+      return element("pre", { class: `diff ${cls}` }, text.replace(/^/gm, `${label} `));
     }
 
     /** The helper agent a tool call started. The result of the call names it
@@ -578,7 +660,8 @@
       const fresh = shownKey !== view || !head || !old;
       const headNow = JSON.stringify([task.key, task.title, task.running, task.cancelable, viewFrom]);
       const agent = task.kind === "agent" ? conversation.agents[task.id] : null;
-      const bodyNow = task.kind === "agent" ? JSON.stringify(agent || null) : String(task.command?.output || "");
+      const earlierNow = agentEarlier.get(task.id);
+      const bodyNow = task.kind === "agent" ? JSON.stringify(agent || null) + (earlierNow ? `${earlierNow.lo}:${earlierNow.parts.length}` : "") : String(task.command?.output || "");
       const newHead = () => element("div", { class: "detail-head" },
         // Opened from a bar, there is no list behind it: only the cross.
         viewFrom === "list" ? element("button", { type: "button", class: "detail-back", onclick: backToList, title: "Back to the list (Esc)" }, svg("chev"), "Back") : null,
@@ -589,11 +672,15 @@
         closeButton());
       const newBody = () => {
         let content;
-        if (task.kind === "agent") content = agent ? agentBody({ summary: task.title }, { id: task.id, agent }) : element("p", { class: "muted" }, "This agent is no longer available.");
+        if (task.kind === "agent") content = agent ? agentBody({ summary: task.title }, { id: task.id, agent }, { scrollable: true }) : element("p", { class: "muted" }, "This agent is no longer available.");
         else content = element("div", { class: "agent" }, element("pre", { class: "code out" }, element("code", {}, clip(task.command?.output || "No output yet."))));
-        return element("div", { class: "detail-body" }, element("div", { class: "detail-column" }, content));
+        const body = element("div", { class: "detail-body" }, element("div", { class: "detail-column" }, content));
+        // Scrolling up to the top of a helper asks for the steps before.
+        if (task.kind === "agent") body.addEventListener("scroll", () => { if (body.scrollTop < 120) loadEarlierSteps(task.id); }, { passive: true });
+        return body;
       };
       if (fresh) {
+        stepsPrepended = false;
         const body = newBody();
         drawer.replaceChildren(newHead(), body);
         body.scrollTop = body.scrollHeight;
@@ -602,13 +689,20 @@
         if (headNow !== headSignature) head.replaceWith(newHead());
         if (bodyNow !== bodySignature) {
           const nearBottom = old.scrollHeight - old.scrollTop - old.clientHeight < 80;
+          const was = { top: old.scrollTop, height: old.scrollHeight };
           const restore = preserveControls(drawer);
           const body = newBody();
           old.replaceWith(body);
           restore();
+          // What is read stays where it is: steps put above push it down by their height.
           if (nearBottom) body.scrollTop = body.scrollHeight;
+          else body.scrollTop = was.top + (stepsPrepended ? body.scrollHeight - was.height : 0);
+          stepsPrepended = false;
         }
       }
+      // Changing the loading indicator must not rebuild open tool details.
+      const earlier = drawer.querySelector(".agent-earlier");
+      if (earlier) earlier.disabled = askingSteps.has(task.id);
       headSignature = headNow;
       bodySignature = bodyNow;
       shownKey = view;
@@ -628,6 +722,13 @@
     document.addEventListener("keydown", onEscape);
     // A tap on the conversation closes the drawer.
     feed.addEventListener("click", () => { if (drawerOpen) closeDrawer(); });
+    // The frame and the title bar of the window put it away, as its cross does; what is
+    // in the bar (the way back, the stop button, the cross) keeps its own action.
+    drawer.addEventListener("click", (event) => {
+      if (!drawerOpen) return;
+      const bar = event.target.closest(".detail-head");
+      if (event.target === drawer || (bar && !event.target.closest("button, a, input, select"))) closeDrawer();
+    });
 
     /** Whether the list under the conversation shows this call. */
     function inBackgroundList(tool) {
@@ -636,8 +737,30 @@
       return !!helper && helper.working && !!helper.background;
     }
 
-    function agentBody(tool, { id, agent }) {
+    /** Asks for the steps before the ones the page has, of a helper. */
+    function loadEarlierSteps(id) {
+      const agent = conversation.agents[id];
+      if (!agent || askingSteps.has(id)) return;
+      const start = agentEarlier.get(id)?.lo ?? agent.omitted;
+      if (start <= 0) return;
+      askingSteps.add(id);
+      if (!send({ t: "agent_range", id, from: Math.max(0, start - STEP_CHUNK), to: start })) askingSteps.delete(id);
+      else renderPanel();
+    }
+
+    // `scrollable`: the drawer, which loads the earlier steps as it is scrolled up.
+    // In a call of the conversation a helper keeps to its last steps.
+    function agentBody(tool, { id, agent }, { scrollable = false } = {}) {
       const box = element("div", { class: "agent" });
+      const held = scrollable ? agentEarlier.get(id) : null;
+      const start = held ? held.lo : agent.omitted;
+      if (start > 0) {
+        if (scrollable) box.append(element("button", { type: "button", class: "show-all agent-earlier", onclick: () => loadEarlierSteps(id) },
+          element("span", { class: "earlier-label" }, `Load earlier steps (${start})`),
+          element("span", { class: "earlier-loading" }, spinner(), "Loading earlier steps…")));
+        else box.append(element("p", { class: "muted agent-omitted" }, `… ${start} earlier steps are not shown`));
+      }
+      if (held) box.append(...partsView(held.parts.slice(0, Math.max(0, agent.omitted - held.lo)).filter((part) => part.type !== "image"), { live: false }));
       // The first message is the prompt, which the call already shows.
       const turns = agent.turns.slice(1);
       const nodes = turns.flatMap((turn) => partsView(turn.parts.filter((part) => part.type !== "image"), { live: false }));
@@ -648,7 +771,7 @@
       return box;
     }
 
-    function toolDetail(tool) {
+    function toolDetail(tool, full = false) {
       const box = element("div", { class: "step-detail" });
       const input = tool.input || {};
       if (tool.kind === "shell" && input.command) box.append(element("pre", { class: "code" }, element("code", {}, `$ ${input.command}`)));
@@ -662,14 +785,49 @@
       else if (tool.kind === "plan" && input.plan) box.append(markdown(String(input.plan)));
       else if (tool.kind === "todo" && Array.isArray(input.todos)) box.append(todoList(input.todos));
       else if (tool.kind === "agent" && input.prompt) box.append(element("details", { class: "agent-prompt" }, element("summary", {}, "Instructions"), markdown(String(input.prompt))));
-      else if (!tool.output && tool.kind !== "read") box.append(element("pre", { class: "code" }, element("code", {}, clip(JSON.stringify(input, null, 2)))));
+      else if (full || (!tool.output && tool.kind !== "read")) {
+        const json = JSON.stringify(input, null, 2);
+        box.append(element("pre", { class: "code" }, element("code", {}, full ? json : clip(json))));
+      }
       const helper = agentOf(tool);
       if (helper) box.append(agentBody(tool, helper));
       if (tool.output) {
         for (const image of tool.output.images || []) box.append(picture(image));
-        if (tool.output.text && tool.kind !== "plan") box.append(element("pre", { class: `code out${tool.output.error ? " error" : ""}` }, element("code", {}, clip(tool.output.text))));
+        if (tool.output.text && tool.kind !== "plan") box.append(element("pre", { class: `code out${tool.output.error ? " error" : ""}` }, element("code", {}, full ? tool.output.text : clip(tool.output.text))));
+      }
+      // The long texts of a call are cut at first: the rest comes when asked.
+      if (tool.truncated) {
+        // Update just this detail. Rebuilding the feed would close folded
+        // groups and would not update the copy inside a helper's drawer.
+        const more = element("button", { type: "button", class: "show-all", onclick: () => {
+          if (!pendingTools.has(tool.id)) {
+            if (!send({ t: "tool", id: tool.id })) return;
+            pendingTools.set(tool.id, []);
+          }
+          more.disabled = true;
+          more.textContent = "Loading…";
+          pendingTools.get(tool.id).push((whole) => {
+            if (!box.isConnected) return;
+            if (whole) box.replaceWith(toolDetail(whole, true));
+            else { more.disabled = false; more.textContent = "Try again"; }
+          });
+        } },
+          `Showing the start of ${Math.max(1, Math.round(tool.truncated / 1024))} KB · Show everything`);
+        box.append(more);
       }
       return box;
+    }
+
+    /** What a closed <details> holds is built when it is first opened: a
+     *  conversation has thousands of them, and almost none is ever read. */
+    function lazily(details, build) {
+      if (details.open) { details.append(build()); return details; }
+      details.addEventListener("toggle", () => {
+        if (!details.open || details.dataset.built) return;
+        details.dataset.built = "1";
+        details.append(build());
+      });
+      return details;
     }
 
     function todoList(todos) {
@@ -683,7 +841,7 @@
       // the step was open until then, and a new key forgets that.
       const background = !!agentOf(tool)?.agent.background;
       const failed = tool.output?.error;
-      const hasDetail = !!(tool.output?.text || tool.output?.images?.length || ["shell", "edit", "write", "plan", "todo", "agent"].includes(tool.kind) || running);
+      const hasDetail = !!(tool.truncated || tool.output?.text || tool.output?.images?.length || ["shell", "edit", "write", "plan", "todo", "agent"].includes(tool.kind) || running);
       const row = element(
         "details",
         { "data-chat-key": `tool:${tool.id}${background ? ":bg" : ""}`, class: `step${running ? " running" : ""}${failed ? " failed" : ""}`, open: tool.kind === "plan" || tool.kind === "todo" || (tool.kind === "agent" && running && !agentOf(tool)?.agent.background) || undefined },
@@ -691,8 +849,7 @@
           running ? spinner() : svg(failed ? "x" : KIND_ICON[tool.kind] || "tool"),
           toolLabel(tool), hasDetail ? svg("chev") : null),
       );
-      if (hasDetail) row.append(toolDetail(tool));
-      return row;
+      return hasDetail ? lazily(row, () => toolDetail(tool)) : row;
     }
 
     /** Consecutive tool calls fold into one line once they are done. */
@@ -705,9 +862,9 @@
         counts.set(verb, (counts.get(verb) || 0) + 1);
       }
       const summary = [...counts].map(([verb, count]) => `${verb} ×${count}`).join(" · ");
-      return element("details", { class: "steps group", open: running || live || undefined },
-        element("summary", {}, running ? spinner() : svg("check"), element("span", { class: "step-label" }, running ? `${tools.length} steps, working…` : `${tools.length} steps`, element("span", { class: "muted" }, ` ${summary}`)), svg("chev")),
-        element("div", { class: "group-body" }, tools.map(step)));
+      return lazily(element("details", { class: "steps group", open: running || live || undefined },
+        element("summary", {}, running ? spinner() : svg("check"), element("span", { class: "step-label" }, running ? `${tools.length} steps, working…` : `${tools.length} steps`, element("span", { class: "muted" }, ` ${summary}`)), svg("chev"))),
+        () => element("div", { class: "group-body" }, tools.map(step)));
     }
 
     // ------------------------------------------------------- questions
@@ -898,6 +1055,7 @@
       const hit = turnCache.get(index);
       if (hit?.signature === signature) return hit.nodes;
       const nodes = turnViews(turn);
+      for (const node of nodes) node.dataset.turn = String(index);
       turnCache.set(index, { signature, nodes });
       return nodes;
     }
@@ -911,11 +1069,189 @@
       });
     }
 
+    // ------------------------------------------------ the window of turns
+    // A conversation of thousands of turns is not sent nor drawn whole. The page
+    // has the end of it, asks for what is above when the person scrolls up to
+    // it, and lets go of what they are not reading any more. What is not here
+    // stands as a blank of the height it had, so the scrollbar stays true.
+    const TAIL = 40;          // the end of the conversation stays loaded
+    const CHUNK = 30;         // turns asked for at a time
+    const MARGIN = 900;       // px around the screen where a blank is filled
+    const KEEP_NEAR = 30;     // turns kept on each side of what is on screen
+    const IDLE_MS = 45000;    // a turn not on screen for so long is let go
+    const MAX_LOADED = 150;   // turns kept before the end, however recent
+    const heights = new Map(); // px a turn took, measured when it left
+    const seenAt = new Map();  // when a turn was last near the screen
+    const asked = new Set();   // chunks being fetched, by their first turn
+    const gaps = new Map();    // the blank nodes, by the range they stand for
+    const pendingTools = new Map(); // open details waiting for a full call, by id
+
+    const isEmpty = () => !total && !conversation.pending && !conversation.draft.length;
+
+    /** The state of a browser that connects: the end of the conversation. */
+    function resetWindow(message) {
+      loaded.clear();
+      heights.clear();
+      seenAt.clear();
+      asked.clear();
+      pendingTools.clear();
+      turnCache.clear();
+      total = message.total ?? message.turns.length;
+      const first = message.first ?? 0;
+      message.turns.forEach((turn, offset) => { loaded.set(first + offset, turn); seenAt.set(first + offset, Date.now()); });
+    }
+
+    /** The turns that changed or came. One that is not here is fetched when it is
+     *  scrolled to, so it comes fresh. */
+    function applyChanges(message) {
+      const before = total;
+      total = message.total;
+      for (const { i, turn } of message.changes) {
+        if (loaded.has(i) || i >= before) { loaded.set(i, turn); seenAt.set(i, Date.now()); }
+      }
+    }
+
+    function takeRange(message) {
+      asked.delete(message.from);
+      // Only a snapshot or a turns update advances the live end. A range
+      // can arrive before the update that announces the newest turns.
+      message.turns.forEach((turn, offset) => {
+        const index = message.from + offset;
+        if (!loaded.has(index)) { loaded.set(index, turn); seenAt.set(index, Date.now()); }
+      });
+    }
+
+    const averageHeight = () => {
+      const known = [...heights.values()];
+      return known.length ? known.reduce((sum, height) => sum + height, 0) / known.length : 180;
+    };
+
+    /** The blank for turns `from` to before `to`. */
+    function gapNode(from, to) {
+      const key = `${from}-${to}`;
+      let node = gaps.get(key);
+      if (!node) {
+        node = element("div", { class: "chat-gap", "aria-hidden": "true" });
+        gaps.set(key, node);
+      }
+      node.dataset.from = String(from);
+      node.dataset.to = String(to);
+      let height = 0;
+      const estimate = averageHeight();
+      for (let index = from; index < to; index++) height += heights.get(index) ?? estimate;
+      node.style.height = `${Math.round(height)}px`;
+      const loading = [...asked].some((start) => start >= from && start < to);
+      node.classList.toggle("loading", loading);
+      const label = `${to - from} earlier message${to - from === 1 ? "" : "s"}`;
+      if (node.dataset.label !== `${label}${loading}`) {
+        node.dataset.label = `${label}${loading}`;
+        node.replaceChildren(...(loading ? [spinner()] : []), label);
+      }
+      return node;
+    }
+
+    /** Asks for the turns of the blanks that are near the screen. The chunk is the
+     *  one next to the edge that is in view. */
+    function fillGaps() {
+      if (parked || !visible || ws?.readyState !== mux.OPEN) return;
+      const view = feed.getBoundingClientRect();
+      for (const node of feed.querySelectorAll(".chat-gap")) {
+        const box = node.getBoundingClientRect();
+        if (box.bottom < view.top - MARGIN || box.top > view.bottom + MARGIN) continue;
+        const from = Number(node.dataset.from);
+        const to = Number(node.dataset.to);
+        // The bottom of a blank that goes up past the screen, else its top.
+        const fromBottom = box.top < view.top;
+        const start = fromBottom ? Math.max(from, to - CHUNK) : from;
+        const end = fromBottom ? to : Math.min(to, from + CHUNK);
+        if (asked.has(start)) continue;
+        asked.add(start);
+        ws.send(JSON.stringify({ t: "range", from: start, to: end }));
+        node.classList.add("loading");
+      }
+    }
+    let fillScheduled = false;
+    function scheduleFill() {
+      if (fillScheduled) return;
+      fillScheduled = true;
+      requestAnimationFrame(() => { fillScheduled = false; fillGaps(); });
+    }
+
+    /** The first turn on screen, to keep where it is when what is above changes. */
+    function anchorTurn() {
+      const view = feed.getBoundingClientRect();
+      for (const child of feed.children) {
+        if (child.dataset.turn === undefined) continue;
+        const box = child.getBoundingClientRect();
+        if (box.top >= view.bottom) break;
+        if (box.bottom > view.top + 1) return child;
+      }
+      return null;
+    }
+
+    /** Lets go of the turns far from the screen that have not been read for a
+     *  while, and of the oldest when too many are here. The end stays. */
+    function evict() {
+      if (!visible || !loaded.size) return;
+      const now = Date.now();
+      const view = feed.getBoundingClientRect();
+      const near = [];
+      if (parked?.turn != null) {
+        near.push(parked.turn);
+      } else {
+        for (const child of feed.children) {
+          if (child.dataset.turn === undefined) continue;
+          const box = child.getBoundingClientRect();
+          if (box.bottom > view.top - view.height && box.top < view.bottom + view.height) near.push(Number(child.dataset.turn));
+        }
+      }
+      if (near.length) {
+        const low = Math.min(...near) - KEEP_NEAR;
+        const high = Math.max(...near) + KEEP_NEAR;
+        for (const index of loaded.keys()) if (index >= low && index <= high) seenAt.set(index, now);
+      }
+      const letGo = [...loaded.keys()].filter((index) => index < total - TAIL);
+      const forgotten = letGo.filter((index) => now - (seenAt.get(index) ?? 0) > IDLE_MS);
+      const rest = letGo.filter((index) => !forgotten.includes(index));
+      if (rest.length > MAX_LOADED) {
+        const middle = near.length ? near[Math.floor(near.length / 2)] : total;
+        rest.sort((a, b) => Math.abs(b - middle) - Math.abs(a - middle));
+        forgotten.push(...rest.slice(0, rest.length - MAX_LOADED));
+      }
+      if (!forgotten.length) return;
+      for (const index of forgotten) {
+        const nodes = turnCache.get(index)?.nodes;
+        if (nodes?.length && nodes[0].isConnected) {
+          const style = getComputedStyle(nodes[0]);
+          heights.set(index, nodes.at(-1).getBoundingClientRect().bottom - nodes[0].getBoundingClientRect().top + parseFloat(style.marginBottom || "0"));
+        }
+        loaded.delete(index);
+        turnCache.delete(index);
+        seenAt.delete(index);
+      }
+      renderFeed();
+    }
+    const evictTimer = setInterval(evict, 5000);
+
     function renderFeed() {
+      if (feedFrame) { cancelAnimationFrame(feedFrame); feedFrame = 0; }
       if (!visible) return;
-      const nearBottom = feed.scrollHeight - feed.scrollTop - feed.clientHeight < 80;
-      following = nearBottom;
-      const nodes = conversation.turns.flatMap((turn, index) => cachedTurnViews(turn, index));
+      const nearBottom = following;
+      // What is above the screen changes height as turns come and go: the first
+      // turn on screen stays where it was.
+      const anchor = nearBottom ? null : anchorTurn();
+      const anchorTop = anchor?.getBoundingClientRect().top;
+      const nodes = [];
+      const wanted = new Set();
+      let next = 0;
+      for (const index of [...loaded.keys()].sort((a, b) => a - b)) {
+        if (index > next) { const gap = gapNode(next, index); wanted.add(gap); nodes.push(gap); }
+        nodes.push(...cachedTurnViews(loaded.get(index), index));
+        next = index + 1;
+      }
+      if (next < total) { const gap = gapNode(next, total); wanted.add(gap); nodes.push(gap); }
+      for (const [key, node] of gaps) if (!wanted.has(node)) gaps.delete(key);
+      if (conversation.pending) nodes.push(...cachedTurnViews(conversation.pending, total));
       if (conversation.draft.length) nodes.push(...turnViews({ role: "assistant", parts: conversation.draft }, { live: true }));
       if (!nodes.length) {
         // An agent that does not start says why here, where it is seen.
@@ -928,8 +1264,11 @@
       reconcile(feed, nodes);
       restore();
       if (nearBottom) feed.scrollTop = feed.scrollHeight;
+      else if (anchor?.isConnected) feed.scrollTop += anchor.getBoundingClientRect().top - anchorTop;
+      updateJump();
       renderPanel();
       renderStatus();
+      scheduleFill();
     }
 
     function renderStatus() {
@@ -948,17 +1287,21 @@
       if (usageSpan.textContent !== used) usageSpan.textContent = used;
     }
 
-    /** A list for each setting the agent offers (the model, the effort): it
-     *  applies from the next message, so it waits while the agent works. */
+    /** The model and effort can change while a turn is in progress. */
     function renderOptions() {
       if (!optionBar) return;
       const options = conversation.options || [];
       optionBar.hidden = !options.length;
       optionBar.replaceChildren(...options.map((option) => {
-        const select = element("select", { class: "chat-session-option", "aria-label": option.name, title: option.name, disabled: conversation.working || undefined },
+        const select = element("select", { class: "chat-session-option", "aria-label": option.name, title: conversation.working ? `${option.name}: applies from the next message` : option.name },
           ...option.choices.map((choice) => element("option", { value: choice.value, title: choice.description }, choice.name)));
         select.value = option.current;
-        select.addEventListener("change", () => send({ t: "option", id: option.id, value: select.value }));
+        select.addEventListener("change", () => {
+          // A refusal leaves the server's options unchanged, so no update follows.
+          const value = select.value;
+          select.value = option.current;
+          send({ t: "option", id: option.id, value });
+        });
         return element("label", { class: "chat-option" }, element("span", {}, option.name), select);
       }));
     }
@@ -1009,7 +1352,7 @@
       const primary = menu.options.findIndex((option) => /^(yes|allow|approve|proceed|accept|continue|trust|submit)/i.test(option.label));
       const options = element("div", { class: "menu-options" });
       menu.options.forEach((option, index) => {
-        if (FREE_TEXT.test(option.label)) { options.append(freeText(index, option.label)); return; }
+        if (option.text || FREE_TEXT.test(option.label)) { options.append(freeText(index, option.label)); return; }
         options.append(element("button", { type: "button", class: index === (primary < 0 ? menu.options.findIndex((o) => o.selected) : primary) ? "primary" : "", onclick: () => {
           // A page the agent asks for opens on this click, which the browser allows.
           if (menu.link && index === 0) window.open(menu.link, "_blank", "noopener,noreferrer");
@@ -1018,12 +1361,14 @@
           option.number ? element("kbd", {}, option.number) : null, option.label.replace(/\s*\(esc\)\s*$/i, "")));
       });
       menuBox.append(options);
+      // A page the agent asks for can be copied, to open it on another device.
+      if (menu.link) { const link = linkField(menu.link); menuBox.append(element("div", { class: "menu-link" }, link.field, link.copy)); }
       restore();
       renderStatus();
     }
 
     function pendingQuestion() {
-      const last = conversation.draft.length ? conversation.draft : conversation.turns.at(-1)?.parts || [];
+      const last = conversation.draft.length ? conversation.draft : (conversation.pending ?? loaded.get(total - 1))?.parts || [];
       for (let index = last.length - 1; index >= 0; index--) if (last[index].type === "question" && last[index].answer == null) return last[index];
       return null;
     }
@@ -1068,6 +1413,12 @@
       if ((!text && !ready.length) || uploads.some((upload) => !upload.path && !upload.error)) return;
       if (!conversation.ready) { toast("The agent is not ready to receive a message", "error"); return; }
       if (conversation.menu) { toast("The agent is waiting for an answer first", "error"); return; }
+      if (!ready.length && clientCommand(text)) {
+        input.value = "";
+        renderSlash();
+        grow();
+        return;
+      }
       if (!send({ t: "send", text, files: ready.map((upload) => upload.path) })) return;
       input.value = "";
       historyAt = null;
@@ -1080,7 +1431,7 @@
       const command = text.startsWith("/");
       const parts = command && !ready.length ? [{ type: "event", kind: "command", title: text, detail: "" }]
         : [...(text ? [{ type: "text", text }] : []), ...ready.map((upload) => ({ type: "text", text: `📎 ${upload.name}` }))];
-      conversation.turns = [...conversation.turns, { role: "user", parts }];
+      conversation.pending = { role: "user", parts };
       if (!command) conversation.working = true;
       following = true;
       renderFeed();
@@ -1093,7 +1444,7 @@
     let unsent = "";      // what was being written when the arrows were first used
     function sentMessages() {
       const messages = [];
-      for (const turn of conversation.turns) {
+      for (const turn of [...loaded.keys()].sort((a, b) => a - b).map((index) => loaded.get(index))) {
         if (turn.role !== "user") continue;
         const text = turn.parts.filter((part) => part.type === "text" && !part.text.startsWith("📎")).map((part) => part.text).join("\n").trim()
           || turn.parts.find((part) => part.type === "event" && part.kind === "command")?.title || "";
@@ -1133,31 +1484,98 @@
     const onThisMachine = ["localhost", "127.0.0.1", "[::1]"].includes(location.hostname);
     let secretFor = null;
     let secretText = "";
+    let codeText = "";
+    let codeLogin = null;
+    // `/login` offers the ways again to someone who is signed in, until they
+    // close the panel or what they started is done.
+    let loginAsked = false;
+    let hadLoginPrompt = false;
+    let shownAuth = "";
+
+    /** The link of a page, to select and to copy: it may have to be opened on another device. */
+    function linkField(url, used) {
+      const field = element("input", { class: "link-field", type: "text", readonly: true, value: url, oncopy: used, "aria-label": "Link of the page", onfocus: (event) => event.target.select() });
+      const copy = element("button", { type: "button", class: "signin-btn", onclick: async () => {
+        try { await navigator.clipboard.writeText(url); used?.(); toast("Link copied", "ok"); }
+        // Not allowed on a page that is not secure: the link is there to select.
+        catch { field.focus(); toast("Could not copy: the link is selected, copy it yourself", "error"); }
+      } }, svg("copy"), "Copy link");
+      return { field, copy };
+    }
+    const signInStep = (number, ...content) => element("li", { class: "signin-step" }, element("span", { class: "step-n" }, String(number)), element("div", { class: "step-body" }, ...content.filter(Boolean)));
+
+    /** The steps of a sign-in on a page: open it (or copy its link), then give the code it shows. */
+    function pageSteps(page, code, login) {
+      // Opening the page or copying its link both answer the agent's request.
+      const used = () => { if (page && !page.answered) send({ t: "login_page", login }); };
+      const link = page && linkField(page.url, used);
+      // A code to type on the page (Codex's device login) is shown whole, to copy.
+      const userCode = page?.user_code ? element("div", { class: "user-code" },
+        element("code", {}, page.user_code),
+        element("button", { type: "button", class: "signin-btn", onclick: async () => {
+          try { await navigator.clipboard.writeText(page.user_code); toast("Code copied", "ok"); }
+          catch { toast("Could not copy: select the code and copy it yourself", "error"); }
+        } }, svg("copy"), "Copy code")) : null;
+      const steps = page ? [signInStep(1,
+        element("div", { class: "step-text" }, page.message || "Open this page and sign in."),
+        userCode,
+        element("div", { class: "signin-actions" },
+          element("a", { class: "signin-btn primary", href: page.url, target: "_blank", rel: "noopener noreferrer", onclick: used }, "Open the page", svg("ext")),
+          link.copy),
+        link.field)] : [];
+      if (code) {
+        const submit = (event) => { event.preventDefault(); if (codeText.trim() && send({ t: "login_code", login, text: codeText })) codeText = ""; };
+        steps.push(signInStep(page ? 2 : 1,
+          element("div", { class: "step-text" }, code.message || "Paste the code the page shows."),
+          element("form", { class: "signin-code", onsubmit: submit },
+            element("input", { type: "text", autocomplete: "off", autocapitalize: "off", spellcheck: "false", placeholder: code.label, "aria-label": code.label, value: codeText, oninput: (e) => { codeText = e.target.value; } }),
+            element("button", { type: "submit", class: "signin-btn primary" }, "Continue"))));
+      } else if (page?.code_sent) {
+        steps.push(signInStep(2, element("div", { class: "step-text waiting" }, element("span", { class: "spinner" }), "Checking the code…")));
+      }
+      return steps;
+    }
+
     function renderAuth() {
       const auth = conversation.auth;
       const page = auth?.page;
-      const methods = (auth && !auth.signed_in ? auth.methods : []).filter((method) => onThisMachine || !LOCAL_ONLY_LOGINS.has(method.id));
-      signIn.hidden = !methods.length && !page && !auth?.error;
-      if (signIn.hidden) { signIn.replaceChildren(); return; }
+      const code = auth?.code;
+      if (!code || codeLogin !== auth.login) codeText = "";
+      codeLogin = auth?.login;
+      if (hadLoginPrompt && !page && !code) loginAsked = false;
+      hadLoginPrompt = !!(page || code);
+      const asked = loginAsked && auth?.signed_in;
+      const methods = (auth && (!auth.signed_in || asked) ? auth.methods : []).filter((method) => onThisMachine || !LOCAL_ONLY_LOGINS.has(method.id));
+      signIn.hidden = !methods.length && !page && !code && !auth?.error;
+      if (signIn.hidden) { secretFor = null; secretText = ""; signIn.replaceChildren(); shownAuth = ""; return; }
+      // The panel is drawn again only when something changed: a field being
+      // typed in keeps its focus while the conversation goes on.
+      const drawn = JSON.stringify([auth, asked, secretFor]);
+      if (drawn === shownAuth) return;
+      shownAuth = drawn;
       const key = secretFor && methods.find((method) => method.id === secretFor);
-      const submitKey = () => { if (secretText) { send({ t: "login", method: key.id, secret: secretText }); secretFor = null; secretText = ""; renderAuth(); } };
-      // The instructions of a page the person opened (its code) stay in view until the
-      // agent is done with it; a new code can be asked with the same buttons.
+      const submitKey = () => { if (secretText && send({ t: "login", method: key.id, secret: secretText })) { secretFor = null; secretText = ""; renderAuth(); } };
+      const subtitle = page || code ? "Follow the steps, the agent waits for you."
+        : asked ? `Signed in${auth.account ? ` as ${auth.account}` : ""}. Choose a way to sign in again.`
+        : "The agent is not signed in. Choose a way to sign in.";
+      const choose = (method) => {
+        if (method.secret) { secretFor = method.id; secretText = ""; renderAuth(); signIn.querySelector(".signin-key input")?.focus(); }
+        else if (send({ t: "login", method: method.id })) { secretFor = null; secretText = ""; renderAuth(); }
+      };
       signIn.replaceChildren(...[
-        auth?.error ? element("div", { class: "signin-row signin-error" }, svg("warn"), `Signing in failed: ${auth.error}`) : null,
-        page ? element("div", { class: "signin-row signin-page" }, page.message) : null,
-        page ? element("div", { class: "signin-row" }, element("a", { class: "signin-link", href: page.url, target: "_blank", rel: "noopener noreferrer" }, "Open the page again")) : null,
-        !page && !auth?.error ? element("div", { class: "signin-row signin-text" }, "The agent is not signed in.") : null,
-        element("div", { class: "signin-row signin-methods" }, ...methods.map((method) => element("button", {
-          type: "button", title: method.description || "",
-          onclick: () => {
-            if (method.secret) { secretFor = method.id; secretText = ""; renderAuth(); signIn.querySelector("input")?.focus(); }
-            else send({ t: "login", method: method.id });
-          },
-        }, method.name || method.id))),
-        key ? element("form", { class: "signin-row signin-key", onsubmit: (e) => { e.preventDefault(); submitKey(); } },
+        element("div", { class: "signin-head" },
+          ...[element("span", { class: "signin-icon" }, svg("key")),
+          element("div", { class: "signin-title" }, element("b", {}, page || code ? "Sign in" : asked ? "Sign in again" : "Sign in to continue"), element("span", {}, subtitle)),
+          asked && !page && !code ? element("button", { type: "button", class: "signin-x", title: "Close", "aria-label": "Close", onclick: () => { loginAsked = false; renderAuth(); } }, svg("x")) : null].filter(Boolean)),
+        auth?.error ? element("div", { class: "signin-error" }, svg("warn"), `Signing in failed: ${auth.error}`) : null,
+        page || code
+          ? element("ol", { class: "signin-steps" }, ...pageSteps(page, code, auth.login))
+          : element("div", { class: "signin-methods" }, ...methods.map((method) => element("button", { type: "button", class: "signin-method", onclick: () => choose(method) },
+              ...[element("b", {}, method.name || method.id), method.description ? element("span", {}, method.description) : null].filter(Boolean)))),
+        key ? element("form", { class: "signin-key", onsubmit: (e) => { e.preventDefault(); submitKey(); } },
           element("input", { type: "password", autocomplete: "off", spellcheck: "false", placeholder: `${key.name || key.id}`, "aria-label": key.name || key.id, value: secretText, oninput: (e) => { secretText = e.target.value; } }),
-          element("button", { type: "submit" }, "Sign in")) : null,
+          element("button", { type: "submit", class: "signin-btn primary" }, "Sign in")) : null,
+        auth?.login != null ? element("div", { class: "signin-foot" }, element("button", { type: "button", class: "signin-btn quiet", onclick: () => send({ t: "login_cancel", login: auth.login }) }, "Cancel")) : null,
       ].filter(Boolean));
     }
 
@@ -1169,10 +1587,30 @@
       const typed = /^\/(\S*)$/.exec(input.value)?.[1]?.toLowerCase();
       if (typed === undefined) return [];
       const named = (command) => command.name.toLowerCase();
+      const commands = [...conversation.commands, ...clientCommands()];
       return [
-        ...conversation.commands.filter((command) => named(command).startsWith(typed)),
-        ...conversation.commands.filter((command) => !named(command).startsWith(typed) && named(command).includes(typed)),
+        ...commands.filter((command) => named(command).startsWith(typed)),
+        ...commands.filter((command) => !named(command).startsWith(typed) && named(command).includes(typed)),
       ];
+    }
+    /** Signing in and out are the page's: the protocol has `auth/login` and `auth/logout`
+     *  for an agent that has ways to sign in, and its own commands for them (Claude Code's
+     *  `/login`) do nothing here. The agent's own command of that name wins. */
+    function clientCommands() {
+      if (!conversation.auth?.methods?.length) return [];
+      const own = new Set(conversation.commands.map((command) => command.name));
+      return [
+        { name: "login", description: "Sign in, or sign in again" },
+        { name: "logout", description: "Sign out" },
+      ].filter((command) => !own.has(command.name));
+    }
+    /** Runs `/login` or `/logout` when that is what was written. */
+    function clientCommand(text) {
+      const name = /^\/(login|logout)$/.exec(text)?.[1];
+      if (!name || !clientCommands().some((command) => command.name === name)) return false;
+      if (name === "login") { loginAsked = true; renderAuth(); }
+      else send({ t: "logout" });
+      return true;
     }
     function renderSlash() {
       slashShown = slashMatches();
@@ -1219,7 +1657,47 @@
       box.style.overflowY = wanted > 200 ? "auto" : "hidden";
     }
 
-    feed.addEventListener("scroll", () => { following = feed.scrollHeight - feed.scrollTop - feed.clientHeight < 80; });
+    // A hidden tab can lose its scroll position. Keep the visible turn at
+    // the same offset even if earlier content changes height in the meantime.
+    let parked = null;
+    function park() {
+      const anchor = following ? null : anchorTurn();
+      parked = { top: feed.scrollTop };
+      if (anchor) {
+        parked.turn = Number(anchor.dataset.turn);
+        parked.part = turnCache.get(parked.turn).nodes.indexOf(anchor);
+        parked.offset = anchor.getBoundingClientRect().top - feed.getBoundingClientRect().top;
+      }
+    }
+
+    function unpark() {
+      if (!parked) return;
+      const { top, turn, part, offset } = parked;
+      const anchor = turnCache.get(turn)?.nodes[part];
+      parked = null;
+      if (following) feed.scrollTop = feed.scrollHeight;
+      else if (anchor?.isConnected) feed.scrollTop += anchor.getBoundingClientRect().top - feed.getBoundingClientRect().top - offset;
+      else feed.scrollTop = top;
+      lastTop = feed.scrollTop;
+      updateJump();
+      scheduleFill();
+    }
+
+    // Scrolling up lets go of the end at once; only reaching the end takes it back.
+    // A shorter feed (content that shrinks) moves the position without leaving the end.
+    let lastTop = 0;
+    feed.addEventListener("scroll", () => {
+      if (parked) return;
+      if (feed.scrollHeight - feed.scrollTop - feed.clientHeight < 4) following = true;
+      else if (feed.scrollTop < lastTop) following = false;
+      lastTop = feed.scrollTop;
+      updateJump();
+      scheduleFill();
+    });
+    // A wheel turn up counts before the position moves.
+    feed.addEventListener("wheel", (event) => {
+      if (event.deltaY < 0 && feed.scrollHeight > feed.clientHeight) { following = false; updateJump(); }
+    }, { passive: true });
     // The on-screen keyboard takes room from the feed: the end of the
     // conversation stays in view if it was.
     new ResizeObserver(() => { if (following && visible) feed.scrollTop = feed.scrollHeight; }).observe(feed);
@@ -1254,8 +1732,10 @@
 
     return {
       get visible() { return visible; },
+      park,
+      unpark,
       focus: () => input.focus(),
-      destroy() { disconnect(); document.removeEventListener("keydown", onEscape); root.remove(); },
+      destroy() { disconnect(); clearInterval(evictTimer); document.removeEventListener("keydown", onEscape); root.remove(); },
     };
   }
 

@@ -192,7 +192,8 @@
         fontSize: state.fontSize,
         lineHeight: 1.15,
         cursorBlink: true,
-        scrollback: 50000,
+        // A touch screen has less memory, and every tab keeps its own history.
+        scrollback: isTouch ? 10000 : 50000,
         allowProposedApi: true,
         macOptionIsMeta: true,
         // When a program tracks the mouse, Option+drag (macOS) / Shift+drag
@@ -571,6 +572,7 @@
 
     async load() {
       const loadVersion = ++this.loadVersion;
+      const previousDoc = this.editor?.state.doc;
       let CM, file;
       try {
         [CM, file] = await Promise.all([
@@ -579,6 +581,11 @@
         ]);
       } catch (e) {
         if (loadVersion !== this.loadVersion) return;
+        if (this.editor) {
+          this.renderStatus();
+          toast(e.message, "error");
+          return;
+        }
         this.host.replaceChildren(
           element(
             "div",
@@ -592,6 +599,11 @@
         return;
       }
       if (loadVersion !== this.loadVersion) return;
+      // Keep the draft until the read succeeds. The user can keep typing while it runs.
+      if (this.editor?.state.doc !== previousDoc) {
+        this.renderStatus("Reload cancelled: file edited");
+        return;
+      }
       this.CM = CM;
       this.version = file.version;
       this.readonly = file.readonly;
@@ -600,7 +612,7 @@
       this.indent = detectIndent(file.content);
       this.eol = file.content.includes("\r\n") ? "CRLF" : "LF";
       this.fontConf = new CM.Compartment();
-      const doc = CM.EditorState.create({
+      const editorState = CM.EditorState.create({
         doc: file.content,
         extensions: [
           CM.basicSetup,
@@ -628,13 +640,16 @@
           this.eol === "CRLF" ? CM.EditorState.lineSeparator.of("\r\n") : [],
           CM.EditorState.readOnly.of(file.readonly),
           CM.EditorView.updateListener.of((update) => {
-            if (update.docChanged) this.setDirty(true);
+            if (update.docChanged) this.setDirty(!update.state.doc.eq(this.savedDoc));
             if (update.docChanged || update.selectionSet) this.renderStatus();
           }),
         ],
       });
+      this.editor?.destroy();
+      this.savedDoc = editorState.doc;
+      this.setDirty(false);
       this.host.replaceChildren();
-      this.editor = new CM.EditorView({ state: doc, parent: this.host });
+      this.editor = new CM.EditorView({ state: editorState, parent: this.host });
       this.renderStatus();
       if (this.pendingGoto) {
         this.goto(...this.pendingGoto);
@@ -646,10 +661,7 @@
     async reload() {
       if (this.saving) return;
       if (this.dirty && !confirm("Discard unsaved changes?")) return;
-      this.editor?.destroy();
-      this.editor = null;
-      this.setDirty(false);
-      this.host.replaceChildren(element("div", { class: "editor-msg" }, "Loading…"));
+      this.renderStatus("Reloading…");
       await this.load();
     }
 
@@ -665,13 +677,16 @@
     async save(force = false) {
       if (!this.editor || this.saving) return;
       if (this.readonly) return toast("Read-only file", "error");
+      this.loadVersion++; // Ignore a pending reload that may still return the old file.
       this.saving = true;
       this.renderStatus("Saving…");
+      const savedDoc = this.editor.state.doc;
       const content = this.text();
       try {
         const result = await api("PUT", "/api/fs/file", { path: this.path, content, version: force ? undefined : this.version });
         this.version = result.version;
-        if (this.editor && this.text() === content) this.setDirty(false);
+        this.savedDoc = savedDoc;
+        if (this.editor) this.setDirty(!this.editor.state.doc.eq(savedDoc));
         this.renderStatus("Saved");
       } catch (e) {
         this.saving = false;
@@ -706,11 +721,13 @@
         element("span", { class: "spacer" }),
         msg ? element("span", { class: "es-msg" }, msg) : null,
         this.readonly ? element("span", { class: "badge" }, "read-only") : null,
-        element("span", {}, `Ln ${line.number}, Col ${head - line.from + 1}`),
-        element("span", {}, indent),
-        element("span", {}, this.eol),
-        element("span", {}, this.lang),
-        element("button", { class: "ghost-btn es-save", disabled: this.readonly || null, onclick: () => this.save() }, this.dirty ? "Save •" : "Save"),
+        element("span", { class: "es-meta" }, `Ln ${line.number}, Col ${head - line.from + 1}`),
+        element("span", { class: "es-meta" }, indent),
+        element("span", { class: "es-meta" }, this.eol),
+        element("span", { class: "es-meta" }, this.lang),
+        // Going back to what is on disk is offered only when there is something to lose.
+        this.dirty && !this.readonly ? element("button", { class: "ghost-btn es-revert", title: "Discard the changes and reload the file", onclick: () => this.reload() }, "Revert") : null,
+        element("button", { class: `${this.dirty ? "primary-btn" : "ghost-btn"} es-save`, disabled: this.readonly || null, onclick: () => this.save() }, this.dirty ? "Save •" : "Save"),
       ];
       this.statusEl.replaceChildren(...parts.filter(Boolean));
       if (msg === "Saved") setTimeout(() => this.renderStatus(), 1500);
@@ -885,12 +902,22 @@
         "data-id": view.id,
         // Clicking the active tab must not steal focus back (it would end
         // a rename started by double-click).
-        onclick: () => state.active !== view.id && activate(view.id),
+        onclick: () => {
+          if (tabDrag.justDropped) return;
+          if (state.active !== view.id) activate(view.id);
+        },
         onauxclick: (e) => e.button === 1 && closeTab(view.id),
         ondblclick: () => onDblClick?.(titleEl),
+        // A long press on a touch screen picks the tab up to move it: the menu is behind the button.
         oncontextmenu: (e) => {
           e.preventDefault();
+          if (e.pointerType === "touch") return;
           onContextMenu?.(e);
+        },
+        // The mouse moves tabs with the browser's own drag; a finger or a pen, with ours.
+        onpointerdown: (e) => {
+          tab.draggable = e.pointerType === "mouse";
+          if (e.pointerType !== "mouse") startTabDrag(e, tab, view.id);
         },
         ondragstart: (e) => {
           e.dataTransfer.setData("text/x-codeenv-tab", view.id);
@@ -914,6 +941,17 @@
       },
       element("span", { class: "t-state" }),
       element("span", { class: "t-text" }, titleEl, subEl),
+      element("button", {
+        class: "t-menu",
+        title: "Session menu",
+        "aria-label": "Session menu",
+        html: '<svg viewBox="0 0 24 24"><circle cx="5" cy="12" r="1.6"/><circle cx="12" cy="12" r="1.6"/><circle cx="19" cy="12" r="1.6"/></svg>',
+        onclick: (e) => {
+          e.stopPropagation();
+          const box = e.currentTarget.getBoundingClientRect();
+          onContextMenu?.({ clientX: box.left, clientY: box.bottom + 4 });
+        },
+      }),
       element("button", {
         class: "t-close",
         title: closeTitle,
@@ -966,6 +1004,8 @@
   function activate(id, { focus = true } = {}) {
     const activeView = state.views.get(id);
     if (!activeView) return;
+    const leaving = state.views.get(state.active);
+    if (leaving && leaving !== activeView) leaving.chat?.park();
     state.active = id;
     for (const [vid, view] of state.views) {
       const on = vid === id;
@@ -976,11 +1016,13 @@
     activeView.tab.classList.remove("activity");
     activeView.tab.scrollIntoView({ block: "nearest", inline: "nearest" });
     requestAnimationFrame(() => {
+      if (state.views.get(state.active) !== activeView) return;
       activeView.fitNow();
       if (focus) activeView.focus();
     });
     $("#empty").hidden = true;
     if (isTouch) $("#mobile-keys").hidden = activeView.kind !== "term";
+    activeView.chat?.unpark();
     renderTermList();
     saveTabs();
     if (window.matchMedia("(max-width: 760px)").matches) document.body.classList.remove("sidebar-open");
@@ -1046,12 +1088,87 @@
     saveTabs();
   }
 
-  function moveTab(from, to) {
+  function moveTab(from, to, { after = false } = {}) {
+    // Either tab can disappear while a drag is in progress.
+    if (from === to || !state.order.includes(from) || !state.order.includes(to)) return;
     const order = state.order.filter((x) => x !== from);
-    order.splice(order.indexOf(to), 0, from);
+    order.splice(order.indexOf(to) + (after ? 1 : 0), 0, from);
     state.order = order;
     renderTabs();
     saveTabs();
+  }
+
+  /** Moving a tab with a finger or a pen. A press that holds still for a moment
+   *  picks the tab up; a move before that is the strip scrolling, as usual. The
+   *  other tabs step aside as it passes them. */
+  const tabDrag = { justDropped: false };
+  function startTabDrag(down, tab, id) {
+    if (!down.isPrimary || down.target.closest("button, input")) return;
+    const strip = tab.parentElement;
+    const startX = down.clientX, startY = down.clientY;
+    let lifted = false, timer = null, slot = 0, home = 0, width = 0, spots = [], others = [];
+    const hold = (e) => { if (lifted) e.preventDefault(); }; // the strip must not scroll under the tab
+    // Where each other tab sits before anything moves: the shifted ones must not
+    // change where the finger counts them.
+    const pickUp = () => {
+      const row = state.order.map((x) => state.views.get(x)?.tab).filter(Boolean);
+      home = row.indexOf(tab);
+      if (home < 0 || !tab.isConnected) return finish(false);
+      others = row.filter((t) => t !== tab);
+      spots = others.map((t) => { const r = t.getBoundingClientRect(); return r.left + r.width / 2; });
+      width = tab.getBoundingClientRect().width;
+      slot = home;
+      lifted = true;
+      strip.classList.add("reordering");
+      tab.classList.add("lifted");
+      tab.setPointerCapture?.(down.pointerId);
+      navigator.vibrate?.(12);
+    };
+    const onMove = (e) => {
+      if (e.pointerId !== down.pointerId) return;
+      if (!lifted) {
+        if (Math.hypot(e.clientX - startX, e.clientY - startY) > 10) finish(false);
+        return;
+      }
+      tab.style.transform = `translateX(${e.clientX - startX}px)`;
+      // The place the tab would take: after every tab whose middle is left of the finger.
+      slot = spots.filter((x) => x < e.clientX).length;
+      others.forEach((t, j) => {
+        const shift = j < home && j >= slot ? width : j >= home && j < slot ? -width : 0;
+        t.style.transform = shift ? `translateX(${shift}px)` : "";
+      });
+    };
+    const finish = (drop) => {
+      clearTimeout(timer);
+      tab.removeEventListener("pointermove", onMove);
+      tab.removeEventListener("pointerup", onUp);
+      tab.removeEventListener("pointercancel", onCancel);
+      tab.removeEventListener("lostpointercapture", onCancel);
+      tab.removeEventListener("touchmove", hold);
+      if (!lifted) return;
+      lifted = false;
+      strip.classList.remove("reordering");
+      tab.classList.remove("lifted");
+      tab.style.transform = "";
+      for (const t of others) t.style.transform = "";
+      // The tap that follows the release is not a click on the tab.
+      tabDrag.justDropped = true;
+      setTimeout(() => (tabDrag.justDropped = false), 300);
+      if (!drop || slot === home) return;
+      if (slot < others.length) moveTab(id, others[slot].dataset.id);
+      else moveTab(id, others.at(-1).dataset.id, { after: true });
+    };
+    const onUp = (e) => { if (e.pointerId === down.pointerId) finish(true); };
+    const onCancel = (e) => {
+      if (e.type === "lostpointercapture" && e.target !== tab) return;
+      if (e.pointerId === down.pointerId) finish(false);
+    };
+    tab.addEventListener("pointermove", onMove);
+    tab.addEventListener("pointerup", onUp);
+    tab.addEventListener("pointercancel", onCancel);
+    tab.addEventListener("lostpointercapture", onCancel);
+    tab.addEventListener("touchmove", hold, { passive: false });
+    timer = setTimeout(pickUp, 400);
   }
 
   function cycleTab(delta) {
@@ -1064,6 +1181,17 @@
     const tabs = $("#tabs");
     tabs.replaceChildren(...state.order.map((id) => state.views.get(id).tab));
   }
+
+  // A mouse wheel scrolls the strip of tabs sideways.
+  $("#tabs").addEventListener("wheel", (event) => {
+    const tabs = event.currentTarget;
+    if (event.ctrlKey || event.metaKey || tabs.scrollWidth <= tabs.clientWidth) return;
+    const unit = event.deltaMode === WheelEvent.DOM_DELTA_PAGE ? tabs.clientWidth
+      : event.deltaMode === WheelEvent.DOM_DELTA_LINE ? tabs.clientHeight : 1;
+    if (Math.abs(event.deltaY) <= Math.abs(event.deltaX)) return;
+    tabs.scrollLeft += event.deltaY * unit;
+    event.preventDefault();
+  }, { passive: false });
 
   function saveTabs() {
     store.set("tabs", { order: state.order, active: state.active });
@@ -1408,6 +1536,17 @@
               },
             }),
             killBtn,
+            element("button", {
+              class: "icon-btn sm more",
+              title: "More actions",
+              "aria-label": "More actions",
+              html: ICON.more,
+              onclick: (e) => {
+                e.stopPropagation();
+                const box = e.currentTarget.getBoundingClientRect();
+                showTermMenu(box.left, box.bottom + 2, terminal.id);
+              },
+            }),
           ),
         );
       }),
@@ -2278,6 +2417,17 @@
           element("span", { class: "sr-name" }, basename(file.file)),
           element("span", { class: "sr-dir" }, dir),
           element("span", { class: "badge" }, file.more ? `${file.matches.length}+` : file.matches.length),
+          element("button", {
+            class: "icon-btn sm more",
+            title: "More actions",
+            "aria-label": "More actions",
+            html: ICON.more,
+            onclick: (e) => {
+              e.stopPropagation();
+              const box = e.currentTarget.getBoundingClientRect();
+              showFsMenu(box.left, box.bottom + 2, file.file, false);
+            },
+          }),
         ),
       );
       if (folded) continue;
@@ -2988,41 +3138,15 @@
       viewport.addEventListener("scroll", () => { if (viewport.offsetTop > 0 || viewport.pageTop > 0) window.scrollTo(0, 0); });
       fit();
     }
-    // iOS Safari never fires contextmenu on a long press; Android does. Open
-    // our menus after a still 550 ms press unless the browser already did.
-    let timer = null, nativeFired = false, start = null, opened = false;
-    document.addEventListener("contextmenu", () => (nativeFired = opened = true), true);
-    document.addEventListener(
-      "touchstart",
-      (e) => {
-        if (e.touches.length !== 1 || e.target.closest(".view, input, textarea")) return;
-        const touch = e.touches[0];
-        start = { x: touch.clientX, y: touch.clientY, target: e.target };
-        nativeFired = opened = false;
-        clearTimeout(timer);
-        timer = setTimeout(() => {
-          if (nativeFired || !start) return;
-          start.target.dispatchEvent(new MouseEvent("contextmenu", { bubbles: true, cancelable: true, clientX: start.x, clientY: start.y }));
-          start = null;
-          opened = true;
-        }, 550);
-      },
-      { passive: true },
-    );
-    const cancel = (e) => {
-      if (!start) return;
-      const touch = e.touches?.[0];
-      if (e.type === "touchmove" && touch && Math.hypot(touch.clientX - start.x, touch.clientY - start.y) < 10) return;
-      clearTimeout(timer);
-      start = null;
-    };
-    for (const ev of ["touchmove", "touchcancel"]) document.addEventListener(ev, cancel, { passive: true });
+    // Android opens a menu itself on a long press (iOS never does: the rows have a
+    // button for it). Lifting the finger afterwards would emulate a click, which
+    // closes the menu that just opened and activates what was under it.
+    let opened = false;
+    document.addEventListener("contextmenu", () => (opened = true), true);
+    document.addEventListener("touchstart", () => (opened = false), { passive: true });
     document.addEventListener(
       "touchend",
       (e) => {
-        cancel(e);
-        // Lifting the finger after a long press would emulate a click, which
-        // closes the menu that just opened and activates what was under it.
         if (opened) {
           e.preventDefault();
           opened = false;
@@ -3206,6 +3330,34 @@
       },
       (e) => rowOf(e) || $("#tree"),
     );
+    // A file or folder of the tree dropped on the root line or on the empty part
+    // of the tree moves into the root of the view.
+    const body = $("#panel-files .panel-body");
+    const rootDrop = (e) => {
+      const from = state.dragging;
+      if (!from || rowOf(e) || !e.dataTransfer.types.includes("text/x-codeenv-path")) return null;
+      if (parentOf(from) === state.viewRoot || from === state.viewRoot || isUnder(state.viewRoot, from)) return null;
+      return from;
+    };
+    // Only the root line lights up: the whole tree in blue would look like a selection.
+    const rootLine = $("#fs-root");
+    body.addEventListener("dragover", (e) => {
+      const from = rootDrop(e);
+      rootLine.classList.toggle("drop-into", !!from);
+      if (!from) return;
+      e.preventDefault();
+      e.dataTransfer.dropEffect = "move";
+    });
+    body.addEventListener("dragleave", (e) => {
+      if (!body.contains(e.relatedTarget)) rootLine.classList.remove("drop-into");
+    });
+    body.addEventListener("drop", (e) => {
+      rootLine.classList.remove("drop-into");
+      const from = rootDrop(e);
+      if (!from) return;
+      e.preventDefault();
+      if (confirm(`Move “${basename(from)}” to ${prettyPath(state.viewRoot)}?`)) moveEntry(from, joinPath(state.viewRoot, basename(from)));
+    });
     // A file dropped anywhere else must not make the browser navigate to it.
     for (const ev of ["dragover", "drop"])
       window.addEventListener(ev, (e) => e.dataTransfer?.types.includes("Files") && e.preventDefault());
@@ -3248,6 +3400,13 @@
       if (!$("#ctxmenu").hidden && !e.target.closest("#ctxmenu")) hideMenu();
     });
     window.addEventListener("blur", hideMenu);
+    // On a small screen the sidebar covers the page: a touch anywhere else puts it away.
+    // Its own button, the rail and the menus opened from it keep their own handling.
+    document.addEventListener("pointerdown", (e) => {
+      if (!document.body.classList.contains("sidebar-open") || !window.matchMedia("(max-width: 760px)").matches) return;
+      if (e.target.closest("#sidebar, #toggle-sidebar, #ctxmenu, #palette, dialog")) return;
+      document.body.classList.remove("sidebar-open");
+    }, true);
     window.addEventListener("pointerdown", () => { keyboardNavigation = false; }, true);
     window.addEventListener("keydown", onGlobalKeydown, true);
     document.addEventListener("visibilitychange", () => {

@@ -31,6 +31,10 @@ impl Drop for Server {
 
 impl Server {
     async fn start(dir: &Path, port: u16) -> Server {
+        Self::start_with_lock(dir, port, false).await
+    }
+
+    async fn start_with_lock(dir: &Path, port: u16, locked: bool) -> Server {
         // Normally installed at startup, before the first HTTP client is built.
         let _ = rustls::crypto::aws_lc_rs::default_provider().install_default();
         let agent = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/support/acp_agent.py");
@@ -44,7 +48,8 @@ impl Server {
                  [[buttons]]\nname = \"Fixed agent\"\nmode = \"acp\"\nacp_mode = \"bypassPermissions\"\ncommand = \"python3 {agent}\"\n\
                  [[buttons]]\nname = \"Login agent\"\nmode = \"acp\"\ncommand = \"ACP_NEED_LOGIN=1 FAKE_KEY=1 python3 {agent}\"\n\
                  [[buttons]]\nname = \"Defaults agent\"\nmode = \"acp\"\nacp_model = \"deep\"\nacp_effort = \"HIGH\"\ncommand = \"python3 {agent}\"\n\
-                 [[buttons]]\nname = \"No key agent\"\nmode = \"acp\"\ncommand = \"ACP_NEED_LOGIN=1 python3 {agent}\"\n",
+                 [[buttons]]\nname = \"No key agent\"\nmode = \"acp\"\ncommand = \"ACP_NEED_LOGIN=1 python3 {agent}\"\n\
+                 [[buttons]]\nname = \"Adjustable agent\"\nmode = \"acp\"\nacp_mode = \"default\"\nacp_mode_locked = {locked}\ncommand = \"python3 {agent}\"\n",
                 root = dir.join("root"),
                 data = dir.join("data"),
                 agent = agent.display(),
@@ -161,8 +166,15 @@ impl Chat {
             Some("terminals") => self.terminals = message["terminals"].clone(),
             Some("options") => self.options = message["options"].clone(),
             Some("agent") => self.agents[message["id"].as_str().unwrap()] = message.clone(),
+            // The turns that changed, or came: a conversation this short is all here.
             Some("turns") => {
-                self.turns = array(&message["turns"]);
+                for change in array(&message["changes"]) {
+                    let index = change["i"].as_u64().unwrap() as usize;
+                    match self.turns.get_mut(index) {
+                        Some(turn) => *turn = change["turn"].clone(),
+                        None => self.turns.push(change["turn"].clone()),
+                    }
+                }
                 self.draft.clear();
             }
             Some("draft") => self.draft = array(&message["parts"]),
@@ -517,6 +529,53 @@ async fn questions_helpers_and_a_session_that_ended() {
             .is_empty()
     );
 
+    drop(server);
+    stop_daemon(&dir);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[tokio::test]
+async fn an_unlocked_mode_survives_restart_until_the_command_locks_it() {
+    let dir = temporary("adjustable-mode");
+    let port = free_port();
+    let server = Server::start(&dir, port).await;
+    let id = server
+        .call(
+            reqwest::Method::POST,
+            "/api/terminals",
+            json!({"button":"global-5","title":"Adjustable"}),
+        )
+        .await["id"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    let mut chat = server.chat(&id).await;
+    chat.until("initial mode", |chat| chat.modes["current"] == "default")
+        .await;
+    assert_eq!(chat.modes["fixed"], false);
+    chat.say(json!({"t":"mode","id":"bypassPermissions"})).await;
+    chat.until("chosen mode", |chat| {
+        chat.modes["current"] == "bypassPermissions"
+    })
+    .await;
+    drop(chat);
+    drop(server);
+    let server = Server::start(&dir, port).await;
+    let mut chat = server.chat(&id).await;
+    chat.until("restored choice", |chat| {
+        chat.modes["current"] == "bypassPermissions"
+    })
+    .await;
+    assert_eq!(chat.modes["fixed"], false);
+    drop(chat);
+    drop(server);
+    let server = Server::start_with_lock(&dir, port, true).await;
+    let mut chat = server.chat(&id).await;
+    chat.until("relocked mode", |chat| {
+        chat.modes["fixed"] == true && chat.modes["current"] == "default"
+    })
+    .await;
+    drop(chat);
     drop(server);
     stop_daemon(&dir);
     let _ = std::fs::remove_dir_all(&dir);

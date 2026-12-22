@@ -1182,6 +1182,14 @@
     tabs.replaceChildren(...state.order.map((id) => state.views.get(id).tab));
   }
 
+  // A mouse wheel scrolls the strip of tabs sideways.
+  $("#tabs").addEventListener("wheel", (event) => {
+    const tabs = event.currentTarget;
+    if (Math.abs(event.deltaY) <= Math.abs(event.deltaX) || tabs.scrollWidth <= tabs.clientWidth) return;
+    tabs.scrollLeft += event.deltaY;
+    event.preventDefault();
+  }, { passive: false });
+
   function saveTabs() {
     store.set("tabs", { order: state.order, active: state.active });
   }

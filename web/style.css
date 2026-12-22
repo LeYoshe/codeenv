@@ -282,17 +282,16 @@ dialog label.check input { width: auto; }
 /* ---------- workspace ---------- */
 #workspace { flex: 1; display: flex; flex-direction: column; min-width: 0; position: relative; background: var(--bg-term); }
 #tabbar { height: var(--tabbar-h); flex: none; display: flex; align-items: stretch; background: var(--surface); border-bottom: 1px solid var(--border); }
-#tabs { display: flex; overflow-x: auto; overflow-y: hidden; scrollbar-width: thin; min-width: 0; }
-#tabs::-webkit-scrollbar { height: 3px; }
-#tabs::-webkit-scrollbar-thumb { background: var(--border-strong); }
-/* A touch screen scrolls the tabs by dragging: a styled scrollbar would stay on screen. */
-@media (pointer: coarse) { #tabs { scrollbar-width: none; } #tabs::-webkit-scrollbar { display: none; } }
+/* The strip scrolls by dragging, the trackpad or the wheel. No scrollbar: an overlay
+   one (macOS, iOS) covers the titles. */
+#tabs { display: flex; overflow-x: auto; overflow-y: hidden; scrollbar-width: none; min-width: 0; }
+#tabs::-webkit-scrollbar { display: none; }
 #tabs-fold { display: none; }
 @media (max-width: 760px) { #tabs-fold { display: inline-grid; } }
 #tab-new, #tabs-fold, #kbd-lock { align-self: center; margin: 0 4px; width: 28px; height: 28px; flex: none; }
 .tab {
   display: flex; align-items: center; gap: 7px;
-  padding: 0 6px 0 12px; max-width: 220px; min-width: 110px;
+  padding: 0 6px 0 12px; max-width: 280px; min-width: 110px; flex: none;
   border-right: 1px solid var(--border);
   color: var(--muted); cursor: pointer; user-select: none;
   position: relative; white-space: nowrap;
@@ -326,9 +325,8 @@ dialog label.check input { width: auto; }
 .tab .t-menu { display: none; width: 20px; height: 20px; border: 0; background: none; border-radius: 4px; color: var(--faint); place-items: center; padding: 0; }
 .tab .t-menu svg { width: 14px; height: 14px; fill: currentColor; }
 .tab.active .t-menu { display: grid; }
-/* Touch screens scroll the strip: a tab keeps the room its title needs, up to a limit, instead of shrinking to dots. */
+/* A tab keeps the room its title needs, up to a limit, instead of shrinking to dots: the strip scrolls. */
 @media (pointer: coarse) {
-  .tab { flex: none; max-width: 280px; }
   /* Big fingers: a taller bar, so the browser's own top bar is hit less. */
   :root { --tabbar-h: 46px; }
   #tab-new, #tabs-fold, #kbd-lock { width: 36px; height: 36px; }

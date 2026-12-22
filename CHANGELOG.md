@@ -58,9 +58,11 @@ particular version belongs here.
 - An agent that opens a session without a login (Claude's adapter) keeps what it
   said about its login: the sign-in bar stays until it says it is signed in.
   Before, opening the session marked it as signed in.
-- On touch screens: the tab bar is taller and keeps room for titles, the
-  sidebar closes when you tap outside it, scrollbars are hidden, and terminals
-  keep 10,000 lines of scrollback instead of 50,000.
+- Tabs keep room for their titles instead of shrinking to dots, and the strip
+  of tabs has no scrollbar: drag it, or use the trackpad or the mouse wheel.
+- On touch screens: the tab bar is taller, the sidebar closes when you tap
+  outside it, scrollbars are hidden, and terminals keep 10,000 lines of
+  scrollback instead of 50,000.
 - Clicking the frame or the title of a helper's window closes it. A wheel turns
   while its earlier steps load.
 - Updates of a working agent are drawn at most once per frame.

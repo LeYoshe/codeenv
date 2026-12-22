@@ -21,8 +21,8 @@ particular version belongs here.
   bar and its Save and Revert buttons are larger.
 - On touch screens, hold a tab to move it; the other tabs make room as it
   moves. Drag a nested file onto the root of the file tree to move it there.
-- Tabs, sessions and search results have a **⋯** button for their actions, on
-  every screen, beside the right-click menu.
+- Active tabs, sessions and search results have a **⋯** button for their
+  actions on both desktop and touch screens.
 - A conversation stops following new messages once you scroll up. **Latest**
   takes you back to the end.
 - The model and the effort can be changed while the agent works. The choice
@@ -58,14 +58,14 @@ particular version belongs here.
 - An agent that opens a session without a login (Claude's adapter) keeps what it
   said about its login: the sign-in bar stays until it says it is signed in.
   Before, opening the session marked it as signed in.
-- Tabs keep room for their titles instead of shrinking to dots, and the strip
-  of tabs has no scrollbar: drag it, or use the trackpad or the mouse wheel.
+- Tabs keep room for their titles. Scroll the tab strip with a touch gesture,
+  a trackpad or the mouse wheel. The scrollbar is hidden.
 - On touch screens: the tab bar is taller, the sidebar closes when you tap
   outside it, scrollbars are hidden, and terminals keep 10,000 lines of
   scrollback instead of 50,000.
 - Clicking the frame or the title of a helper's window closes it. A wheel turns
   while its earlier steps load.
-- Updates of a working agent are drawn at most once per frame.
+- The browser groups streaming draft updates into one redraw per frame.
 - TLS now uses `aws-lc-rs` instead of `ring`, which rustls 0.23.48 deprecates for
   lacking post-quantum key exchange. `aws-lc-rs` was already built for the
   JWT checks, so no new dependency is added.

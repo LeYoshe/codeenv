@@ -142,7 +142,11 @@
     // The model and the effort, as the agent offers them.
     const optionBar = element("div", { class: "chat-options" });
     const modeSelect = element("select", { class: "chat-session-mode", title: "How often the agent asks before it acts", "aria-label": "Mode", hidden: true });
-    modeSelect.addEventListener("change", () => send({ t: "mode", id: modeSelect.value }));
+    modeSelect.addEventListener("change", () => {
+      const mode = modeSelect.value;
+      modeSelect.value = conversation.modes.current;
+      send({ t: "mode", id: mode });
+    });
     // The size of the text, kept for every conversation of this browser.
     const ZOOMS = [0.85, 1, 1.15, 1.3, 1.5, 1.75, 2];
     const DEFAULT_ZOOM = 1.15;

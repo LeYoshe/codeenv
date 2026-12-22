@@ -1185,8 +1185,11 @@
   // A mouse wheel scrolls the strip of tabs sideways.
   $("#tabs").addEventListener("wheel", (event) => {
     const tabs = event.currentTarget;
-    if (Math.abs(event.deltaY) <= Math.abs(event.deltaX) || tabs.scrollWidth <= tabs.clientWidth) return;
-    tabs.scrollLeft += event.deltaY;
+    if (event.ctrlKey || event.metaKey || tabs.scrollWidth <= tabs.clientWidth) return;
+    const unit = event.deltaMode === WheelEvent.DOM_DELTA_PAGE ? tabs.clientWidth
+      : event.deltaMode === WheelEvent.DOM_DELTA_LINE ? tabs.clientHeight : 1;
+    if (Math.abs(event.deltaY) <= Math.abs(event.deltaX)) return;
+    tabs.scrollLeft += event.deltaY * unit;
     event.preventDefault();
   }, { passive: false });
 

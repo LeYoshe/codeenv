@@ -38,8 +38,7 @@ pub struct Acp {
     sessions: Mutex<HashMap<String, Arc<Session>>>,
 }
 
-/// What the configuration asks of a session: the mode the agent is kept in,
-/// and the model and effort it starts with. Empty: the person chooses.
+/// Initial session settings. Empty values leave the choice to the agent.
 #[derive(Debug, Clone, Default)]
 pub struct Wanted {
     pub mode: String,
@@ -55,32 +54,25 @@ pub struct Wanted {
     pub providers: Vec<serde_json::Value>,
 }
 
-impl From<&crate::ptyd::TerminalInfo> for Wanted {
-    fn from(terminal: &crate::ptyd::TerminalInfo) -> Self {
+impl Wanted {
+    /// The daemon records the command name and initial mode, not the button ID.
+    /// On restart, unlock only if every matching command permits it.
+    pub fn of(terminal: &crate::ptyd::TerminalInfo, buttons: &[crate::config::Button]) -> Self {
+        let mut matching = buttons
+            .iter()
+            .filter(|button| button.name == terminal.button && button.acp_mode == terminal.acp_mode)
+            .peekable();
+        let mode_locked =
+            matching.peek().is_none() || matching.any(|button| button.acp_mode_locked);
         Self {
             mode: terminal.acp_mode.clone(),
-            // The daemon does not keep it: see `Wanted::of`.
-            mode_locked: true,
+            mode_locked,
             model: terminal.acp_model.clone(),
             effort: terminal.acp_effort.clone(),
             open: Opening::parse(&terminal.acp_open),
             mcp: serde_json::from_str(&terminal.acp_mcp).unwrap_or_default(),
             providers: serde_json::from_str(&terminal.acp_providers).unwrap_or_default(),
         }
-    }
-}
-
-impl Wanted {
-    /// What the configuration asks of the session of `terminal`. Whether its
-    /// mode is locked comes from the command that started it, as configured
-    /// now; a command that is gone or has another mode keeps it locked.
-    pub fn of(terminal: &crate::ptyd::TerminalInfo, buttons: &[crate::config::Button]) -> Self {
-        let mut wanted = Self::from(terminal);
-        wanted.mode_locked = buttons
-            .iter()
-            .find(|button| button.name == terminal.button && button.acp_mode == terminal.acp_mode)
-            .is_none_or(|button| button.acp_mode_locked);
-        wanted
     }
 }
 
@@ -435,10 +427,15 @@ async fn drive(session: &Session) -> Result<()> {
         let mut state = session.state.lock().unwrap();
         state.servers.clone_from(&session.wanted.mcp);
         state.providers.clone_from(&session.wanted.providers);
+        let configured_mode = if session.mode_is_fixed() || state.requested_mode.is_none() {
+            session.wanted.mode.as_str()
+        } else {
+            ""
+        };
         let mut due = state.take_due(
             &session.cwd,
             env!("CARGO_PKG_VERSION"),
-            &session.wanted.mode,
+            configured_mode,
             &session.wanted.open,
         );
         due.extend(state.take_defaults(&session.wanted.model, &session.wanted.effort));
@@ -467,6 +464,10 @@ mod tests {
         };
         assert!(Wanted::of(&terminal, &[button("")]).mode_locked);
         assert!(!Wanted::of(&terminal, &[button("acp_mode_locked = false")]).mode_locked);
+        // The daemon cannot distinguish two commands with the same name and initial mode.
+        let unlocked = button("acp_mode_locked = false");
+        assert!(Wanted::of(&terminal, &[unlocked.clone(), button("")]).mode_locked);
+        assert!(Wanted::of(&terminal, &[button(""), unlocked]).mode_locked);
         // Gone from the configuration: it stays locked.
         assert!(Wanted::of(&terminal, &[]).mode_locked);
     }

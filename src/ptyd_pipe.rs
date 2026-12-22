@@ -56,7 +56,7 @@ static DIR: OnceLock<PathBuf> = OnceLock::new();
 pub struct Pipe {
     id: String,
     owner: String,
-    /// The mode the configuration keeps the agent in. Empty: free.
+    /// Initial agent mode from the configuration. Empty: free.
     acp_mode: String,
     /// The model and the effort the configuration starts the agent with.
     acp_model: String,

@@ -171,8 +171,10 @@ agent allows it.
   and the server refuses any change. If the agent does not offer that mode,
   its own default applies, and the selector stays locked. With
   `acp_mode_locked = false`, the session only starts in that mode and the
-  person can choose another. Sessions that are already open follow the
-  setting of their command once codeenv restarts. For Claude,
+  person can choose another. On restart, codeenv keeps that choice if the
+  command still allows changes. It matches commands by name and initial mode.
+  If no command matches or any match requires a lock, codeenv locks the
+  session and requests its configured mode again if needed. For Claude,
   `acp_mode = "bypassPermissions"` is what `--dangerously-skip-permissions`
   did: a command line flag of Claude Code does not reach the adapter.
 - The messages you sent in this session, with the up and down arrows in the
@@ -358,7 +360,7 @@ What a session does, by where it comes from. The protocol is the one of
 - Which conversation another session here holds (the agent cannot tell), and
   the list of earlier conversations read by starting the command beside the
   session.
-- The configuration (`acp_mode`, `acp_model`, `acp_effort`, `[[buttons.mcp]]`,
+- The configuration (`acp_mode`, `acp_mode_locked`, `acp_model`, `acp_effort`, `[[buttons.mcp]]`,
   `[[buttons.providers]]`): the protocol carries the values, not where they
   are written.
 

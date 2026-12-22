@@ -103,8 +103,7 @@ pub struct CreateRequest {
     /// are ignored.
     #[serde(default)]
     pub acp: bool,
-    /// The mode the agent is put in at the start and stays in, set by the
-    /// configuration. Empty: the person chooses.
+    /// Initial agent mode from the configuration. Empty: the person chooses.
     #[serde(default)]
     pub acp_mode: String,
     /// The model and the effort an agent starts with, from the configuration.
@@ -153,7 +152,7 @@ pub struct TerminalInfo {
     /// A pipe session: an agent speaking ACP, without a terminal.
     #[serde(default)]
     pub acp: bool,
-    /// The mode fixed by the configuration, for a pipe session.
+    /// Initial mode configured for a pipe session.
     #[serde(default)]
     pub acp_mode: String,
     /// The model and the effort the configuration starts an agent with.

@@ -82,8 +82,8 @@ audiences = ["REPLACE_WITH_ACCESS_AUD_TAG"]
 # explorer). With anywhere = false it only runs in its cwd, which is then
 # required.
 # anywhere = false
-# For mode = "acp": the mode the agent is put in when the session starts and
-# stays in; nobody can change it. The name is the agent's own (for Claude,
+# For mode = "acp": the initial mode is locked by default. Use the name
+# the agent offers (for Claude,
 # "bypassPermissions", "plan", "acceptEdits", "auto" or "default"). If the agent
 # does not offer it, the agent's default applies. Without it, the person
 # chooses in the session.

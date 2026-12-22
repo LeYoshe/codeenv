@@ -92,6 +92,16 @@ module.exports = async function checkAcpUi(browser, url) {
       const replacementCode = container.querySelector('.signin-code input').value;
       const receive = json => socket.onmessage({ json });
       const tick = () => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)));
+      const modes = { current: 'default', fixed: false, available: [
+        { id: 'default', name: 'Default' }, { id: 'bypass', name: 'Bypass' },
+      ] };
+      receive({ t: 'modes', modes });
+      const mode = container.querySelector('.chat-session-mode');
+      mode.value = 'bypass';
+      mode.dispatchEvent(new Event('change'));
+      if (mode.value !== 'default' || socket.sent.at(-1).id !== 'bypass') throw new Error('Unconfirmed mode shown');
+      receive({ t: 'modes', modes: { ...modes, current: 'bypass' } });
+      if (mode.value !== 'bypass') throw new Error('Confirmed mode missing');
       const feed = container.querySelector('.chat-feed');
       const rows = Array.from({ length: 30 }, (_, i) => ({
         role: 'assistant', parts: [{ type: 'text', text: `row ${i}\n\n`.repeat(10) }],

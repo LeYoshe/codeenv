@@ -800,9 +800,8 @@ pub struct State {
     refuse: Vec<Value>,
     /// Forms we cannot show; each gets a cancelled reply.
     cancel: Vec<Value>,
-    /// A mode of the session has been requested, by the configuration or by
-    /// the person.
-    mode_asked: bool,
+    /// Last mode requested in the log, including choices made while unlocked.
+    pub(super) requested_mode: Option<String>,
     /// The settings the person may choose (model, effort…), as the agent
     /// last reported them.
     pub config: Vec<ConfigOption>,
@@ -874,7 +873,7 @@ impl Default for State {
             sent: HashMap::new(),
             refuse: Vec::new(),
             cancel: Vec::new(),
-            mode_asked: false,
+            requested_mode: None,
             config: Vec::new(),
             run: Run::Idle,
             background: Vec::new(),
@@ -1476,7 +1475,8 @@ impl State {
                             .iter()
                             .any(|option| option.id == id && option.category == "mode")
                         {
-                            self.mode_asked = true;
+                            self.requested_mode =
+                                Some(str_of(&message["params"], "value").to_owned());
                         }
                         self.sent.insert(number, Sent::Other);
                     }
@@ -1845,7 +1845,7 @@ impl State {
         &mut self,
         cwd: &str,
         version: &str,
-        fixed_mode: &str,
+        configured_mode: &str,
         opening: &Opening,
     ) -> Vec<Value> {
         let mut due = Vec::new();
@@ -1941,12 +1941,15 @@ impl State {
             }
             _ => {}
         }
-        // The mode the configuration keeps the session in, asked once the
-        // session is open. One the agent does not offer leaves its default.
-        if self.phase == Phase::Ready && !self.mode_asked && !fixed_mode.is_empty() {
-            self.mode_asked = true;
-            if self.mode.as_deref() != Some(fixed_mode) {
-                due.extend(self.set_mode(fixed_mode));
+        // A restart can lock a previously adjustable mode. Ask once, even
+        // when the agent rejects the request or does not offer that mode.
+        if self.phase == Phase::Ready
+            && !configured_mode.is_empty()
+            && self.requested_mode.as_deref() != Some(configured_mode)
+        {
+            self.requested_mode = Some(configured_mode.to_owned());
+            if self.mode.as_deref() != Some(configured_mode) {
+                due.extend(self.set_mode(configured_mode));
             }
         }
         for id in std::mem::take(&mut self.cancel) {
@@ -3907,6 +3910,7 @@ mod tests {
                 ])),
             ],
         );
+        assert_eq!(state.helpers["h2"].title, "Tests");
         // It waits for the helper it started, not for itself.
         assert!(state.helpers["h1"].working());
         feed(
@@ -3924,6 +3928,22 @@ mod tests {
             )
         };
         assert!(finished("h1") && finished("h2"));
+    }
+
+    #[test]
+    fn a_parent_can_report_the_end_of_a_nested_helper() {
+        let (mut state, media) = ready_state();
+        feed(
+            &mut state,
+            &media,
+            &[
+                idle_helper_with_commands(json!([{"type":"subagent","sessionId":"h2"}])),
+                helper_update(json!({"sessionUpdate":"subagent_update","sessionId":"h2",
+                "state":{"state":"idle","stopReason":"end_turn"}})),
+            ],
+        );
+        assert!(!state.helpers["h1"].working());
+        assert!(!state.helpers["h2"].working());
     }
 
     #[test]

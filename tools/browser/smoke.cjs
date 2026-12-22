@@ -192,9 +192,29 @@ const json = obj => frame(1, JSON.stringify(obj));
   assert.equal(await fs.readFile(path.join(files, 'note.txt'), 'utf8'), 'hello edited\n');
   console.log('PASS browser editor saves files');
 
+  const wheel = await ui.locator('#tabs').evaluate(tabs => {
+    const tab = tabs.querySelector('.tab');
+    const copies = Array.from({ length: 16 }, () => tab.cloneNode(true));
+    tabs.append(...copies);
+    tabs.scrollLeft = 0;
+    const scroll = options => tabs.dispatchEvent(new WheelEvent('wheel', { cancelable: true, deltaY: 1, ...options }));
+    const zoomAllowed = scroll({ ctrlKey: true });
+    const afterZoom = tabs.scrollLeft;
+    scroll({ deltaMode: WheelEvent.DOM_DELTA_LINE });
+    const afterLine = tabs.scrollLeft;
+    scroll({ deltaMode: WheelEvent.DOM_DELTA_PAGE });
+    const afterPage = tabs.scrollLeft;
+    copies.forEach(copy => copy.remove());
+    return { zoomAllowed, afterZoom, afterLine, afterPage };
+  });
+  assert.ok(wheel.zoomAllowed && wheel.afterZoom === 0, 'Ctrl+wheel remains available for zoom');
+  assert.ok(wheel.afterLine > 1 && wheel.afterPage > wheel.afterLine + 1, 'wheel units scroll the tab strip');
+
   const revert = ui.getByRole('button', { name: 'Revert', exact: true });
   assert.equal(await revert.count(), 0);
-  await ui.locator('.cm-content').fill('keep this draft');
+  // Use the editor's select-all command so the trailing blank line is replaced too.
+  await ui.locator('.cm-content').press('ControlOrMeta+a');
+  await ui.keyboard.insertText('keep this draft');
   ui.once('dialog', dialog => dialog.dismiss());
   await revert.click();
   assert.equal(await ui.locator('.cm-content').innerText(), 'keep this draft');

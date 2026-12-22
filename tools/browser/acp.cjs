@@ -480,8 +480,8 @@ async function waitFor(check, child, what) {
   assert.equal(await commandsButton.isVisible(), true, 'the button stays, empty or not');
   await closeList();
   await page.reload();
-  await page.locator('.chat-acp').waitFor();
-  assert.equal(await commandsButton.isVisible(), true);
+  // The chat mounts before its first state makes the task buttons visible.
+  await commandsButton.waitFor({ state: 'visible' });
   await openList(commandsButton);
   await drawer.locator('.drawer-empty').waitFor();
   assert.equal(await commandsZone.locator('.agent-row').count(), 0, 'what was cleared stays cleared');

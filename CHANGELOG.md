@@ -66,6 +66,9 @@ particular version belongs here.
 - Clicking the frame or the title of a helper's window closes it. A wheel turns
   while its earlier steps load.
 - The browser groups streaming draft updates into one redraw per frame.
+- Dependency updates: rustls 0.23.49, hyper 1.13.1, hyper-util 0.1.22,
+  serde 1.0.230, rand 0.10.5, CodeMirror view 6.44.4 and Java 6.0.3, and
+  Playwright 1.66.0 for the browser tests.
 - TLS now uses `aws-lc-rs` instead of `ring`, which rustls 0.23.48 deprecates for
   lacking post-quantum key exchange. `aws-lc-rs` was already built for the
   JWT checks, so no new dependency is added.

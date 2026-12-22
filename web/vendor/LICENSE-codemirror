@@ -151,7 +151,7 @@ THE SOFTWARE.
 
 ========================================================================
 
-@codemirror/lang-java 6.0.2
+@codemirror/lang-java 6.0.3
 MIT License
 
 Copyright (C) 2018-2021 by Marijn Haverbeke <marijn@haverbeke.berlin> and others
@@ -576,7 +576,7 @@ THE SOFTWARE.
 
 ========================================================================
 
-@codemirror/view 6.44.2
+@codemirror/view 6.44.4
 MIT License
 
 Copyright (C) 2018-2021 by Marijn Haverbeke <marijn@haverbeke.berlin> and others

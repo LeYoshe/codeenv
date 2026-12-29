@@ -471,10 +471,11 @@ fn zip_dir(dir: &Path, writer: &mut ChannelWriter) -> Result<()> {
                 continue;
             }
         };
-        let mut options = SimpleFileOptions::default().last_modified_time(zip_time(&metadata));
+        let mut options =
+            SimpleFileOptions::default().last_modified_time(zip_time(metadata.modified().ok()));
         #[cfg(unix)]
         {
-            use std::os::unix::fs::PermissionsExt;
+            use walkdir::os::unix::PermissionsExt;
             options = options.unix_permissions(metadata.permissions().mode() & 0o7777);
         }
         if entry.file_type().is_dir() {
@@ -521,10 +522,8 @@ fn zip_dir(dir: &Path, writer: &mut ChannelWriter) -> Result<()> {
 }
 
 /// File mtime as a zip timestamp (UTC; zip has no time zone).
-fn zip_time(metadata: &std::fs::Metadata) -> zip::DateTime {
-    let seconds = metadata
-        .modified()
-        .ok()
+fn zip_time(modified: Option<std::time::SystemTime>) -> zip::DateTime {
+    let seconds = modified
         .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
         .map(|d| d.as_secs() as i64)
         .unwrap_or(0);
@@ -601,22 +600,13 @@ mod tests {
 
     #[test]
     fn zip_time_civil() {
-        let tmp = std::env::temp_dir().join(format!("codeenv-zt-{}", std::process::id()));
-        std::fs::write(&tmp, b"x").unwrap();
         // 2024-02-29 13:37:42 UTC
         let t = std::time::UNIX_EPOCH + std::time::Duration::from_secs(1_709_213_862);
-        std::fs::File::options()
-            .write(true)
-            .open(&tmp)
-            .unwrap()
-            .set_modified(t)
-            .unwrap();
-        let d = zip_time(&std::fs::metadata(&tmp).unwrap());
+        let d = zip_time(Some(t));
         assert_eq!(
             (d.year(), d.month(), d.day(), d.hour(), d.minute()),
             (2024, 2, 29, 13, 37)
         );
-        std::fs::remove_file(&tmp).unwrap();
     }
 
     #[tokio::test]

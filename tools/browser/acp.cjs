@@ -296,6 +296,10 @@ async function waitFor(check, child, what) {
   assert.equal(await historyButton.locator('.tb-dot').count() + await commandsButton.locator('.tb-dot').count(), 0, 'and say nothing works');
   await page.locator('.chat-input').fill('background helper');
   await page.keyboard.press('Enter');
+  // Until its turn ends the agent has not listed the helper in the background:
+  // it is a helper in the foreground, in the bar and in the text.
+  await page.locator('.chat-feed', { hasText: 'Launched.' }).waitFor();
+  await ready();
   await chips.filter({ hasText: 'Watch' }).waitFor();
   assert.equal(await chips.filter({ hasText: 'Watch' }).locator('.spin').count(), 1, 'a helper that works turns');
   // While it works it is in the bar, not in the text of the conversation.

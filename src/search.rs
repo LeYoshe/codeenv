@@ -51,6 +51,7 @@ const MAX_IGNORE_SIZE: u64 = 1 << 20;
 fn ignore_files_safe(dir: &Path) -> bool {
     for entry in walkdir::WalkDir::new(dir)
         .follow_links(false)
+        .follow_root_links(false)
         .into_iter()
         .filter_map(|e| e.ok())
     {
@@ -135,7 +136,10 @@ pub fn search_text(dir: PathBuf, matcher: RegexMatcher, tx: mpsc::Sender<Vec<u8>
     let total = Arc::new(AtomicUsize::new(0));
     let files = Arc::new(AtomicUsize::new(0));
     let started = Instant::now();
-    walker(&dir).build_parallel().run(|| {
+    let root = dir.as_path();
+    let directory = crate::files::open_walk_root(root).ok();
+    walker(root).build_parallel().run(|| {
+        let directory = directory.as_ref();
         let tx = tx.clone();
         let matcher = matcher.clone();
         let total = total.clone();
@@ -164,11 +168,25 @@ pub fn search_text(dir: PathBuf, matcher: RegexMatcher, tx: mpsc::Sender<Vec<u8>
                 hits: Vec::new(),
                 more: false,
             };
-            if searcher
-                .search_path(&matcher, entry.path(), &mut sink)
-                .is_err()
-                || sink.hits.is_empty()
-            {
+            let file = if let Some(dir) = directory {
+                let Ok(relative) = entry.path().strip_prefix(root) else {
+                    return WalkState::Continue;
+                };
+                match crate::files::open_walk_entry(dir, relative) {
+                    Ok((file, metadata)) if metadata.is_file() => file,
+                    _ => return WalkState::Continue,
+                }
+            } else {
+                // A search can also start at a single file.
+                if entry.path() != root {
+                    return WalkState::Continue;
+                }
+                let Ok(file) = crate::files::open_regular(root) else {
+                    return WalkState::Continue;
+                };
+                file
+            };
+            if searcher.search_file(&matcher, &file, &mut sink).is_err() || sink.hits.is_empty() {
                 return WalkState::Continue;
             }
             total.fetch_add(sink.hits.len(), Ordering::Relaxed);
@@ -457,14 +475,19 @@ mod tests {
             regex: false,
             case: true,
         };
-        let (tx, mut rx) = mpsc::channel(16);
-        let (dir, matcher) = (tmp.clone(), build_matcher(&query).unwrap());
-        std::thread::spawn(move || search_text(dir, matcher, tx));
-        let mut output = String::new();
-        while let Some(chunk) = rx.recv().await {
-            output.push_str(&String::from_utf8(chunk).unwrap());
+        for dir in [tmp.clone(), tmp.join("a.txt")] {
+            let (tx, mut rx) = mpsc::channel(16);
+            let matcher = build_matcher(&query).unwrap();
+            std::thread::spawn(move || search_text(dir, matcher, tx));
+            let mut output = String::new();
+            while let Some(chunk) = rx.recv().await {
+                output.push_str(&String::from_utf8(chunk).unwrap());
+            }
+            assert!(
+                output.contains("a.txt") && output.contains("\"matches\":1"),
+                "{output}"
+            );
         }
-        assert!(output.contains("\"matches\":1"), "{output}");
         assert!(
             build_matcher(&TextQuery {
                 dir: String::new(),

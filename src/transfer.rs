@@ -423,11 +423,13 @@ fn zip_dir(dir: &Path, writer: &mut ChannelWriter) -> Result<()> {
         .file_name()
         .map(PathBuf::from)
         .unwrap_or_else(|| PathBuf::from("root"));
+    let root = crate::files::open_walk_root(dir)?;
     let mut zip = zip::ZipWriter::new_stream(&mut *writer);
     let mut skipped = Vec::new();
     // Symlinks are not followed: they could point outside the root.
     for entry in walkdir::WalkDir::new(dir)
         .follow_links(false)
+        .follow_root_links(false)
         .sort_by_file_name()
     {
         let entry = match entry {
@@ -444,7 +446,7 @@ fn zip_dir(dir: &Path, writer: &mut ChannelWriter) -> Result<()> {
         {
             continue;
         }
-        let suffix = entry.path().strip_prefix(dir).unwrap_or(entry.path());
+        let suffix = entry.relative_path();
         // A filename may legitimately contain '\' on Unix. Do NOT turn it into
         // '/': that would forge extra path segments in the archive ("zip
         // slip"). Skip any component that is "..", empty, or holds a separator.
@@ -464,23 +466,32 @@ fn zip_dir(dir: &Path, writer: &mut ChannelWriter) -> Result<()> {
             .to_string_lossy()
             .trim_end_matches('/')
             .to_string();
-        let metadata = match entry.metadata() {
-            Ok(m) => m,
+        let kind = entry.file_type();
+        if !kind.is_dir() && !kind.is_file() {
+            skipped.push(format!("{archive_path}: symlink or special file, skipped"));
+            continue;
+        }
+        let (mut file, metadata) = match crate::files::open_walk_entry(&root, suffix) {
+            Ok(entry) => entry,
             Err(e) => {
                 skipped.push(format!("{archive_path}: {e}"));
                 continue;
             }
         };
+        if kind.is_dir() != metadata.is_dir() || kind.is_file() != metadata.is_file() {
+            skipped.push(format!("{archive_path}: file type changed"));
+            continue;
+        }
         let mut options =
             SimpleFileOptions::default().last_modified_time(zip_time(metadata.modified().ok()));
         #[cfg(unix)]
         {
-            use walkdir::os::unix::PermissionsExt;
+            use std::os::unix::fs::PermissionsExt;
             options = options.unix_permissions(metadata.permissions().mode() & 0o7777);
         }
-        if entry.file_type().is_dir() {
+        if metadata.is_dir() {
             zip.add_directory(format!("{archive_path}/"), options)?;
-        } else if entry.file_type().is_file() {
+        } else {
             let extension = archive_path
                 .rsplit('.')
                 .next()
@@ -491,13 +502,6 @@ fn zip_dir(dir: &Path, writer: &mut ChannelWriter) -> Result<()> {
             } else {
                 zip::CompressionMethod::Deflated
             };
-            let mut file = match crate::files::open_regular(entry.path()) {
-                Ok(file) => file,
-                Err(e) => {
-                    skipped.push(format!("{archive_path}: {e}"));
-                    continue;
-                }
-            };
             zip.start_file(
                 archive_path.as_str(),
                 options
@@ -505,8 +509,6 @@ fn zip_dir(dir: &Path, writer: &mut ChannelWriter) -> Result<()> {
                     .large_file(metadata.len() >= u32::MAX as u64),
             )?;
             std::io::copy(&mut file, &mut zip)?;
-        } else {
-            skipped.push(format!("{archive_path}: symlink or special file, skipped"));
         }
     }
     if !skipped.is_empty() {
@@ -669,6 +671,16 @@ mod tests {
             std::fs::remove_dir_all(&outside).unwrap();
         }
 
+        let modified = std::time::UNIX_EPOCH + std::time::Duration::from_secs(1_709_213_862);
+        let source = std::fs::File::open(root.join("d/sub/f.txt")).unwrap();
+        source.set_modified(modified).unwrap();
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            source
+                .set_permissions(std::fs::Permissions::from_mode(0o640))
+                .unwrap();
+        }
         // Zip of the folder contains the files under the folder name.
         let (tx, mut rx) = mpsc::channel(64);
         let dir = root.join("d");
@@ -689,8 +701,11 @@ mod tests {
         zip_thread.join().unwrap();
         let mut archive = zip::ZipArchive::new(std::io::Cursor::new(bytes)).unwrap();
         let mut content = String::new();
-        std::io::Read::read_to_string(&mut archive.by_name("d/sub/f.txt").unwrap(), &mut content)
-            .unwrap();
+        let mut archived = archive.by_name("d/sub/f.txt").unwrap();
+        assert_eq!(archived.last_modified().unwrap(), zip_time(Some(modified)));
+        #[cfg(unix)]
+        assert_eq!(archived.unix_mode().unwrap() & 0o777, 0o640);
+        std::io::Read::read_to_string(&mut archived, &mut content).unwrap();
         assert_eq!(content, "new");
         std::fs::remove_dir_all(&tmp).unwrap();
     }

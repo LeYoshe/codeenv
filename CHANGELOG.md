@@ -66,12 +66,12 @@ particular version belongs here.
 - Clicking the frame or the title of a helper's window closes it. A wheel turns
   while its earlier steps load.
 - The browser groups streaming draft updates into one redraw per frame.
-- Dependency updates: every Rust crate to its latest compatible release
+- Updated Rust dependencies
   (rustls 0.23.49, hyper 1.13.1, hyper-util 0.1.23, tokio 1.55.1, reqwest
   0.13.6, serde 1.0.230, rand 0.10.5, zip 9.10.1 among them), walkdir 3, and
-  CodeMirror view 6.44.5, YAML 6.1.4 and Java 6.0.3. walkdir 3 opens each
-  directory relative to its parent, so renaming a folder or swapping one for a
-  symbolic link while it is being zipped or searched no longer misleads it.
+  CodeMirror view 6.44.5, YAML 6.1.4 and Java 6.0.3.
+- ZIP downloads and text searches open files relative to the selected folder.
+  They skip files if a directory below it becomes a symbolic link during the walk.
 - Builds use Rust 1.101.0. CI checks run on Node.js 26 and Python 3.14, the
   browser tests on Playwright 1.66.1.
 - TLS now uses `aws-lc-rs` instead of `ring`, which rustls 0.23.48 deprecates for

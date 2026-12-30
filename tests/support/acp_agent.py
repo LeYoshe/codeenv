@@ -39,8 +39,9 @@ BACKGROUND = []
 
 
 def state(name, session=None, **more):
+    # The commands of a helper are its own, not the ones the agent lists.
     update({"sessionUpdate": "state_update", "state": name,
-            "background": list(BACKGROUND), **more}, session)
+            "background": [] if session else list(BACKGROUND), **more}, session)
 
 
 def prompt_text(params):
@@ -84,6 +85,16 @@ def end_turn(text):
     message_count += 1
     say(text, "a%d" % message_count)
     state("idle", stopReason="end_turn", usage=USAGE)
+
+
+def burst(count):
+    """A long conversation at once: `count` questions of the person, each answered."""
+    for number in range(count):
+        update({"sessionUpdate": "user_message_chunk", "messageId": "bq%d" % number,
+                "content": {"type": "text", "text": "Question number %d" % number}})
+        update({"sessionUpdate": "agent_message_chunk", "messageId": "ba%d" % number,
+                "content": {"type": "text", "text": "Answer number %d. %s" % (number, "Some words of the answer. " * 10)}})
+    end_turn("Burst done.")
 
 
 def run_helper():
@@ -226,12 +237,16 @@ for line in sys.stdin:
         if not os.environ.get("ACP_NEED_LOGIN"):
             # A way the person can sign in later, as Codex has.
             result["authMethods"] = [{"methodId": "device", "type": "agent", "name": "Device code",
-                                      "description": "Sign in on a page with a code"}]
+                                      "description": "Sign in on a page with a code"},
+                                     {"methodId": "code", "type": "agent", "name": "Page and code",
+                                      "description": "Sign in on a page, then give the code it shows"}]
         if os.environ.get("ACP_NEED_LOGIN"):
             result["authMethods"] = [
                 {"id": "browser", "name": "Login in a browser"},
                 {"type": "env_var", "id": "key", "name": "Use FAKE_KEY", "vars": [{"name": "FAKE_KEY"}]}]
         reply(ident, result)
+    elif method == "auth/logout":
+        reply(ident, {})
     elif method == "auth/login" and message["params"].get("methodId") == "device":
         # Signing in on a page: the agent asks the person to open it, and
         # answers the login once they have.
@@ -239,6 +254,17 @@ for line in sys.stdin:
         send({"jsonrpc": "2.0", "id": 950, "method": "elicitation/create", "params": {
             "mode": "url", "requestId": ident, "url": "https://auth.example.com/device",
             "message": "Sign in and enter this code: ABCD-1234", "elicitationId": "e1"}})
+    elif method == "auth/login" and message["params"].get("methodId") == "code":
+        # As Claude's adapter signs in: the page and the form for the code, at
+        # once and both tied to the login request.
+        pending_login = ident
+        send({"jsonrpc": "2.0", "id": 960, "method": "elicitation/create", "params": {
+            "mode": "url", "requestId": ident, "url": "https://auth.example.com/code",
+            "message": "Sign in on this page. It shows a code: copy it.", "elicitationId": "e2"}})
+        send({"jsonrpc": "2.0", "id": 961, "method": "elicitation/create", "params": {
+            "mode": "form", "requestId": ident, "message": "Paste the code the page showed.",
+            "requestedSchema": {"type": "object", "required": ["code"],
+                                "properties": {"code": {"type": "string", "title": "Code"}}}}})
     elif method == "auth/login":
         login_method(ident)
     elif method == "session/new" and os.environ.get("ACP_NEED_LOGIN") and not logged_in:
@@ -345,6 +371,14 @@ for line in sys.stdin:
                     "rawInput": {"command": command, "description": "Rebuild and recheck"},
                     "rawOutput": "COLLISION shell      x side_inlay      1.1 mm3\ncollisions: 2"})
             end_turn("Checked.")
+        elif text.startswith("burst "):
+            burst(int(text.split()[1]))
+        elif "huge output" in text:
+            output = "".join("line %d of a very long output\n" % number for number in range(3000))
+            update({"sessionUpdate": "tool_call_update", "toolCallId": tool_id, "name": "Bash",
+                    "title": "Print everything", "kind": "execute", "status": "completed",
+                    "rawInput": {"command": "cat everything.txt", "description": "Print everything"}, "rawOutput": output})
+            end_turn("Printed.")
         elif "sign out" in text:
             send({"jsonrpc": "2.0", "method": "auth/status_update", "params": {"state": "unauthenticated"}})
             end_turn("You are signed out.")
@@ -381,6 +415,26 @@ for line in sys.stdin:
             threading.Timer(float(os.environ["ACP_LOGIN_PAUSE"]), finish).start()
         else:
             finish()
+    elif ident == 960 and "result" in message:
+        # Opening the page needs nothing more: the code is asked already.
+        if message["result"].get("action") == "cancel" and pending_login is not None:
+            fail(pending_login, -32800, "Request cancelled: Signing in was cancelled")
+            pending_login = None
+    elif ident == 961 and "result" in message:
+        if pending_login is None:
+            pass
+        elif message["result"].get("content", {}).get("code") == "good":
+            reply(pending_login, {})
+            send({"jsonrpc": "2.0", "method": "elicitation/complete", "params": {"elicitationId": "e2"}})
+            send({"jsonrpc": "2.0", "method": "auth/status_update", "params": {
+                "state": "authenticated", "accounts": [{"label": "Test account", "active": True}]}})
+            pending_login = None
+        elif message["result"].get("action") == "cancel":
+            fail(pending_login, -32800, "Request cancelled: Signing in was cancelled")
+            pending_login = None
+        else:
+            fail(pending_login, -32603, "The code was refused")
+            pending_login = None
     elif ident == 901 and "result" in message:
         update({"sessionUpdate": "tool_call_update", "toolCallId": "q1", "status": "completed",
                 "rawOutput": 'User has answered your questions: "Which color?"="Blue", "Which extras?"="A".'})

@@ -46,8 +46,7 @@ Download an archive from [GitHub Releases](https://github.com/leyoshe/codeenv/re
 and extract it. The archives include the binary, configuration examples, docs,
 and dependency licenses. Builds are provided for Linux AMD64, Linux ARM64,
 and macOS ARM64. Linux binaries require glibc 2.35+; macOS binaries target
-macOS 14+ and are not notarized. Until the first release is published, build
-from source:
+macOS 14+ and are not notarized. To build from source instead:
 
 ```sh
 cargo build --release
@@ -76,6 +75,11 @@ cards; the **+** at the end of the tabs asks which command to start. The first
 visit of a browser starts a guided tour of the page, with bubbles that point
 at the commands, files, sessions, ports and tabs; it can be skipped, and the
 **?** button at the top of the sidebar starts it again.
+
+Drag a tab to move it; on a touch screen, hold it first. The **⋯** of the
+active tab, or a right click, opens its menu; sessions and search results have
+the same button. When the tabs do not fit, scroll the strip with the mouse
+wheel, the trackpad or a finger.
 
 | Shortcut | Action |
 |---|---|

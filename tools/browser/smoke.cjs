@@ -150,12 +150,107 @@ const json = obj => frame(1, JSON.stringify(obj));
   await ui.reload();
   console.log('PASS long machine names fit beside mobile header controls');
 
+  const touch = await quiet(browser, { hasTouch: true, viewport: { width: 390, height: 740 } });
+  touch.on('pageerror', e => errors.push(e.message));
+  await touch.route('**/api/me', async route => {
+    const response = await route.fetch();
+    await route.fulfill({ response, json: { ...await response.json(), port_host_template: 'p-{port}.example.test' } });
+  });
+  await touch.route('**/api/ports', route => route.fulfill({ json: [{ port: 8080, process: 'test' }] }));
+  await touch.goto(url);
+  await touch.locator('#toggle-sidebar').tap();
+  const filesToggle = touch.locator('#panel-files .panel-toggle');
+  await filesToggle.tap();
+  assert.ok(await touch.locator('#panel-files .panel-body').isHidden(), 'collapsing Files hides the tree');
+  await filesToggle.tap();
+  await touch.locator('#ports-refresh').tap();
+  await touch.locator('#port-list .port-num', { hasText: ':8080' }).waitFor();
+  assert.ok(await touch.locator('#port-list [title="Copy link"]').first().isVisible(), 'port actions remain available on touch screens');
+  await touch.locator('.node.file .name', { hasText: /^note.txt$/ }).tap();
+  await touch.locator('.cm-content').fill('touch edit');
+  for (const selector of ['.es-save', '.es-revert']) {
+    const box = await touch.locator(selector).boundingBox();
+    assert.ok(box.height >= 38 && box.x + box.width <= 390, selector + ' fits the touch viewport');
+  }
+  touch.once('dialog', dialog => dialog.accept());
+  await touch.locator('.es-revert').tap();
+  await touch.locator('.cm-line', { hasText: 'hello original' }).waitFor();
+  await touch.locator('.tab.active').evaluate(tab => {
+    const dataTransfer = new DataTransfer();
+    dataTransfer.setData('text/x-codeenv-tab', 'closed-tab');
+    tab.dispatchEvent(new DragEvent('drop', { dataTransfer, bubbles: true }));
+  });
+  await touch.locator('.tab.active .t-menu').tap();
+  await touch.locator('#ctxmenu').waitFor();
+  await touch.close();
+  console.log('PASS touch sidebar, port actions and tab menu');
+
   await ui.locator('.node.file .name', { hasText: /^note.txt$/ }).click();
   await ui.locator('.cm-content').fill('hello edited\n');
   await ui.getByRole('button', { name: /^Save/ }).click();
   await ui.getByText('Saved', { exact: true }).waitFor();
   assert.equal(await fs.readFile(path.join(files, 'note.txt'), 'utf8'), 'hello edited\n');
   console.log('PASS browser editor saves files');
+
+  const wheel = await ui.locator('#tabs').evaluate(tabs => {
+    const tab = tabs.querySelector('.tab');
+    const copies = Array.from({ length: 16 }, () => tab.cloneNode(true));
+    tabs.append(...copies);
+    tabs.scrollLeft = 0;
+    const scroll = options => tabs.dispatchEvent(new WheelEvent('wheel', { cancelable: true, deltaY: 1, ...options }));
+    const zoomAllowed = scroll({ ctrlKey: true });
+    const afterZoom = tabs.scrollLeft;
+    scroll({ deltaMode: WheelEvent.DOM_DELTA_LINE });
+    const afterLine = tabs.scrollLeft;
+    scroll({ deltaMode: WheelEvent.DOM_DELTA_PAGE });
+    const afterPage = tabs.scrollLeft;
+    copies.forEach(copy => copy.remove());
+    return { zoomAllowed, afterZoom, afterLine, afterPage };
+  });
+  assert.ok(wheel.zoomAllowed && wheel.afterZoom === 0, 'Ctrl+wheel remains available for zoom');
+  assert.ok(wheel.afterLine > 1 && wheel.afterPage > wheel.afterLine + 1, 'wheel units scroll the tab strip');
+
+  const revert = ui.getByRole('button', { name: 'Revert', exact: true });
+  assert.equal(await revert.count(), 0);
+  // Use the editor's select-all command so the trailing blank line is replaced too.
+  await ui.locator('.cm-content').press('ControlOrMeta+a');
+  await ui.keyboard.insertText('keep this draft');
+  ui.once('dialog', dialog => dialog.dismiss());
+  await revert.click();
+  assert.equal(await ui.locator('.cm-content').innerText(), 'keep this draft');
+  await ui.route('**/api/fs/file?path=*note.txt', route => route.fulfill({
+    status: 500, json: { error: 'Revert unavailable' },
+  }), { times: 1 });
+  ui.once('dialog', dialog => dialog.accept());
+  await revert.click();
+  await ui.getByText('Revert unavailable', { exact: true }).first().waitFor({ timeout: 3000 });
+  assert.equal(await ui.locator('.cm-content').count(), 1, 'a failed revert keeps the editor open');
+  assert.equal(await ui.locator('.cm-content').innerText(), 'keep this draft');
+  ui.once('dialog', dialog => dialog.accept());
+  await revert.click();
+  await ui.locator('.cm-line', { hasText: 'hello edited' }).waitFor();
+  assert.equal(await revert.count(), 0);
+  await ui.locator('.cm-content').press('End');
+  await ui.keyboard.type('x');
+  await revert.waitFor();
+  await ui.keyboard.press('Control+z');
+  await revert.waitFor({ state: 'detached', timeout: 3000 });
+
+  await ui.locator('.cm-content').fill('before reload');
+  const pendingRead = new Promise(resolve => ui.route('**/api/fs/file?path=*note.txt', resolve, { times: 1 }));
+  ui.once('dialog', dialog => dialog.accept());
+  await revert.click();
+  const read = await pendingRead;
+  await ui.locator('.cm-content').fill('typed while reloading');
+  const duringReload = await ui.locator('.cm-content').innerText();
+  assert.ok(duringReload.includes('typed while reloading'));
+  await read.continue();
+  await ui.getByText('Reload cancelled: file edited').waitFor();
+  assert.equal(await ui.locator('.cm-content').innerText(), duringReload);
+  ui.once('dialog', dialog => dialog.accept());
+  await revert.click();
+  await revert.waitFor({ state: 'detached' });
+  console.log('PASS Revert, failed reads, undo and edits during reload');
 
   await ui.route('**/api/fs/file?path=*slow.txt', async route => { await sleep(350); await route.continue(); });
   await ui.locator('.node.file .name', { hasText: /^slow.txt$/ }).click();
@@ -258,6 +353,13 @@ const json = obj => frame(1, JSON.stringify(obj));
   await ui.locator('.node.dir .name', { hasText: /^renamed$/ }).waitFor();
   await ui.locator('.node.file .name', { hasText: /^child.txt$/ }).waitFor();
   console.log('PASS renaming an expanded directory keeps its contents visible');
+
+  ui.once('dialog', dialog => dialog.accept());
+  await ui.locator('.node.file', { hasText: 'child.txt' }).dragTo(ui.locator('#fs-root'));
+  await ui.waitForFunction(() => [...document.querySelectorAll('.node.file')].some(row =>
+    row.dataset.path.endsWith('/child.txt') && !row.dataset.path.endsWith('/renamed/child.txt') || row.dataset.path === 'child.txt'));
+  assert.equal(await fs.readFile(path.join(files, 'child.txt'), 'utf8'), 'child\n');
+  console.log('PASS dropping a nested file on the root moves it out of its folder');
 
   await ui.locator('#panel-search .panel-toggle').click();
   await ui.locator('#search-input').fill('content');

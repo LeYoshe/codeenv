@@ -1,15 +1,23 @@
 //! One browser's view of an ACP session.
 //!
 //! Messages exchanged with the browser:
-//!   server → client  {"t":"state", turns, draft, working, model, notice, menu, usage, commands, title, …}
-//!                    {"t":"turns","turns":[…]}   the conversation changed
+//!   server → client  {"t":"state", turns, first, total, draft, working, model, notice, menu, …}
+//!                                                 `turns` are the last ones only: the
+//!                                                 first of them is number `first` of
+//!                                                 `total`
+//!                    {"t":"turns","total":N,"changes":[{"i":N,"turn":{…}}]}
+//!                                                 the turns that changed, or came
+//!                                                 new
+//!                    {"t":"range","from":N,"turns":[…],"total":N}
+//!                                                 the turns asked for with `range`
+//!                    {"t":"tool","id":…,"tool":{…}|null}     a call, whole, asked for with `tool`
 //!                    {"t":"draft","parts":[…]}   the answer being written
 //!                    {"t":"working","value":bool}
 //!                    {"t":"notice","text":…|null}
 //!                    {"t":"menu","menu":{…}|null}  a permission to give
 //!                    {"t":"usage","usage":{…}}
 //!                    {"t":"commands","commands":[{name,description,hint}]}
-//!                    {"t":"auth","auth":{signed_in,account,methods:[{id,name,description}]}|null}
+//!                    {"t":"auth","auth":{signed_in,account,methods,login,page,code,error}|null}
 //!                    {"t":"title","title":…|null}
 //!                    {"t":"ready","value":bool}  the agent accepts messages
 //!                    {"t":"modes","modes":[{id,name,description}],"mode":id}
@@ -18,8 +26,15 @@
 //!                                                 commands working in the background
 //!                    {"t":"agent","id":…,"turns":[…],"draft":[…],"working":bool}
 //!                                                 a helper agent, by the id of
-//!                                                 the call that started it
-//!   client → server  {"t":"send","text":…,"files":[path…]}
+//!                                                 the call that started it; it
+//!                                                 has its last steps, and "omitted"
+//!                                                 is how many come before them
+//!                    {"t":"agent_range","id":…,"from":N,"parts":[…]}
+//!                                                 steps of a helper the page asked for
+//!   client → server  {"t":"range","from":N,"to":N}   turns the page does not have
+//!                    {"t":"agent_range","id":…,"from":N,"to":N}   earlier steps of a helper
+//!                    {"t":"tool","id":…}          a call whose long texts were cut
+//!                    {"t":"send","text":…,"files":[path…]}
 //!                    {"t":"choose","index":N}   pick an option (tick it, when several)
 //!                    {"t":"other","index":N,"text":…}  an answer in words
 //!                    {"t":"submit"}              the ticked options are final
@@ -27,6 +42,11 @@
 //!                    {"t":"option","id":…,"value":…}  the model, the effort…
 //!                    {"t":"cancel_terminal","id":…}   stop a command in the background
 //!                    {"t":"cancel_agent","id":…}      stop a helper agent
+//!                    {"t":"login","method":…,"secret":…}
+//!                    {"t":"logout"}
+//!                    {"t":"login_page","login":N}
+//!                    {"t":"login_code","login":N,"text":…}
+//!                    {"t":"login_cancel","login":N}
 //!                    {"t":"interrupt"}
 //!
 //! Anyone who can see the terminal can use the view, as with a terminal.
@@ -45,6 +65,7 @@ use serde_json::{Value, json};
 use tokio::sync::broadcast::error::RecvError;
 
 use super::Session;
+use super::model::{Turn, limited_parts};
 use super::state::{Phase, State};
 use crate::App;
 
@@ -52,6 +73,13 @@ use crate::App;
 /// passed as a link to where it is stored, which the agent can read: the
 /// message goes through the daemon's log, one frame per record.
 const MAX_EMBEDDED: u64 = 5 << 20;
+
+/// A browser that connects gets the last turns only: it asks for the others
+/// when the person scrolls up to them.
+const WINDOW: usize = 40;
+
+/// The most turns one request for a range gets.
+const MAX_RANGE: usize = 60;
 
 /// Views are updated at most this often, however fast the agent writes.
 const PACE: Duration = Duration::from_millis(80);
@@ -97,6 +125,36 @@ enum Command {
         #[serde(default)]
         secret: Option<String>,
     },
+    /// Sign out (`/logout`).
+    Logout,
+    /// The person opened the page of a sign-in, or copied its link.
+    LoginPage {
+        login: u64,
+    },
+    /// The code the page of a sign-in shows.
+    LoginCode {
+        login: u64,
+        text: String,
+    },
+    /// The person gave up signing in.
+    LoginCancel {
+        login: u64,
+    },
+    /// Turns the page does not have: from the first to before the last.
+    Range {
+        from: usize,
+        to: usize,
+    },
+    /// Steps of a helper that the page does not have: from the first to before the last.
+    AgentRange {
+        id: String,
+        from: usize,
+        to: usize,
+    },
+    /// A call whole, when its long texts were cut.
+    Tool {
+        id: String,
+    },
     Interrupt,
     /// Commands of the terminal view that have no meaning here.
     #[serde(other)]
@@ -107,8 +165,8 @@ enum Command {
 #[derive(Default)]
 struct Sent {
     generation: u64,
-    turns_rev: u64,
-    turns_len: usize,
+    /// The version of the state when the turns were last sent.
+    turns_version: u64,
     draft: String,
     working: bool,
     ready: bool,
@@ -158,6 +216,11 @@ pub async fn serve(
                 Some(Ok(Message::Text(text))) => match serde_json::from_str::<Command>(&text) {
                     Ok(command) => {
                         if !matches!(app.pty.get_visible(&user, &id).await, Ok(Some(_))) { return; }
+                        // A question about the conversation is answered, not run.
+                        if let Some(reply) = answer(&session, &command) {
+                            if ws.send(Message::Text(reply.into())).await.is_err() { return; }
+                            continue;
+                        }
                         // The page shows a message as work at once. If the turn is
                         // already over, say so, whatever it was told before.
                         let shown_as_work = matches!(&command, Command::Send { text, .. } if !text.starts_with('/'));
@@ -228,17 +291,26 @@ fn auth_json(state: &State) -> Value {
     if state.auth.is_none()
         && methods.is_empty()
         && state.page.is_none()
+        && state.code.is_none()
         && state.login_error.is_none()
     {
         return Value::Null;
     }
     json!({
+        "login": state.displayed_login(),
         "error": state.login_error,
-        "page": state.page.as_ref().map(|page| json!({"url": page.url, "message": page.message})),
+        "page": state.page.as_ref().map(|page| json!({
+            "url": page.url, "message": page.message, "answered": page.answered,
+            "code_sent": page.code_sent, "user_code": page.user_code,
+        })),
+        "code": state.code.as_ref().map(|code| json!({"label": code.label, "message": code.message})),
         "signed_in": !state.signed_out(),
         "account": account,
         "methods": methods.iter()
-            .map(|(id, name, description, secret)| json!({"id": id, "name": name, "description": description, "secret": secret}))
+            .map(|method| json!({
+                "id": method.id, "name": method.name, "description": method.description,
+                "secret": method.secret,
+            }))
             .collect::<Vec<_>>(),
     })
 }
@@ -261,14 +333,62 @@ fn commands_json(state: &State) -> Value {
     )
 }
 
+/// The reply to a question about the conversation: turns the page does not
+/// have, or a call whole.
+fn answer(session: &Session, command: &Command) -> Option<String> {
+    match command {
+        Command::Range { from, to } => {
+            Some(session.read(|state| range_json(state, *from, *to).to_string()))
+        }
+        Command::AgentRange { id, from, to } => {
+            Some(session.read(|state| agent_range_json(state, id, *from, *to).to_string()))
+        }
+        Command::Tool { id } => Some(session.read(|state| tool_json(state, id).to_string())),
+        _ => None,
+    }
+}
+
+/// The turns from `from` to before `to`, at most [`MAX_RANGE`] of them.
+pub(super) fn range_json(state: &State, from: usize, to: usize) -> Value {
+    let total = state.turns.len();
+    let from = from.min(total);
+    let to = to.clamp(from, total).min(from + MAX_RANGE);
+    json!({
+        "t": "range", "from": from, "total": total,
+        "turns": state.turns[from..to].iter().map(Turn::limited).collect::<Vec<_>>(),
+    })
+}
+
+/// The steps of a helper from `from`, as [`range_json`] does for the turns.
+pub(super) fn agent_range_json(state: &State, id: &str, from: usize, to: usize) -> Value {
+    let (from, parts) = state
+        .helpers
+        .get(id)
+        .map_or((from, Vec::new()), |helper| helper.steps(from, to));
+    json!({"t": "agent_range", "id": id, "from": from, "parts": parts})
+}
+
+pub(super) fn tool_json(state: &State, id: &str) -> Value {
+    json!({"t": "tool", "id": id, "tool": state.find_tool(id)})
+}
+
+/// The position of the first turn a browser that connects gets.
+pub(super) fn first_shown(state: &State) -> usize {
+    state.turns.len().saturating_sub(WINDOW)
+}
+
+/// The answer being written, as the page gets it.
+fn draft_json(state: &State) -> Value {
+    json!(limited_parts(&state.draft))
+}
+
 /// The whole state, for a browser that connects.
 fn snapshot(session: &Session, sent: &mut Sent) -> String {
     session.read(|state| {
         *sent = Sent {
             generation: session.generation(),
-            turns_rev: state.turns_rev,
-            turns_len: state.turns.len(),
-            draft: serde_json::to_string(&state.draft).unwrap_or_default(),
+            turns_version: state.version,
+            draft: draft_json(state).to_string(),
             working: state.working(),
             ready: state.phase == Phase::Ready,
             notice: state.notice.clone(),
@@ -287,12 +407,15 @@ fn snapshot(session: &Session, sent: &mut Sent) -> String {
                 .map(|(id, helper)| (id.clone(), helper.rev))
                 .collect(),
         };
+        let first = first_shown(state);
         json!({
             "t": "state",
             "agent": "claude",
             "acp": true,
-            "turns": state.turns,
-            "draft": state.draft,
+            "turns": state.turns[first..].iter().map(Turn::limited).collect::<Vec<_>>(),
+            "first": first,
+            "total": state.turns.len(),
+            "draft": draft_json(state),
             "working": sent.working,
             "model": state.model,
             "notice": state.notice,
@@ -324,16 +447,22 @@ fn changes(session: &Session, sent: &mut Sent) -> Vec<String> {
     }
     session.read(|state| {
         let mut messages = Vec::new();
-        if state.turns_rev != sent.turns_rev || state.turns.len() != sent.turns_len {
-            sent.turns_rev = state.turns_rev;
-            sent.turns_len = state.turns.len();
+        let changed = state.turns_changed_since(sent.turns_version);
+        if !changed.is_empty() {
+            sent.turns_version = state.version;
             // The browser empties its draft when it receives the turns.
             sent.draft = "[]".into();
-            messages.push(json!({"t": "turns", "turns": state.turns}).to_string());
+            let changes: Vec<Value> = changed
+                .iter()
+                .map(|index| json!({"i": index, "turn": state.turns[*index].limited()}))
+                .collect();
+            messages.push(
+                json!({"t": "turns", "total": state.turns.len(), "changes": changes}).to_string(),
+            );
         }
-        let draft = serde_json::to_string(&state.draft).unwrap_or_default();
+        let draft = draft_json(state).to_string();
         if draft != sent.draft {
-            messages.push(json!({"t": "draft", "parts": state.draft}).to_string());
+            messages.push(json!({"t": "draft", "parts": draft_json(state)}).to_string());
             sent.draft = draft;
         }
         if state.working() != sent.working {
@@ -423,8 +552,20 @@ async fn run(app: &Arc<App>, session: &Session, id: &str, command: Command) -> R
         Command::CancelAgent { id } => session.cancel_helper(&id).await,
         Command::Option { id, value } => session.set_option(&id, &value).await,
         Command::Login { method, secret } => session.login(&method, secret.as_deref()).await,
+        Command::Logout => session.logout().await,
+        Command::LoginPage { login } => session.login_answer(login, State::login_page_opened).await,
+        Command::LoginCode { login, text } => {
+            session
+                .login_answer(login, |state| state.login_code(&text))
+                .await
+        }
+        Command::LoginCancel { login } => session.login_answer(login, State::login_cancel).await,
         Command::Interrupt => session.interrupt().await,
-        Command::Unsupported => Ok(()),
+        // Answered before it gets here.
+        Command::Range { .. }
+        | Command::AgentRange { .. }
+        | Command::Tool { .. }
+        | Command::Unsupported => Ok(()),
     }
 }
 

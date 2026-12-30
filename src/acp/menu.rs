@@ -33,4 +33,7 @@ pub struct MenuOption {
     pub number: Option<String>,
     /// Where the cursor is.
     pub selected: bool,
+    /// The row is a place to write an answer, and its label says what for.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub text: bool,
 }

@@ -33,6 +33,7 @@ pub fn tool_part(id: &str, name: &str, input: Value) -> Part {
         summary,
         input,
         output: None,
+        truncated: None,
     })
 }
 

@@ -177,7 +177,9 @@ impl State {
                 Some(Part::Text { text: last }) => last.push_str(&text),
                 _ => turn.parts.push(Part::Text { text }),
             }
-            self.turns_rev += 1;
+            if let Some(rev) = self.turn_revs.last_mut() {
+                *rev = self.version;
+            }
         }
     }
 
@@ -292,6 +294,14 @@ impl State {
         if update.get("capabilities").is_some() {
             terminal.cancelable = update["capabilities"]["cancel"].is_object();
         }
+        if terminal.exited
+            && let Some(helper) = self.helpers.get_mut(session)
+            && helper.background_terminals.remove(&id)
+            && !helper.working()
+        {
+            helper.rev = self.version;
+            self.helper_done(session, false);
+        }
         self.terminal_shown(&id);
     }
 
@@ -336,7 +346,7 @@ impl State {
                 id.to_string(),
                 Helper {
                     background,
-                    working: true,
+                    running: true,
                     rev: version,
                     ..Helper::default()
                 },
@@ -392,17 +402,67 @@ impl State {
         }
     }
 
-    /// A helper works until its own state says it is idle.
+    /// An idle helper may still be waiting for commands or other helpers.
     fn child_state(&mut self, id: &str, state: &Value) {
-        let version = self.version;
-        let idle = state["state"] == "idle";
-        let failed = state["stopReason"] == "error";
-        if let Some(helper) = self.helpers.get_mut(id) {
-            helper.working = !idle;
-            helper.rev = version;
+        let reason = str_of(state, "stopReason");
+        // The helper may omit a list already supplied by its parent.
+        let entries = if matches!(reason, "cancelled" | "error") {
+            Some(&[][..])
+        } else {
+            state["background"].as_array().map(Vec::as_slice)
+        };
+        let mut terminals = HashSet::new();
+        let mut children = HashSet::new();
+        for entry in entries.unwrap_or_default() {
+            match str_of(entry, "type") {
+                "terminal" => {
+                    let terminal = str_of(entry, "terminalId");
+                    let exited = self
+                        .terminals
+                        .get(terminal)
+                        .is_some_and(|known| known.session == id && known.exited);
+                    if !terminal.is_empty() && !exited {
+                        terminals.insert(terminal.to_owned());
+                    }
+                }
+                "subagent" => {
+                    let child = str_of(entry, "sessionId");
+                    if !child.is_empty()
+                        && child != id
+                        && self.helpers.get(child).is_none_or(Helper::working)
+                    {
+                        children.insert(child.to_owned());
+                    }
+                }
+                _ => {}
+            }
         }
-        if idle {
-            self.finish_child(id, failed);
+        let Some(helper) = self.helpers.get_mut(id) else {
+            return;
+        };
+        helper.running = state["state"] != "idle";
+        if entries.is_some() {
+            helper.background_terminals = terminals;
+            helper.background_helpers = children;
+        }
+        helper.rev = self.version;
+        if !helper.working() {
+            self.helper_done(id, reason == "error");
+        }
+    }
+
+    /// A helper is done: its call gets its result, and a helper that waited
+    /// only for it is done too.
+    fn helper_done(&mut self, id: &str, failed: bool) {
+        let mut done = vec![(id.to_owned(), failed)];
+        while let Some((child, failed)) = done.pop() {
+            self.finish_child(&child, failed);
+            for (parent, helper) in &mut self.helpers {
+                if helper.background_helpers.remove(&child) && !helper.working() {
+                    helper.rev = self.version;
+                    done.push((parent.clone(), false));
+                }
+            }
         }
     }
 
@@ -467,6 +527,7 @@ impl State {
     /// What a helper's session reports.
     fn child_updated(&mut self, session: &str, update: &Value, media: &Media) {
         match str_of(update, "sessionUpdate") {
+            "subagent_update" => self.subagent_update(update),
             "state_update" => {
                 self.ensure_child(session);
                 self.child_state(session, update);

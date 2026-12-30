@@ -28,25 +28,59 @@ pub const MAX_EDIT_SIZE: u64 = 5 << 20;
 
 const MAX_ENTRIES: usize = 5000;
 
-/// Opens a path for reading, refusing anything that is not a regular file.
-/// Refuses final symlinks and uses `O_NONBLOCK` to avoid hanging on FIFOs.
-/// Checks the opened file before reading it.
-pub fn open_regular(path: &Path) -> Result<std::fs::File> {
-    let mut options = std::fs::OpenOptions::new();
+fn read_options() -> walkdir::OpenOptions {
+    let mut options = walkdir::OpenOptions::new();
     options.read(true);
     #[cfg(unix)]
     {
-        use std::os::unix::fs::OpenOptionsExt;
+        use walkdir::os::unix::OpenOptionsExt;
+        // Never follow the final link or wait on a FIFO.
         options.custom_flags(libc::O_NONBLOCK | libc::O_NOFOLLOW);
     }
-    let file = options
+    options
+}
+
+/// Refuse final symlinks and check the opened file before reading it.
+pub fn open_regular(path: &Path) -> Result<std::fs::File> {
+    let file = read_options()
         .open(path)
-        .with_context(|| format!("{}", path.display()))?;
-    let metadata = file.metadata()?;
-    if !metadata.is_file() {
+        .with_context(|| path.display().to_string())?;
+    if !file.metadata()?.is_file() {
         return Err(http_err(StatusCode::BAD_REQUEST, "not a regular file"));
     }
     Ok(file)
+}
+
+pub fn open_walk_root(path: &Path) -> std::io::Result<walkdir::cursor::Dir> {
+    read_options().open_dir(path)
+}
+
+/// Open each component relative to its parent. A directory may have been
+/// replaced by a symlink since the walker listed it.
+pub fn open_walk_entry(
+    root: &walkdir::cursor::Dir,
+    relative: &Path,
+) -> Result<(std::fs::File, std::fs::Metadata)> {
+    use std::path::Component;
+    let options = read_options();
+    let mut parts = relative.components();
+    let name = match parts.next_back() {
+        Some(Component::Normal(name)) => name,
+        None => std::ffi::OsStr::new("."),
+        _ => bail!("invalid relative path"),
+    };
+    let mut parent = root;
+    let mut opened;
+    for part in parts {
+        let Component::Normal(folder) = part else {
+            bail!("invalid relative path");
+        };
+        opened = parent.open_dir_with(folder, &options)?;
+        parent = &opened;
+    }
+    let file = parent.open_file_with(name, &options)?;
+    let metadata = file.metadata()?;
+    Ok((file, metadata))
 }
 
 #[derive(Serialize)]
@@ -479,6 +513,22 @@ pub fn terminal_cwd(root: &Path, home: &Path, cwd: &str) -> Result<PathBuf> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[cfg(unix)]
+    #[test]
+    fn walked_files_require_real_parent_directories() {
+        let root = std::env::temp_dir().join(format!("ce-walk-{:x}", rand::random::<u64>()));
+        std::fs::create_dir_all(root.join("folder")).unwrap();
+        let dir = open_walk_root(&root).unwrap();
+        let file = Path::new("folder/note");
+        std::fs::write(root.join(file), "note").unwrap();
+        assert!(open_walk_entry(&dir, file).is_ok());
+        std::fs::rename(root.join("folder"), root.join("moved")).unwrap();
+        std::os::unix::fs::symlink("moved", root.join("folder")).unwrap();
+        assert!(open_walk_entry(&dir, file).is_err());
+        assert!(open_walk_entry(&dir, Path::new("moved/../moved/note")).is_err());
+        std::fs::remove_dir_all(root).unwrap();
+    }
 
     #[test]
     fn exclusive_rename_preserves_an_existing_destination() {

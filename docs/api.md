@@ -171,7 +171,7 @@ A terminal has `id`, `title`, `owner`, `created`, `cwd`, `command`, `clients`,
 `activity`, `pid`, `shared`, `acp` (an [ACP session](acp.md):
 there is no terminal, so the page opens a `chat` channel instead of a
 `terminal` one), and
-`acp_mode` (the mode the command keeps the session in, empty if none), and
+`acp_mode` (the initial mode configured for the session, empty if none), and
 `button` (the name of the command that started it, empty for a shell).
 
 The `cwd` of `POST /api/terminals` is ignored for a command with

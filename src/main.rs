@@ -224,7 +224,7 @@ async fn main() -> Result<()> {
     let router = router(app.clone());
 
     // Sessions the daemon kept through a restart of this process.
-    if let Err(e) = app.acp.resume().await {
+    if let Err(e) = app.acp.resume(&app.config.buttons).await {
         tracing::warn!("resuming ACP sessions: {e:#}");
     }
     {

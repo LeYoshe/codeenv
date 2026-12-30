@@ -436,12 +436,12 @@ async fn questions_helpers_and_a_session_that_ended() {
     // A helper in the background is listed, and cannot be written to.
     chat.say(json!({"t": "send", "text": "background helper", "files": []}))
         .await;
-    chat.until("the helper", |chat| {
-        chat.agents["abc123"]["working"] == true && !chat.working
+    // The agent reports the helper before it lists it in the background.
+    chat.until("the helper in the background", |chat| {
+        chat.agents["abc123"]["background"] == true && !chat.working
     })
     .await;
     assert_eq!(chat.agents["abc123"]["working"], true);
-    assert_eq!(chat.agents["abc123"]["background"], true);
     assert_eq!(chat.agents["abc123"]["title"], "Watch");
 
     // Questions: one at a time, then the whole form goes back.

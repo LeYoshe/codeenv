@@ -354,32 +354,23 @@ const json = obj => frame(1, JSON.stringify(obj));
   await ui.locator('.node.file .name', { hasText: /^child.txt$/ }).waitFor();
   console.log('PASS renaming an expanded directory keeps its contents visible');
 
-  // The tree is drawn again when the server reports the rename. If that happens
-  // during the drag, the dragged row is replaced and the drag ends without a
-  // drop: drag again until the file has moved.
-  const dialogs = [];
-  const acceptMove = dialog => { dialogs.push(dialog.message()); dialog.accept(); };
-  ui.on('dialog', acceptMove);
-  const movedOut = () => [...document.querySelectorAll('.node.file')].some(row =>
-    row.dataset.path.endsWith('/child.txt') && !row.dataset.path.endsWith('/renamed/child.txt') || row.dataset.path === 'child.txt');
-  for (let attempt = 0; ; attempt++) {
-    await ui.locator('.node.file', { hasText: 'child.txt' }).dragTo(ui.locator('#fs-root'));
-    try {
-      await ui.waitForFunction(movedOut, null, { timeout: 5000 });
-      break;
-    } catch (error) {
-      if (attempt === 4) {
-        const seen = await ui.evaluate(() => {
-          const root = document.querySelector('#fs-root').getBoundingClientRect();
-          const at = document.elementFromPoint(root.x + root.width / 2, root.y + root.height / 2);
-          return { paths: [...document.querySelectorAll('.node')].map(row => row.dataset.path), root: [root.x, root.y, root.width, root.height], at: at?.outerHTML.slice(0, 200), toasts: [...document.querySelectorAll('.toast')].map(toast => toast.textContent), viewport: [innerWidth, innerHeight] };
-        });
-        console.log('drop diagnostics', JSON.stringify({ ...seen, dialogs }));
-        throw error;
-      }
-    }
-  }
-  ui.off('dialog', acceptMove);
+  // The page's drag events are sent here rather than through the browser's own
+  // drag: on CI, Chromium's drag under Playwright sometimes stops after
+  // `dragstart`, with no `dragenter`, `drop` or `dragend`.
+  ui.once('dialog', dialog => dialog.accept());
+  await ui.evaluate(() => {
+    const row = [...document.querySelectorAll('.node.file')].find(node => node.dataset.path.endsWith('/renamed/child.txt'));
+    const rootLine = document.querySelector('#fs-root');
+    const data = new DataTransfer();
+    const send = (target, type) => target.dispatchEvent(new DragEvent(type, { bubbles: true, cancelable: true, dataTransfer: data }));
+    send(row, 'dragstart');
+    send(rootLine, 'dragenter');
+    send(rootLine, 'dragover');
+    send(rootLine, 'drop');
+    send(row, 'dragend');
+  });
+  await ui.waitForFunction(() => [...document.querySelectorAll('.node.file')].some(row =>
+    row.dataset.path.endsWith('/child.txt') && !row.dataset.path.endsWith('/renamed/child.txt') || row.dataset.path === 'child.txt'));
   assert.equal(await fs.readFile(path.join(files, 'child.txt'), 'utf8'), 'child\n');
   console.log('PASS dropping a nested file on the root moves it out of its folder');
 

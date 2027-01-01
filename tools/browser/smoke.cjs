@@ -354,10 +354,23 @@ const json = obj => frame(1, JSON.stringify(obj));
   await ui.locator('.node.file .name', { hasText: /^child.txt$/ }).waitFor();
   console.log('PASS renaming an expanded directory keeps its contents visible');
 
-  ui.once('dialog', dialog => dialog.accept());
-  await ui.locator('.node.file', { hasText: 'child.txt' }).dragTo(ui.locator('#fs-root'));
-  await ui.waitForFunction(() => [...document.querySelectorAll('.node.file')].some(row =>
-    row.dataset.path.endsWith('/child.txt') && !row.dataset.path.endsWith('/renamed/child.txt') || row.dataset.path === 'child.txt'));
+  // The tree is drawn again when the server reports the rename. If that happens
+  // during the drag, the dragged row is replaced and the drag ends without a
+  // drop: drag again until the file has moved.
+  const acceptMove = dialog => dialog.accept();
+  ui.on('dialog', acceptMove);
+  const movedOut = () => [...document.querySelectorAll('.node.file')].some(row =>
+    row.dataset.path.endsWith('/child.txt') && !row.dataset.path.endsWith('/renamed/child.txt') || row.dataset.path === 'child.txt');
+  for (let attempt = 0; ; attempt++) {
+    await ui.locator('.node.file', { hasText: 'child.txt' }).dragTo(ui.locator('#fs-root'));
+    try {
+      await ui.waitForFunction(movedOut, null, { timeout: 5000 });
+      break;
+    } catch (error) {
+      if (attempt === 4) throw error;
+    }
+  }
+  ui.off('dialog', acceptMove);
   assert.equal(await fs.readFile(path.join(files, 'child.txt'), 'utf8'), 'child\n');
   console.log('PASS dropping a nested file on the root moves it out of its folder');
 

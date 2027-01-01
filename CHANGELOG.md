@@ -17,7 +17,11 @@ particular version belongs here.
 - Reading the log of a long session when codeenv starts no longer takes
   minutes: a command's output and a helper's calls are found by index, not by
   going through the whole conversation. A session of 235,000 messages is read
-  in 8 seconds instead of 5 minutes, during which its tab kept reloading.
+  in 8 seconds instead of 5 minutes, during which its tab kept reloading. A
+  new call is no longer looked for through the whole conversation first: a log
+  of 364 MB with 195 helpers is applied in 0.6 seconds instead of 11. This
+  also speeds up taking up a long earlier conversation, which the agent
+  replays.
 - A tab no longer shows a conversation while it is being read: after codeenv
   starts, or while the agent replays an earlier conversation a new session
   takes up. It says the conversation is loading, then shows it whole; before,

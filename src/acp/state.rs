@@ -837,6 +837,9 @@ pub struct State {
     /// The helper a call belongs to, by the id of the call, so that finding it
     /// does not go through the whole conversation.
     tool_owners: HashMap<String, String>,
+    /// The ids of the calls the conversation has, so that a new call is not
+    /// looked for through the whole conversation first.
+    calls: HashSet<String>,
     /// Messages of ours the agent has not echoed yet.
     echoes: usize,
     /// The messages of the person already shown, and the last
@@ -902,6 +905,7 @@ impl Default for State {
             tool_terminals: HashMap::new(),
             terminal_tools: HashMap::new(),
             tool_owners: HashMap::new(),
+            calls: HashSet::new(),
             echoes: 0,
             echoed: HashSet::new(),
             foreign_message: None,
@@ -1715,6 +1719,7 @@ impl State {
         {
             tool.kind = kind;
         }
+        self.calls.insert(id.to_string());
         match owner {
             // A call of a helper agent belongs to it, not to the conversation.
             Some(parent) => {
@@ -1772,6 +1777,9 @@ impl State {
     }
 
     fn place_of(&self, id: &str, parent: Option<&str>) -> Option<Place> {
+        if !self.calls.contains(id) {
+            return None;
+        }
         let is_call = |part: &Part| match part {
             Part::Tool(tool) => tool.id == id,
             Part::Question(question) => question.id == id,
@@ -1859,6 +1867,7 @@ impl State {
             })
             .unwrap_or_default();
         let part = tool_part("plan", "TodoWrite", json!({"todos": todos}));
+        self.calls.insert("plan".into());
         match self
             .draft
             .iter_mut()
@@ -3115,6 +3124,7 @@ mod tests {
             }],
         });
         state.version += 1;
+        state.calls.insert(format!("call{number}"));
         state.push_turn(Turn {
             role: Role::Assistant,
             parts: vec![Part::Tool(Tool {

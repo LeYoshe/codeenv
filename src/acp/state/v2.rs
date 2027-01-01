@@ -345,6 +345,7 @@ impl State {
     /// shown in the conversation by a call of its own.
     pub(super) fn ensure_child(&mut self, id: &str) -> &mut Helper {
         if !self.helpers.contains_key(id) {
+            self.calls.insert(id.to_string());
             self.draft.push(tool_part(
                 id,
                 "Agent",

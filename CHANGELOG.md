@@ -14,6 +14,10 @@ particular version belongs here.
   works, only the steps that changed are sent and drawn again, and the steps
   that leave the last 40 are no longer updated. A group of steps or a step you
   opened or closed stays that way while the agent writes.
+- Reading the log of a long session when codeenv starts no longer takes
+  minutes: a command's output and a helper's calls are found by index, not by
+  going through the whole conversation. A session of 235,000 messages is read
+  in 8 seconds instead of 5 minutes, during which its tab kept reloading.
 - A helper whose agent reports its state as `unknown` (Codex does, for
   helpers it no longer follows) is no longer shown as working, as ACP asks.
 

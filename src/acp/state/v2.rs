@@ -236,11 +236,25 @@ impl State {
         } else {
             self.tool_called(update, media, owner);
         }
+        if let Some(owner) = owner {
+            self.tool_owners
+                .entry(id.clone())
+                .or_insert_with(|| owner.to_string());
+        }
         // A command's output is the one of its terminal.
         for item in update["content"].as_array().into_iter().flatten() {
             if str_of(item, "type") == "terminal" {
-                self.tool_terminals
-                    .insert(id.clone(), str_of(item, "terminalId").to_string());
+                let terminal = str_of(item, "terminalId").to_string();
+                if let Some(before) = self.tool_terminals.insert(id.clone(), terminal.clone())
+                    && before != terminal
+                    && let Some(tools) = self.terminal_tools.get_mut(&before)
+                {
+                    tools.retain(|tool| *tool != id);
+                }
+                let tools = self.terminal_tools.entry(terminal).or_default();
+                if !tools.contains(&id) {
+                    tools.push(id.clone());
+                }
             }
         }
         self.show_terminal_output(&id);
@@ -315,12 +329,11 @@ impl State {
 
     /// The calls that run in this terminal show what it printed.
     fn terminal_shown(&mut self, terminal: &str) {
-        let tools: Vec<String> = self
-            .tool_terminals
-            .iter()
-            .filter(|(_, id)| id.as_str() == terminal)
-            .map(|(tool, _)| tool.clone())
-            .collect();
+        let tools = self
+            .terminal_tools
+            .get(terminal)
+            .cloned()
+            .unwrap_or_default();
         for tool in tools {
             self.show_terminal_output(&tool);
         }
@@ -623,10 +636,10 @@ impl State {
                     // The call that runs in it, which the page leaves out of the text
                     // while the command is listed.
                     let tool = self
-                        .tool_terminals
-                        .iter()
-                        .find(|(_, terminal)| terminal.as_str() == id)
-                        .map(|(tool, _)| tool.clone());
+                        .terminal_tools
+                        .get(id.as_str())
+                        .and_then(|tools| tools.first())
+                        .cloned();
                     Some(json!({
                         "id": id,
                         "tool": tool,

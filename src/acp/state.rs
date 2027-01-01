@@ -817,6 +817,12 @@ pub struct State {
     terminals: HashMap<String, Terminal>,
     /// The terminal of a tool call, by the id of the call.
     tool_terminals: HashMap<String, String>,
+    /// The calls that run in a terminal, by the id of the terminal: a command
+    /// prints in many pieces, and each finds its calls here.
+    terminal_tools: HashMap<String, Vec<String>>,
+    /// The helper a call belongs to, by the id of the call, so that finding it
+    /// does not go through the whole conversation.
+    tool_owners: HashMap<String, String>,
     /// Messages of ours the agent has not echoed yet.
     echoes: usize,
     /// The messages of the person already shown, and the last
@@ -880,6 +886,8 @@ impl Default for State {
             terminal_history: Vec::new(),
             terminals: HashMap::new(),
             tool_terminals: HashMap::new(),
+            terminal_tools: HashMap::new(),
+            tool_owners: HashMap::new(),
             echoes: 0,
             echoed: HashSet::new(),
             foreign_message: None,
@@ -1745,22 +1753,24 @@ impl State {
             Part::Question(question) => question.id == id,
             _ => false,
         };
+        // The latest calls are the ones updated: each search starts from the end.
         let in_helper = |key: &str| {
             self.helpers
                 .get(key)
-                .is_some_and(|helper| helper.parts.iter().any(is_call))
+                .is_some_and(|helper| helper.parts.iter().rev().any(is_call))
         };
+        let parent = parent.or_else(|| self.tool_owners.get(id).map(String::as_str));
         if let Some(parent) = parent.filter(|parent| in_helper(parent)) {
             return Some(Place::Helper(parent.to_string()));
         }
-        if self.draft.iter().any(is_call) {
+        if self.draft.iter().rev().any(is_call) {
             return Some(Place::Draft);
         }
         // In an earlier turn if a message of the person moved the draft there.
         if let Some(index) = self
             .turns
             .iter()
-            .rposition(|turn| turn.parts.iter().any(is_call))
+            .rposition(|turn| turn.parts.iter().rev().any(is_call))
         {
             return Some(Place::Turn(index));
         }

@@ -3969,6 +3969,43 @@ mod tests {
     }
 
     #[test]
+    fn a_helper_the_agent_no_longer_sees_is_not_shown_as_working() {
+        let (mut state, media) = ready_state();
+        feed(
+            &mut state,
+            &media,
+            &[
+                update(
+                    json!({"sessionUpdate":"subagent_update","sessionId":"h1","title":"Review",
+                    "state":{"state":"running","background":[{"type":"terminal","terminalId":"t1"}]}}),
+                ),
+                update(json!({"sessionUpdate":"subagent_update","sessionId":"h1",
+                    "state":{"state":"unknown"}})),
+            ],
+        );
+        assert!(!state.helpers["h1"].working());
+        assert!(state.helpers["h1"].background_terminals.is_empty());
+        // A state of the agent's own leaves what was known.
+        feed(
+            &mut state,
+            &media,
+            &[update(
+                json!({"sessionUpdate":"subagent_update","sessionId":"h1",
+                "state":{"state":"running"}}),
+            )],
+        );
+        feed(
+            &mut state,
+            &media,
+            &[update(
+                json!({"sessionUpdate":"subagent_update","sessionId":"h1",
+                "state":{"state":"_paused"}}),
+            )],
+        );
+        assert!(state.helpers["h1"].working());
+    }
+
+    #[test]
     fn a_failed_start_and_an_exit_leave_a_notice() {
         let (mut state, media) = (State::default(), Media::new(None));
         let due = state.take_due("/work", "1", "", &Opening::New);

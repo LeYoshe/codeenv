@@ -405,8 +405,11 @@ impl State {
     /// An idle helper may still be waiting for commands or other helpers.
     fn child_state(&mut self, id: &str, state: &Value) {
         let reason = str_of(state, "stopReason");
-        // The helper may omit a list already supplied by its parent.
-        let entries = if matches!(reason, "cancelled" | "error") {
+        let now = str_of(state, "state");
+        // The helper may omit a list already supplied by its parent. An agent
+        // that no longer sees what a helper does ("unknown") must not have it
+        // shown as working, nor its commands.
+        let entries = if matches!(reason, "cancelled" | "error") || now == "unknown" {
             Some(&[][..])
         } else {
             state["background"].as_array().map(Vec::as_slice)
@@ -440,7 +443,12 @@ impl State {
         let Some(helper) = self.helpers.get_mut(id) else {
             return;
         };
-        helper.running = state["state"] != "idle";
+        helper.running = match now {
+            "running" | "requires_action" => true,
+            "idle" | "unknown" => false,
+            // A state of the agent's own: what was known stays.
+            _ => helper.running,
+        };
         if entries.is_some() {
             helper.background_terminals = terminals;
             helper.background_helpers = children;

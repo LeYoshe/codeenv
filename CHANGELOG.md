@@ -14,6 +14,8 @@ particular version belongs here.
   works, only the steps that changed are sent and drawn again, and the steps
   that leave the last 40 are no longer updated. A group of steps or a step you
   opened or closed stays that way while the agent writes.
+- A helper whose agent reports its state as `unknown` (Codex does, for
+  helpers it no longer follows) is no longer shown as working, as ACP asks.
 
 ### Changed
 

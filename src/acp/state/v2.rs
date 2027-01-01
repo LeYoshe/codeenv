@@ -236,11 +236,25 @@ impl State {
         } else {
             self.tool_called(update, media, owner);
         }
+        if let Some(owner) = owner {
+            self.tool_owners
+                .entry(id.clone())
+                .or_insert_with(|| owner.to_string());
+        }
         // A command's output is the one of its terminal.
         for item in update["content"].as_array().into_iter().flatten() {
             if str_of(item, "type") == "terminal" {
-                self.tool_terminals
-                    .insert(id.clone(), str_of(item, "terminalId").to_string());
+                let terminal = str_of(item, "terminalId").to_string();
+                if let Some(before) = self.tool_terminals.insert(id.clone(), terminal.clone())
+                    && before != terminal
+                    && let Some(tools) = self.terminal_tools.get_mut(&before)
+                {
+                    tools.retain(|tool| *tool != id);
+                }
+                let tools = self.terminal_tools.entry(terminal).or_default();
+                if !tools.contains(&id) {
+                    tools.push(id.clone());
+                }
             }
         }
         self.show_terminal_output(&id);
@@ -315,12 +329,11 @@ impl State {
 
     /// The calls that run in this terminal show what it printed.
     fn terminal_shown(&mut self, terminal: &str) {
-        let tools: Vec<String> = self
-            .tool_terminals
-            .iter()
-            .filter(|(_, id)| id.as_str() == terminal)
-            .map(|(tool, _)| tool.clone())
-            .collect();
+        let tools = self
+            .terminal_tools
+            .get(terminal)
+            .cloned()
+            .unwrap_or_default();
         for tool in tools {
             self.show_terminal_output(&tool);
         }
@@ -332,6 +345,7 @@ impl State {
     /// shown in the conversation by a call of its own.
     pub(super) fn ensure_child(&mut self, id: &str) -> &mut Helper {
         if !self.helpers.contains_key(id) {
+            self.calls.insert(id.to_string());
             self.draft.push(tool_part(
                 id,
                 "Agent",
@@ -405,8 +419,11 @@ impl State {
     /// An idle helper may still be waiting for commands or other helpers.
     fn child_state(&mut self, id: &str, state: &Value) {
         let reason = str_of(state, "stopReason");
-        // The helper may omit a list already supplied by its parent.
-        let entries = if matches!(reason, "cancelled" | "error") {
+        let now = str_of(state, "state");
+        // The helper may omit a list already supplied by its parent. An agent
+        // that no longer sees what a helper does ("unknown") must not have it
+        // shown as working, nor its commands.
+        let entries = if matches!(reason, "cancelled" | "error") || now == "unknown" {
             Some(&[][..])
         } else {
             state["background"].as_array().map(Vec::as_slice)
@@ -440,7 +457,12 @@ impl State {
         let Some(helper) = self.helpers.get_mut(id) else {
             return;
         };
-        helper.running = state["state"] != "idle";
+        helper.running = match now {
+            "running" | "requires_action" => true,
+            "idle" | "unknown" => false,
+            // A state of the agent's own: what was known stays.
+            _ => helper.running,
+        };
         if entries.is_some() {
             helper.background_terminals = terminals;
             helper.background_helpers = children;
@@ -593,7 +615,8 @@ impl State {
     /// The terminals the agent has listed as working in the background, as the
     /// page shows them: the ones that work (`listed`), then, up to a limit,
     /// the ones that have ended, which the page keeps in a list of their own.
-    pub fn background_terminals(&self) -> Vec<Value> {
+    /// Only the terminals the page shows (`with_output`) come with their output.
+    pub fn background_terminals(&self, with_output: impl Fn(&str) -> bool) -> Vec<Value> {
         const KEPT_FINISHED: usize = 20;
         let mut shown: Vec<Value> =
             self.terminal_history
@@ -603,31 +626,34 @@ impl State {
                     let listed = self.background.iter().any(|entry| {
                         entry["type"] == "terminal" && entry["terminalId"] == id.as_str()
                     });
-                    let text = terminal.text();
-                    let tail: String = text
-                        .chars()
-                        .rev()
-                        .take(2000)
-                        .collect::<Vec<_>>()
-                        .into_iter()
-                        .rev()
-                        .collect();
                     // The call that runs in it, which the page leaves out of the text
                     // while the command is listed.
                     let tool = self
-                        .tool_terminals
-                        .iter()
-                        .find(|(_, terminal)| terminal.as_str() == id)
-                        .map(|(tool, _)| tool.clone());
-                    Some(json!({
+                        .terminal_tools
+                        .get(id.as_str())
+                        .and_then(|tools| tools.first())
+                        .cloned();
+                    let mut entry = json!({
                         "id": id,
                         "tool": tool,
                         "command": terminal.command,
                         "listed": listed,
                         "running": listed && !terminal.exited,
                         "cancelable": terminal.cancelable,
-                        "output": tail,
-                    }))
+                    });
+                    if with_output(id) {
+                        let text = terminal.text();
+                        let tail: String = text
+                            .chars()
+                            .rev()
+                            .take(2000)
+                            .collect::<Vec<_>>()
+                            .into_iter()
+                            .rev()
+                            .collect();
+                        entry["output"] = json!(tail);
+                    }
+                    Some(entry)
                 })
                 .collect();
         // The oldest ended ones go first.

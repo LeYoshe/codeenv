@@ -48,7 +48,7 @@ module.exports = async function checkAcpUi(browser, url) {
       const state = { t: 'state', turns: [{ role: 'assistant', parts: [{ type: 'tool', id: 'tool-1', kind: 'shell', name: 'Bash', summary: 'echo test', input: { command: 'echo test' }, output: { text: 'test' } }] }], ready: true, working: false };
       socket.onmessage({ json: state });
       container.querySelector('details.step').open = true;
-      socket.onmessage({ json: { t: 'draft', parts: [{ type: 'text', text: 'More output' }] } });
+      socket.onmessage({ json: { t: 'draft', first: 0, len: 1, changes: [{ i: 0, part: { type: 'text', text: 'More output' } }], reset: true } });
       const stayedOpen = container.querySelector('details.step').open;
       const root = container.querySelector('.chat');
       let bubbled = 0;
@@ -164,6 +164,50 @@ module.exports = async function checkAcpUi(browser, url) {
       receive({ t: 'turns', total: 2, changes: [{ i: 1, turn: turn({ type: 'text', text: 'live reply' }) }] });
       await tick();
       const liveReply = container.textContent.includes('live reply');
+      // A long turn comes with its last steps; the earlier ones come on demand.
+      const shell = (id, extra = {}) => ({ type: 'tool', id, kind: 'shell', name: 'Bash', summary: `echo ${id}`, input: { command: `echo ${id}` }, output: { text: id }, ...extra });
+      receive({ ...state, turns: [{ role: 'assistant', parts: [shell('late-1'), shell('late-2')], omitted: 50 }], agents: {} });
+      await tick();
+      const turnButton = container.querySelector('.turn-earlier');
+      const offered = !!turnButton?.textContent.includes('(50)');
+      socket.sent.length = 0;
+      turnButton.click();
+      const asked = socket.sent.find(message => message.t === 'parts');
+      const askedTurn = asked?.turn === 0 && asked.from === 10 && asked.to === 50 && turnButton.disabled;
+      receive({ t: 'parts', turn: 0, from: 10, parts: Array.from({ length: 40 }, (_, index) => shell(`early-${index}`)) });
+      await tick();
+      const turnGrown = !!container.querySelector('.turn-earlier')?.textContent.includes('(10)')
+        && !!container.querySelector('.steps.group summary')?.textContent.includes('42 steps');
+
+      // The answer being written: only what changed comes, and what did not
+      // change keeps its nodes, open or closed as the person left them.
+      receive({ t: 'draft', first: 0, len: 3, reset: true, changes: [0, 1, 2].map(i => ({ i, part: shell(`run-${i}`) })) });
+      await tick();
+      const liveKey = '.steps.group[data-chat-key="steps:run-0:live"]';
+      const group = container.querySelector(liveKey);
+      const row = group.querySelector('details.step');
+      group.open = false;
+      row.open = true;
+      receive({ t: 'draft', first: 0, len: 4, reset: false, changes: [{ i: 3, part: { type: 'text', text: 'streaming' } }] });
+      await tick();
+      const keptNodes = container.querySelector(liveKey) === group && !group.open && row.open && container.textContent.includes('streaming');
+      receive({ t: 'draft', first: 0, len: 4, reset: false, changes: [{ i: 2, part: shell('run-2', { output: { text: 'changed' } }) }] });
+      await tick();
+      const regrouped = container.querySelector(liveKey);
+      const keptClosed = !regrouped.open && regrouped.querySelector('details.step') === row && row.open;
+
+      receive({ t: 'turns', total: 1, changes: [] });
+      receive({ t: 'draft', first: 45, len: 46, reset: true, changes: [{ i: 45, part: { type: 'text', text: 'latest words' } }] });
+      await tick();
+      const draftButton = container.querySelector('.turn-earlier[data-parts="draft"]');
+      socket.sent.length = 0;
+      draftButton.click();
+      const askedDraft = socket.sent.find(message => message.t === 'parts');
+      const askedForDraft = askedDraft?.turn === null && askedDraft.from === 5 && askedDraft.to === 45;
+      receive({ t: 'parts', turn: null, from: 5, parts: Array.from({ length: 40 }, (_, index) => ({ type: 'text', text: `said ${5 + index}` })) });
+      await tick();
+      const draftGrown = container.textContent.includes('said 44') && !!container.querySelector('.turn-earlier[data-parts="draft"]')?.textContent.includes('(5)');
+
       const helperWrite = { ...write, id: 'helper-write' };
       const helper = { title: 'Inspector', working: true, turns: [], omitted: 2, draft: [helperWrite] };
       receive({ ...state, turns: [], agents: { helper } });
@@ -180,6 +224,7 @@ module.exports = async function checkAcpUi(browser, url) {
       receive({ t: 'agent_range', id: 'helper', from: 0, parts: [{ type: 'text', text: 'first step' }, { type: 'text', text: 'second step' }] });
       await tick();
       const earlier = container.querySelector('.detail-body').textContent.includes('first step');
+
       receive({ ...state, turns: [], agents: { helper } });
       container.querySelector('.agent-earlier').click();
       const loading = !!container.querySelector('.agent-earlier:disabled .spin');
@@ -187,7 +232,7 @@ module.exports = async function checkAcpUi(browser, url) {
       socket.onclose();
       const stopped = !!container.querySelector('.agent-earlier:enabled');
       chat.destroy();
-      return { shift, restoredMiddle, rapidSwitch, keptEnd, separateTargets, keptDetail, loading, stopped, disconnected, sent, cleared, stayedOpen, bubbled, remaining, codeVisible, codeReply, replacementCode, liveReply, lastLine, completed, helperExpanded, earlier };
+      return { offered, askedTurn, turnGrown, keptNodes, keptClosed, askedForDraft, draftGrown, shift, restoredMiddle, rapidSwitch, keptEnd, separateTargets, keptDetail, loading, stopped, disconnected, sent, cleared, stayedOpen, bubbled, remaining, codeVisible, codeReply, replacementCode, liveReply, lastLine, completed, helperExpanded, earlier };
     });
     assert.ok(Math.abs(result.shift) < 1, 'a change above the hidden turn preserves its screen position');
     assert.equal(result.restoredMiddle, 900, 'return to the reading position after a partial reset');
@@ -202,6 +247,13 @@ module.exports = async function checkAcpUi(browser, url) {
     assert.ok(result.completed, 'the completion replaces the expanded preview');
     assert.ok(result.helperExpanded, 'full files open in the helper drawer');
     assert.ok(result.earlier, 'earlier steps survive a streaming update');
+    assert.ok(result.offered, 'a long turn offers its earlier steps');
+    assert.ok(result.askedTurn, 'the earlier steps of a turn are asked for, 40 at a time');
+    assert.ok(result.turnGrown, 'earlier steps join the turn above what it had');
+    assert.ok(result.keptNodes, 'an update of the answer being written keeps the steps that did not change');
+    assert.ok(result.keptClosed, 'a group the person closed stays closed, and its open rows stay open');
+    assert.ok(result.askedForDraft, 'the earlier steps of the answer being written are asked for');
+    assert.ok(result.draftGrown, 'earlier steps join the answer being written');
     assert.equal(result.codeReply.login, 42);
     assert.equal(result.replacementCode, '', 'do not carry a code into another login');
     assert.equal(result.codeVisible, true, 'a login code without a page remains answerable');

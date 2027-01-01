@@ -10,7 +10,7 @@
 //! offers it nothing (no file access, no terminals).
 
 use std::collections::HashMap;
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
@@ -89,6 +89,9 @@ pub struct Session {
     changed: watch::Sender<u64>,
     /// A failed send may have changed state without reaching the log.
     replay: tokio::sync::Notify,
+    /// Whether the state has caught up with the log. Until then it is a part
+    /// of the conversation, which views do not show.
+    loaded: AtomicBool,
 }
 
 impl Acp {
@@ -119,6 +122,7 @@ impl Acp {
             generation: AtomicU64::new(0),
             changed: watch::channel(0).0,
             replay: tokio::sync::Notify::new(),
+            loaded: AtomicBool::new(false),
         });
         sessions.insert(id.into(), session.clone());
         tokio::spawn(follow(self.clone(), session.clone()));
@@ -182,6 +186,18 @@ impl Session {
 
     pub fn generation(&self) -> u64 {
         self.generation.load(Ordering::SeqCst)
+    }
+
+    /// Whether the state has caught up with the log since it was last rebuilt.
+    pub fn loaded(&self) -> bool {
+        self.loaded.load(Ordering::SeqCst)
+    }
+
+    /// The state has caught up with the log: the views can show it.
+    fn caught_up(&self, version: u64) {
+        if !self.loaded.swap(true, Ordering::SeqCst) {
+            let _ = self.changed.send(version);
+        }
     }
 
     pub fn subscribe(&self) -> watch::Receiver<u64> {
@@ -352,6 +368,7 @@ async fn follow(acp: Arc<Acp>, session: Arc<Session>) {
                     let mut state = session.state.lock().unwrap();
                     state.apply(&serde_json::json!({"d": "exit"}), acp.media());
                     let _ = session.changed.send(state.version);
+                    session.caught_up(state.version);
                     return;
                 }
                 tracing::warn!("acp {}: {e:#}", session.id);
@@ -361,6 +378,7 @@ async fn follow(acp: Arc<Acp>, session: Arc<Session>) {
                 offset = 0;
                 let mut state = session.state.lock().unwrap();
                 *state = State::default();
+                session.loaded.store(false, Ordering::SeqCst);
                 session.generation.fetch_add(1, Ordering::SeqCst);
                 let _ = session.changed.send(0);
             }
@@ -380,6 +398,8 @@ async fn read_log(acp: &Acp, session: &Session, offset: &mut u64) -> Result<Flow
     // The conversation owes the agent nothing while the log is still being
     // replayed: what it owed is in the log.
     if *offset >= log.len {
+        let version = session.state.lock().unwrap().version;
+        session.caught_up(version);
         drive(session).await?;
     }
     loop {
@@ -394,7 +414,7 @@ async fn read_log(acp: &Acp, session: &Session, offset: &mut u64) -> Result<Flow
         }
         pending.extend_from_slice(&data);
         let mut ended = false;
-        {
+        let version = {
             let mut state = session.state.lock().unwrap();
             while let Some(end) = pending.iter().position(|byte| *byte == b'\n') {
                 let line: Vec<u8> = pending.drain(..=end).collect();
@@ -410,6 +430,11 @@ async fn read_log(acp: &Acp, session: &Session, offset: &mut u64) -> Result<Flow
                 }
             }
             let _ = session.changed.send(state.version);
+            state.version
+        };
+        // The end of the program is the end of its log.
+        if ended || *offset >= log.len {
+            session.caught_up(version);
         }
         if ended {
             return Ok(Flow::Ended);
@@ -534,6 +559,7 @@ mod tests {
             generation: AtomicU64::new(0),
             changed: watch::channel(0).0,
             replay: tokio::sync::Notify::new(),
+            loaded: AtomicBool::new(false),
         });
         let following = tokio::spawn(follow(acp, session.clone()));
         tokio::time::timeout(Duration::from_secs(3), async {
@@ -576,6 +602,7 @@ mod tests {
             generation: AtomicU64::new(0),
             changed: watch::channel(0).0,
             replay: tokio::sync::Notify::new(),
+            loaded: AtomicBool::new(false),
         };
         let server = tokio::spawn(async move {
             let record = b"{\"d\":\"exit\",\"code\":0}\n";

@@ -269,8 +269,9 @@ async function waitFor(check, child, what) {
   await helper.waitFor();
   await page.locator('.chat-feed', { hasText: 'The helper said it is fine.' }).waitFor();
   await helper.locator('summary').first().click();
-  await helper.locator('.agent').waitFor();
-  assert.match(await helper.locator('.agent').textContent(), /a\.md/, 'the helper shows its read');
+  // Its steps come once it is shown.
+  await helper.locator('.agent:not(.agent-loading)').waitFor();
+  assert.match(await helper.locator('.agent:not(.agent-loading)').textContent(), /a\.md/, 'the helper shows its read');
   assert.match(await helper.textContent(), /a\.md is fine/, 'and its report is the result');
   await page.screenshot({ path: path.join(temporary, 'helper.png') });
 

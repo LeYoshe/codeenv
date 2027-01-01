@@ -126,6 +126,8 @@ agent allows it.
   the agent (`subagent_update`), with its instructions and its report as
   messages between the sessions. The page keeps it under a call in the
   conversation. The call shows the latest 30 steps and the final report.
+  The page gets a helper's steps only while it shows them, in an open call or
+  in the drawer; otherwise it gets its title and whether it works.
   To see earlier steps, open the helper in the drawer and scroll up or
   choose **Load earlier steps**. A helper that
   works in the background is not in the text while it works: it is in the
@@ -153,7 +155,8 @@ agent allows it.
     activity; only a helper that works turns.
 
   Choosing an item shows its detail in the drawer, the conversation staying in
-  view: a helper's steps, or what a command printed, with a **Stop** button
+  view: a helper's steps, or what a command printed (its last 2,000
+  characters, sent only while the detail is open), with a **Stop** button
   when the agent can cancel it (`terminal/cancel`, `session/cancel` for a
   helper). **Back** or Esc returns to the list if you started there. Esc
   closes a detail opened from a bar. You can also close the drawer with
@@ -259,12 +262,20 @@ agent allows it.
   scrollbar stays true, and it is fetched again if the person comes back. The
   end of the conversation is never let go, nor what is near the screen. A turn
   that changes is sent alone; a turn the page does not have is fetched fresh
-  when it is scrolled to. The long texts of a call (the file it wrote, the
+  when it is scrolled to. A turn of many steps (an agent that works alone can
+  make thousands of calls in one) comes with its last 40 steps, and
+  **Load earlier steps** fetches the ones before, 40 at a time. While the agent
+  works, only the steps of its answer that changed are sent and drawn again;
+  the steps that leave the last 40 are no longer updated until the turn ends.
+  The long texts of a call (the file it wrote, the
   output of a command: more than 8,000 characters) are cut when sent, and the
   call says so with a button, **Show everything**, that fetches it whole. The
   content of a step is drawn when it is opened. None of this changes the log
   of the session or what the agent sees. The history of the messages of the
-  box (the arrows) goes as far back as the turns that are loaded.
+  box (the arrows) goes as far back as the turns that are loaded. While
+  codeenv reads the log of a session again (after it starts), or while the
+  agent replays an earlier conversation it takes up, the page says the
+  conversation is loading and gets it once it is whole.
 - **MCP servers** for the sessions of a command, in the configuration:
 
   ```toml

@@ -126,6 +126,8 @@ agent allows it.
   the agent (`subagent_update`), with its instructions and its report as
   messages between the sessions. The page keeps it under a call in the
   conversation. The call shows the latest 30 steps and the final report.
+  The page gets a helper's steps only while it shows them, in an open call or
+  in the drawer; otherwise it gets its title and whether it works.
   To see earlier steps, open the helper in the drawer and scroll up or
   choose **Load earlier steps**. A helper that
   works in the background is not in the text while it works: it is in the
@@ -153,7 +155,8 @@ agent allows it.
     activity; only a helper that works turns.
 
   Choosing an item shows its detail in the drawer, the conversation staying in
-  view: a helper's steps, or what a command printed, with a **Stop** button
+  view: a helper's steps, or what a command printed (its last 2,000
+  characters, sent only while the detail is open), with a **Stop** button
   when the agent can cancel it (`terminal/cancel`, `session/cancel` for a
   helper). **Back** or Esc returns to the list if you started there. Esc
   closes a detail opened from a bar. You can also close the drawer with
@@ -269,7 +272,10 @@ agent allows it.
   call says so with a button, **Show everything**, that fetches it whole. The
   content of a step is drawn when it is opened. None of this changes the log
   of the session or what the agent sees. The history of the messages of the
-  box (the arrows) goes as far back as the turns that are loaded.
+  box (the arrows) goes as far back as the turns that are loaded. While
+  codeenv reads the log of a session again (after it starts), or while the
+  agent replays an earlier conversation it takes up, the page says the
+  conversation is loading and gets it once it is whole.
 - **MCP servers** for the sessions of a command, in the configuration:
 
   ```toml

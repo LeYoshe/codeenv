@@ -35,16 +35,20 @@
 //!                    {"t":"ready","value":bool}  the agent accepts messages
 //!                    {"t":"modes","modes":[{id,name,description}],"mode":id}
 //!                    {"t":"options","options":[{id,name,category,current,choices}]}
-//!                    {"t":"terminals","terminals":[{id,command,running,cancelable,output}]}
+//!                    {"t":"terminals","terminals":[{id,command,running,cancelable,output?}]}
+//!                                                 output: of the commands the page watches
 //!                                                 commands working in the background
-//!                    {"t":"agent","id":…,"turns":[…],"draft":[…],"working":bool}
+//!                    {"t":"agent","id":…,"title","prompt","working","background","cancelable",
+//!                     "turns"?,"draft"?,"omitted"?}   steps: of the helpers the page watches
 //!                                                 a helper agent, by the id of
 //!                                                 the call that started it; it
 //!                                                 has its last steps, and "omitted"
 //!                                                 is how many come before them
 //!                    {"t":"agent_range","id":…,"from":N,"parts":[…]}
 //!                                                 steps of a helper the page asked for
+//!                    {"t":"loading"}   the conversation is read or replayed; a state follows
 //!   client → server  {"t":"range","from":N,"to":N}   turns the page does not have
+//!                    {"t":"watch","agents":[id…],"terminals":[id…]}   what the page shows
 //!                    {"t":"agent_range","id":…,"from":N,"to":N}   earlier steps of a helper
 //!                    {"t":"parts","turn":N|null,"from":N,"to":N}   earlier steps of a turn
 //!                    {"t":"tool","id":…}          a call whose long texts were cut
@@ -65,7 +69,7 @@
 //!
 //! Anyone who can see the terminal can use the view, as with a terminal.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::io::Read;
 use std::path::{Component, Path};
 use std::sync::Arc;
@@ -80,7 +84,7 @@ use tokio::sync::broadcast::error::RecvError;
 
 use super::Session;
 use super::model::{Part, Turn, limited_parts};
-use super::state::{Phase, State};
+use super::state::{Helper, Phase, State};
 use crate::App;
 
 /// Pictures up to this size travel inside the message. A larger file is
@@ -185,6 +189,14 @@ enum Command {
         to: usize,
     },
     Interrupt,
+    /// The helpers and the commands whose content the page shows. The others
+    /// come without it.
+    Watch {
+        #[serde(default)]
+        agents: HashSet<String>,
+        #[serde(default)]
+        terminals: HashSet<String>,
+    },
     /// Commands of the terminal view that have no meaning here.
     #[serde(other)]
     Unsupported,
@@ -193,6 +205,8 @@ enum Command {
 /// What the browser has been told, so only changes are sent.
 #[derive(Default)]
 struct Sent {
+    /// The page has a state. It has none while the conversation is read again.
+    shown: bool,
     generation: u64,
     /// The version of the state when the turns were last sent.
     turns_version: u64,
@@ -212,8 +226,27 @@ struct Sent {
     modes: String,
     options: String,
     terminals: String,
-    /// The revision of each helper agent the browser has.
-    helpers: HashMap<String, u64>,
+    /// Each helper as the browser has it: its revision when it is watched,
+    /// else its header.
+    helpers: HashMap<String, String>,
+    watched_agents: HashSet<String>,
+    watched_terminals: HashSet<String>,
+}
+
+impl Sent {
+    fn terminals(&self, state: &State) -> Vec<Value> {
+        state.background_terminals(|id| self.watched_terminals.contains(id))
+    }
+
+    /// What the browser is told of a helper, and the message that tells it.
+    fn helper(&self, id: &str, helper: &Helper) -> (String, Value) {
+        if self.watched_agents.contains(id) {
+            (format!("rev {}", helper.rev), helper.view())
+        } else {
+            let header = helper.header();
+            (header.to_string(), header)
+        }
+    }
 }
 
 pub async fn serve(
@@ -235,11 +268,14 @@ pub async fn serve(
         return;
     }
     let mut sent = Sent::default();
-    if ws
-        .send(Message::Text(snapshot(&session, &mut sent).into()))
-        .await
-        .is_err()
-    {
+    // While the state is behind the log, it shows a conversation that never
+    // was: the page waits for it to catch up.
+    let first = if whole(&session) {
+        snapshot(&session, &mut sent)
+    } else {
+        json!({"t": "loading"}).to_string()
+    };
+    if ws.send(Message::Text(first.into())).await.is_err() {
         return;
     }
     loop {
@@ -248,6 +284,14 @@ pub async fn serve(
                 Some(Ok(Message::Text(text))) => match serde_json::from_str::<Command>(&text) {
                     Ok(command) => {
                         if !matches!(app.pty.get_visible(&user, &id).await, Ok(Some(_))) { return; }
+                        if let Command::Watch { agents, terminals } = command {
+                            sent.watched_agents = agents;
+                            sent.watched_terminals = terminals;
+                            for text in update(&session, &mut sent) {
+                                if ws.send(Message::Text(text.into())).await.is_err() { return; }
+                            }
+                            continue;
+                        }
                         // A question about the conversation is answered, not run.
                         if let Some(reply) = answer(&session, &command) {
                             if ws.send(Message::Text(reply.into())).await.is_err() { return; }
@@ -276,7 +320,7 @@ pub async fn serve(
             },
             woke = changed.changed() => {
                 if woke.is_err() { return; }
-                for text in changes(&session, &mut sent) {
+                for text in update(&session, &mut sent) {
                     if ws.send(Message::Text(text.into())).await.is_err() { return; }
                 }
                 // Several changes during the pause make one update.
@@ -488,7 +532,12 @@ fn draft_changes(state: &State, sent: &mut Sent) -> Option<String> {
 /// The whole state, for a browser that connects.
 fn snapshot(session: &Session, sent: &mut Sent) -> String {
     session.read(|state| {
+        let watched_agents = std::mem::take(&mut sent.watched_agents);
+        let watched_terminals = std::mem::take(&mut sent.watched_terminals);
         *sent = Sent {
+            shown: true,
+            watched_agents,
+            watched_terminals,
             generation: session.generation(),
             turns_version: state.version,
             draft_first: draft_start(state),
@@ -507,13 +556,17 @@ fn snapshot(session: &Session, sent: &mut Sent) -> String {
             model: state.model.clone(),
             modes: modes_json(state, session.mode_is_fixed()).to_string(),
             options: options_json(state).to_string(),
-            terminals: json!(state.background_terminals()).to_string(),
-            helpers: state
-                .helpers
-                .iter()
-                .map(|(id, helper)| (id.clone(), helper.rev))
-                .collect(),
+            helpers: HashMap::new(),
+            ..Sent::default()
         };
+        let terminals = sent.terminals(state);
+        sent.terminals = json!(terminals).to_string();
+        let mut agents = serde_json::Map::new();
+        for (id, helper) in &state.helpers {
+            let (seen, view) = sent.helper(id, helper);
+            sent.helpers.insert(id.clone(), seen);
+            agents.insert(id.clone(), view);
+        }
         let first = first_shown(state);
         json!({
             "t": "state",
@@ -535,15 +588,33 @@ fn snapshot(session: &Session, sent: &mut Sent) -> String {
             "ready": sent.ready,
             "modes": modes_json(state, session.mode_is_fixed()),
             "options": options_json(state),
-            "terminals": state.background_terminals(),
-            "agents": state
-                .helpers
-                .iter()
-                .map(|(id, helper)| (id.clone(), helper.view()))
-                .collect::<serde_json::Map<_, _>>(),
+            "terminals": terminals,
+            "agents": agents,
         })
         .to_string()
     })
+}
+
+/// Whether the state is the whole conversation: the log is read, and the
+/// agent is not replaying an earlier conversation it takes up.
+fn whole(session: &Session) -> bool {
+    session.loaded() && !session.read(State::replaying)
+}
+
+/// What the browser needs now: nothing while the conversation is not whole,
+/// the whole state once it is, else what changed.
+fn update(session: &Session, sent: &mut Sent) -> Vec<String> {
+    if !whole(session) {
+        if !sent.shown {
+            return Vec::new();
+        }
+        sent.shown = false;
+        return vec![json!({"t": "loading"}).to_string()];
+    }
+    if !sent.shown {
+        return vec![snapshot(session, sent)];
+    }
+    changes(session, sent)
 }
 
 /// The messages that bring a browser up to date, and nothing else.
@@ -604,12 +675,11 @@ fn changes(session: &Session, sent: &mut Sent) -> Vec<String> {
             messages.push(json!({"t": "commands", "commands": commands_json(state)}).to_string());
             sent.commands = commands;
         }
-        let terminals = json!(state.background_terminals()).to_string();
-        if terminals != sent.terminals {
-            messages.push(
-                json!({"t": "terminals", "terminals": state.background_terminals()}).to_string(),
-            );
-            sent.terminals = terminals;
+        let terminals = sent.terminals(state);
+        let text = json!(terminals).to_string();
+        if text != sent.terminals {
+            messages.push(json!({"t": "terminals", "terminals": terminals}).to_string());
+            sent.terminals = text;
         }
         let options = options_json(state).to_string();
         if options != sent.options {
@@ -625,9 +695,9 @@ fn changes(session: &Session, sent: &mut Sent) -> Vec<String> {
             sent.modes = modes;
         }
         for (id, helper) in &state.helpers {
-            if sent.helpers.get(id) != Some(&helper.rev) {
-                sent.helpers.insert(id.clone(), helper.rev);
-                let mut message = helper.view();
+            let (seen, mut message) = sent.helper(id, helper);
+            if sent.helpers.get(id) != Some(&seen) {
+                sent.helpers.insert(id.clone(), seen);
                 message["t"] = json!("agent");
                 message["id"] = json!(id);
                 messages.push(message.to_string());
@@ -646,6 +716,10 @@ fn changes(session: &Session, sent: &mut Sent) -> Vec<String> {
 }
 
 async fn run(app: &Arc<App>, session: &Session, id: &str, command: Command) -> Result<()> {
+    // A half-read conversation would answer with what the agent was told long ago.
+    if !session.loaded() {
+        bail!("The conversation is still loading");
+    }
     match command {
         Command::Send { text, files } => {
             let blocks = blocks(&app.data_dir, id, &text, &files)?;
@@ -670,6 +744,7 @@ async fn run(app: &Arc<App>, session: &Session, id: &str, command: Command) -> R
         Command::Interrupt => session.interrupt().await,
         // Answered before it gets here.
         Command::Range { .. }
+        | Command::Watch { .. }
         | Command::AgentRange { .. }
         | Command::Tool { .. }
         | Command::Parts { .. }
@@ -777,6 +852,7 @@ mod tests {
             generation: std::sync::atomic::AtomicU64::new(0),
             changed: tokio::sync::watch::channel(0).0,
             replay: tokio::sync::Notify::new(),
+            loaded: std::sync::atomic::AtomicBool::new(true),
         };
         let mut sent = Sent::default();
         snapshot(&session, &mut sent);
@@ -788,6 +864,110 @@ mod tests {
                     == json!({"t":"model", "name":"New model"}))
         );
         assert!(changes(&session, &mut sent).is_empty());
+    }
+
+    fn session_of(file: &str) -> Session {
+        let mut state = State::default();
+        if !file.is_empty() {
+            let path = Path::new(env!("CARGO_MANIFEST_DIR"))
+                .join("tests/fixtures")
+                .join(file);
+            let media = crate::acp::model::Media::new(None);
+            for line in std::fs::read_to_string(path).unwrap().lines() {
+                state.apply(&serde_json::from_str::<Value>(line).unwrap(), &media);
+            }
+        }
+        Session {
+            id: "test".into(),
+            cwd: "/".into(),
+            wanted: crate::acp::Wanted::default(),
+            pty: crate::pty::PtyClient::for_test("/unused".into()),
+            state: std::sync::Mutex::new(state),
+            generation: std::sync::atomic::AtomicU64::new(0),
+            changed: tokio::sync::watch::channel(0).0,
+            replay: tokio::sync::Notify::new(),
+            loaded: std::sync::atomic::AtomicBool::new(false),
+        }
+    }
+
+    fn kinds(messages: &[String]) -> Vec<String> {
+        messages
+            .iter()
+            .map(|message| {
+                serde_json::from_str::<Value>(message).unwrap()["t"]
+                    .as_str()
+                    .unwrap()
+                    .into()
+            })
+            .collect()
+    }
+
+    #[test]
+    fn a_conversation_is_shown_once_it_is_read_whole() {
+        let session = session_of("");
+        let loaded = |value: bool| {
+            session
+                .loaded
+                .store(value, std::sync::atomic::Ordering::SeqCst)
+        };
+        let mut sent = Sent::default();
+        // The log is being read: nothing of it is shown.
+        assert!(update(&session, &mut sent).is_empty());
+        session.state.lock().unwrap().model = Some("Model".into());
+        assert!(update(&session, &mut sent).is_empty());
+        loaded(true);
+        assert_eq!(kinds(&update(&session, &mut sent)), ["state"]);
+        assert!(update(&session, &mut sent).is_empty());
+        // It is read again (the server restarted its reading): the page hears it once.
+        loaded(false);
+        assert_eq!(kinds(&update(&session, &mut sent)), ["loading"]);
+        assert!(update(&session, &mut sent).is_empty());
+        loaded(true);
+        assert_eq!(kinds(&update(&session, &mut sent)), ["state"]);
+    }
+
+    #[test]
+    fn helpers_and_commands_come_whole_only_while_the_page_shows_them() {
+        let session = session_of("acp-v2-claude.jsonl");
+        session
+            .loaded
+            .store(true, std::sync::atomic::Ordering::SeqCst);
+        let mut sent = Sent::default();
+        let state: Value = serde_json::from_str(&snapshot(&session, &mut sent)).unwrap();
+        let agents = state["agents"].as_object().unwrap();
+        let (id, helper) = agents.iter().next().unwrap();
+        assert!(helper.get("turns").is_none(), "{helper}");
+        assert!(helper["title"].is_string());
+        let terminal = &state["terminals"][0];
+        assert!(terminal.get("output").is_none(), "{terminal}");
+        // The page opens the helper and the command.
+        sent.watched_agents = HashSet::from([id.clone()]);
+        sent.watched_terminals = HashSet::from([terminal["id"].as_str().unwrap().to_string()]);
+        let messages: Vec<Value> = changes(&session, &mut sent)
+            .iter()
+            .map(|message| serde_json::from_str(message).unwrap())
+            .collect();
+        let opened = messages
+            .iter()
+            .find(|message| message["t"] == "agent")
+            .unwrap();
+        assert_eq!(&opened["id"], id);
+        assert!(opened["turns"].is_array());
+        let listed = messages
+            .iter()
+            .find(|message| message["t"] == "terminals")
+            .unwrap();
+        assert!(
+            listed["terminals"][0]["output"]
+                .as_str()
+                .unwrap()
+                .contains("finished")
+        );
+        assert!(changes(&session, &mut sent).is_empty());
+        // It closes them: they go back to what they are.
+        sent.watched_agents.clear();
+        sent.watched_terminals.clear();
+        assert_eq!(kinds(&changes(&session, &mut sent)), ["terminals", "agent"]);
     }
 
     fn text(words: &str) -> Part {

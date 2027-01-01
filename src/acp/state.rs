@@ -695,6 +695,9 @@ const HELPER_PARTS: usize = 30;
 /// The most steps one request for earlier steps of a helper gets.
 const MAX_HELPER_RANGE: usize = 60;
 
+/// The characters of a helper's prompt that come with its header.
+const HEADER_PROMPT: usize = 200;
+
 impl Helper {
     fn working(&self) -> bool {
         self.running || !self.background_terminals.is_empty() || !self.background_helpers.is_empty()
@@ -708,6 +711,17 @@ impl Helper {
             .clamp(from, self.parts.len())
             .min(from + MAX_HELPER_RANGE);
         (from, super::model::limited_parts(&self.parts[from..to]))
+    }
+
+    /// What the browser needs of a helper it does not show: what it is and
+    /// whether it works. The start of its prompt lets the page tell which call
+    /// started it.
+    pub fn header(&self) -> Value {
+        let prompt: String = self.prompt.chars().take(HEADER_PROMPT).collect();
+        json!({
+            "title": self.title, "prompt": prompt, "working": self.working(),
+            "background": self.background, "cancelable": self.cancelable,
+        })
     }
 
     /// As the browser draws a helper: the prompt, then what it did.
@@ -732,11 +746,11 @@ impl Helper {
         } else {
             (vec![prompt, work], Vec::new())
         };
-        json!({
-            "turns": turns, "draft": draft, "working": self.working(),
-            "omitted": omitted, "title": self.title, "background": self.background,
-            "cancelable": self.cancelable,
-        })
+        let mut view = self.header();
+        view["turns"] = json!(turns);
+        view["draft"] = json!(draft);
+        view["omitted"] = json!(omitted);
+        view
     }
 }
 
@@ -921,6 +935,16 @@ impl State {
                     .is_some_and(|output| output.images.iter().any(|image| image.id == media)),
                 _ => false,
             })
+    }
+
+    /// The agent replays an earlier conversation before it answers the
+    /// request that takes it up: until then the conversation is not whole.
+    pub fn replaying(&self) -> bool {
+        self.phase == Phase::Opening
+            && self
+                .sent
+                .values()
+                .any(|kind| matches!(kind, Sent::ResumeSession))
     }
 
     pub fn working(&self) -> bool {
@@ -3558,7 +3582,11 @@ mod tests {
                 None,
             ),
         ] {
+            // While the history comes, the conversation is not whole.
+            let replaying = replay(file, |state| !state.turns.is_empty());
+            assert!(replaying.replaying(), "{file}");
             let state = replay(file, |_| false);
+            assert!(!state.replaying(), "{file}");
             assert_eq!(state.phase, Phase::Ready, "{file}");
             assert_eq!(state.session_id.as_deref(), Some(session));
             let people: Vec<&Turn> = state
@@ -4775,7 +4803,7 @@ mod tests {
         // The command that ran in the background printed and ended.
         assert!(state.terminals.values().any(|terminal| terminal.exited));
         // It is no longer listed as working, and it stays known as ended.
-        let ended = state.background_terminals();
+        let ended = state.background_terminals(|_| true);
         assert!(!ended.is_empty());
         assert!(
             ended
@@ -4792,9 +4820,9 @@ mod tests {
         // The agent is idle, and the command goes on: that is the state the
         // page lists it in.
         let state = replay("acp-v2-claude.jsonl", |state| {
-            !state.working() && !state.background_terminals().is_empty()
+            !state.working() && !state.background_terminals(|_| true).is_empty()
         });
-        let listed = state.background_terminals();
+        let listed = state.background_terminals(|_| true);
         assert_eq!(listed.len(), 1);
         assert_eq!(listed[0]["command"], "sleep 8 && echo finished");
         assert_eq!(listed[0]["running"], true);
@@ -4815,11 +4843,17 @@ mod tests {
     #[test]
     fn a_command_that_ended_stays_known_with_what_it_printed() {
         let state = replay("acp-v2-claude.jsonl", |_| false);
-        let ended = state.background_terminals();
+        let ended = state.background_terminals(|_| true);
         assert_eq!(ended.len(), 1);
         assert_eq!(ended[0]["command"], "sleep 8 && echo finished");
         assert_eq!(ended[0]["running"], false);
         assert!(ended[0]["output"].as_str().unwrap().contains("finished"));
+        // A page that does not show it does not get its output.
+        assert!(
+            state.background_terminals(|_| false)[0]
+                .get("output")
+                .is_none()
+        );
         // Nothing to stop any more.
         let mut state = state;
         assert!(
@@ -4857,6 +4891,11 @@ mod tests {
         assert_eq!(long["omitted"], 12);
         let kept = long["turns"][1]["parts"].as_array().unwrap();
         assert_eq!(kept.len(), HELPER_PARTS);
+        // A page that does not show it gets what it is, not its steps.
+        let header = helper(HELPER_PARTS + 12).header();
+        assert!(header.get("turns").is_none() && header.get("draft").is_none());
+        assert_eq!(header["prompt"], "Look around");
+        assert_eq!(header["title"], long["title"]);
         assert_eq!(kept[0]["text"], "step 12");
         // What the view leaves out is asked for in pieces, from the one before it.
         let helper = helper(200);

@@ -614,7 +614,8 @@ impl State {
     /// The terminals the agent has listed as working in the background, as the
     /// page shows them: the ones that work (`listed`), then, up to a limit,
     /// the ones that have ended, which the page keeps in a list of their own.
-    pub fn background_terminals(&self) -> Vec<Value> {
+    /// Only the terminals the page shows (`with_output`) come with their output.
+    pub fn background_terminals(&self, with_output: impl Fn(&str) -> bool) -> Vec<Value> {
         const KEPT_FINISHED: usize = 20;
         let mut shown: Vec<Value> =
             self.terminal_history
@@ -624,15 +625,6 @@ impl State {
                     let listed = self.background.iter().any(|entry| {
                         entry["type"] == "terminal" && entry["terminalId"] == id.as_str()
                     });
-                    let text = terminal.text();
-                    let tail: String = text
-                        .chars()
-                        .rev()
-                        .take(2000)
-                        .collect::<Vec<_>>()
-                        .into_iter()
-                        .rev()
-                        .collect();
                     // The call that runs in it, which the page leaves out of the text
                     // while the command is listed.
                     let tool = self
@@ -640,15 +632,27 @@ impl State {
                         .get(id.as_str())
                         .and_then(|tools| tools.first())
                         .cloned();
-                    Some(json!({
+                    let mut entry = json!({
                         "id": id,
                         "tool": tool,
                         "command": terminal.command,
                         "listed": listed,
                         "running": listed && !terminal.exited,
                         "cancelable": terminal.cancelable,
-                        "output": tail,
-                    }))
+                    });
+                    if with_output(id) {
+                        let text = terminal.text();
+                        let tail: String = text
+                            .chars()
+                            .rev()
+                            .take(2000)
+                            .collect::<Vec<_>>()
+                            .into_iter()
+                            .rev()
+                            .collect();
+                        entry["output"] = json!(tail);
+                    }
+                    Some(entry)
                 })
                 .collect();
         // The oldest ended ones go first.

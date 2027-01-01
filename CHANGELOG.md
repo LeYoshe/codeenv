@@ -18,6 +18,13 @@ particular version belongs here.
   minutes: a command's output and a helper's calls are found by index, not by
   going through the whole conversation. A session of 235,000 messages is read
   in 8 seconds instead of 5 minutes, during which its tab kept reloading.
+- A tab no longer shows a conversation while it is being read: after codeenv
+  starts, or while the agent replays an earlier conversation a new session
+  takes up. It says the conversation is loading, then shows it whole; before,
+  it drew it piece by piece, scrolled on its own and hung.
+- A helper's steps and a command's output are sent only while the page shows
+  them (an open call, or the drawer). A session with many helpers no longer
+  sends all their steps at each change.
 - A helper whose agent reports its state as `unknown` (Codex does, for
   helpers it no longer follows) is no longer shown as working, as ACP asks.
 
@@ -26,7 +33,9 @@ particular version belongs here.
 - **Reload open tabs after upgrading.** The `draft` message carries the steps
   that changed (`first`, `len`, `changes`, `reset`), `state` includes
   `draft_first`, a turn may carry `omitted`, and the page asks for earlier
-  steps with `parts`.
+  steps with `parts`. The page says what it shows with `watch`; `agent` and
+  `terminals` carry steps and output only for what it watches. `loading`
+  says the conversation is not whole yet.
 
 ## 0.6.0 - 2026-12-30
 

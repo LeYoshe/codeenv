@@ -431,7 +431,9 @@ async fn questions_helpers_and_a_session_that_ended() {
     chat.until("a ready agent", |chat| chat.ready).await;
 
     // A helper agent: its calls are kept apart from the conversation, and its
-    // report is the result of the call that started it.
+    // report is the result of the call that started it. The page gets its
+    // steps while it shows it.
+    chat.say(json!({"t": "watch", "agents": ["task1"]})).await;
     chat.say(json!({"t": "send", "text": "run helper", "files": []}))
         .await;
     chat.until("the helper's work", |chat| {
@@ -465,6 +467,7 @@ async fn questions_helpers_and_a_session_that_ended() {
     .await;
     assert_eq!(chat.agents["abc123"]["working"], true);
     assert_eq!(chat.agents["abc123"]["title"], "Watch");
+    assert!(chat.agents["abc123"].get("turns").is_none());
 
     // Questions: one at a time, then the whole form goes back.
     chat.say(json!({"t": "send", "text": "ask me", "files": []}))
@@ -500,6 +503,7 @@ async fn questions_helpers_and_a_session_that_ended() {
     drop(server);
     let server = Server::start(&dir, port).await;
     let mut chat = server.chat(&id).await;
+    chat.say(json!({"t": "watch", "agents": ["task1"]})).await;
     chat.until("the conversation again", |chat| {
         chat.ready
             && chat.agents["task1"]["turns"]

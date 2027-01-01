@@ -357,7 +357,8 @@ const json = obj => frame(1, JSON.stringify(obj));
   // The tree is drawn again when the server reports the rename. If that happens
   // during the drag, the dragged row is replaced and the drag ends without a
   // drop: drag again until the file has moved.
-  const acceptMove = dialog => dialog.accept();
+  const dialogs = [];
+  const acceptMove = dialog => { dialogs.push(dialog.message()); dialog.accept(); };
   ui.on('dialog', acceptMove);
   const movedOut = () => [...document.querySelectorAll('.node.file')].some(row =>
     row.dataset.path.endsWith('/child.txt') && !row.dataset.path.endsWith('/renamed/child.txt') || row.dataset.path === 'child.txt');
@@ -367,7 +368,15 @@ const json = obj => frame(1, JSON.stringify(obj));
       await ui.waitForFunction(movedOut, null, { timeout: 5000 });
       break;
     } catch (error) {
-      if (attempt === 4) throw error;
+      if (attempt === 4) {
+        const seen = await ui.evaluate(() => {
+          const root = document.querySelector('#fs-root').getBoundingClientRect();
+          const at = document.elementFromPoint(root.x + root.width / 2, root.y + root.height / 2);
+          return { paths: [...document.querySelectorAll('.node')].map(row => row.dataset.path), root: [root.x, root.y, root.width, root.height], at: at?.outerHTML.slice(0, 200), toasts: [...document.querySelectorAll('.toast')].map(toast => toast.textContent), viewport: [innerWidth, innerHeight] };
+        });
+        console.log('drop diagnostics', JSON.stringify({ ...seen, dialogs }));
+        throw error;
+      }
     }
   }
   ui.off('dialog', acceptMove);

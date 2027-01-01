@@ -76,6 +76,12 @@
     const uploads = []; // attachments of the message being written
     const loaded = new Map(); // turns the page has, by their number in the session
     let total = 0;            // how many turns the session has
+    // A turn of many steps comes with its last ones (its `omitted` says how many
+    // come before), and so does the answer being written: `conversation.draft`
+    // starts at its step `draftFirst`. The earlier ones come on demand.
+    let draftFirst = 0;
+    const askingParts = new Set(); // turns whose earlier steps are being fetched ("draft": the answer being written)
+    const PART_CHUNK = 40;
 
     // ------------------------------------------------------------- DOM
     const feed = element("div", { class: "chat-feed", role: "log", "aria-live": "polite" });
@@ -219,6 +225,8 @@
         ws = null;
         conversation.connected = false;
         askingSteps.clear();
+        askingParts.clear();
+        for (const button of feed.querySelectorAll(".turn-earlier")) button.disabled = false;
         for (const callbacks of pendingTools.values()) for (const show of callbacks) show(null);
         pendingTools.clear();
         renderPanel();
@@ -250,6 +258,9 @@
           resetWindow(message);
           agentEarlier.clear();
           askingSteps.clear();
+          askingParts.clear();
+          draftFirst = message.draft_first || 0;
+          draftEarlier = null;
           Object.assign(conversation, { pending: null, draft: message.draft || [], working: message.working, model: message.model, notice: message.notice, agents: message.agents || {} });
           Object.assign(conversation, { ready: !!message.ready, usage: message.usage || null, commands: message.commands || [], auth: message.auth || null, menu: message.menu || null, modes: message.modes || null, options: message.options || [], terminals: message.terminals || [] });
           renderFeed();
@@ -259,6 +270,9 @@
           applyChanges(message);
           conversation.pending = null;
           conversation.draft = [];
+          draftFirst = 0;
+          draftEarlier = null;
+          askingParts.delete("draft");
           conversation.notice = null;
           renderFeed();
           break;
@@ -310,8 +324,11 @@
           renderFeedSoon();
           break;
         case "draft":
-          conversation.draft = message.parts;
+          applyDraft(message);
           renderFeedSoon();
+          break;
+        case "parts":
+          takeParts(message);
           break;
         case "working":
           conversation.working = message.value;
@@ -852,9 +869,11 @@
       return hasDetail ? lazily(row, () => toolDetail(tool)) : row;
     }
 
-    /** Consecutive tool calls fold into one line once they are done. */
-    function steps(tools, { live }) {
-      if (tools.length === 1 || tools.some((tool) => tool.kind === "plan" || tool.kind === "todo")) return element("div", { class: "steps" }, tools.map(step));
+    /** Consecutive tool calls fold into one line once they are done. With `memo`
+     *  (the answer being written), a call that did not change keeps its row. */
+    function steps(tools, { live, memo = null }) {
+      const row = (tool) => reuse(memo, `step:${tool.id}`, () => JSON.stringify(tool) + agentSignature(tool), () => step(tool));
+      if (tools.length === 1 || tools.some((tool) => tool.kind === "plan" || tool.kind === "todo")) return element("div", { class: "steps" }, tools.map(row));
       const running = tools.some(isRunning);
       const counts = new Map();
       for (const tool of tools) {
@@ -862,9 +881,30 @@
         counts.set(verb, (counts.get(verb) || 0) + 1);
       }
       const summary = [...counts].map(([verb, count]) => `${verb} ×${count}`).join(" · ");
-      return lazily(element("details", { class: "steps group", open: running || live || undefined },
+      // The key keeps the group as the person left it, open or closed, when it
+      // is drawn again; a group of the answer being written is open by default.
+      return lazily(element("details", { "data-chat-key": `steps:${tools[0].id}${live ? ":live" : ""}`, class: "steps group", open: running || live || undefined },
         element("summary", {}, running ? spinner() : svg("check"), element("span", { class: "step-label" }, running ? `${tools.length} steps, working…` : `${tools.length} steps`, element("span", { class: "muted" }, ` ${summary}`)), svg("chev"))),
-        () => element("div", { class: "group-body" }, tools.map(step)));
+        () => element("div", { class: "group-body" }, tools.map(row)));
+    }
+
+    /** What a call is drawn from besides itself: the helper it started. */
+    function agentSignature(tool) {
+      const helper = agentOf(tool);
+      return helper ? JSON.stringify(helper) : "";
+    }
+
+    /** The node `memo` has under `key` if what it is drawn from (`signature`)
+     *  did not change, else a new one. No memo: always a new one. */
+    function reuse(memo, key, signature, build) {
+      if (!memo) return build();
+      memo.used.add(key);
+      const now = signature();
+      const hit = memo.cache.get(key);
+      if (hit?.signature === now) return hit.node;
+      const node = build();
+      memo.cache.set(key, { signature: now, node });
+      return node;
     }
 
     // ------------------------------------------------------- questions
@@ -957,25 +997,40 @@
     }
 
     // ------------------------------------------------------------ feed
-    function partsView(parts, { live }) {
+    // `memo` (the answer being written, which changes many times a second): what
+    // did not change keeps its nodes, so a click or an open detail is not lost.
+    // `offset`: the number of the first of `parts` in its turn.
+    function partsView(parts, { live, memo = null, offset = 0 }) {
       const nodes = [];
       let tools = [];
-      const flush = () => { if (tools.length) nodes.push(steps(tools, { live })); tools = []; };
-      for (const part of parts) {
+      const flush = () => {
+        if (!tools.length) return;
+        const run = tools;
+        tools = [];
+        nodes.push(reuse(memo, `tools:${run[0].id}`, () => JSON.stringify(run) + run.map(agentSignature).join(""), () => steps(run, { live, memo })));
+        // The rows of a group that is kept are kept with it.
+        if (memo) for (const tool of run) memo.used.add(`step:${tool.id}`);
+      };
+      parts.forEach((part, index) => {
         // A helper working in the background is in the list under the
         // conversation, not in the text. Its call comes back here with its
         // report once it is done.
-        if (part.type === "tool" && inBackgroundList(part)) continue;
-        if (part.type === "tool") { tools.push(part); continue; }
+        if (part.type === "tool" && inBackgroundList(part)) return;
+        if (part.type === "tool") { tools.push(part); return; }
         flush();
-        if (part.type === "text") nodes.push(markdown(part.text));
-        else if (part.type === "thinking") nodes.push(element("details", { class: "thinking" }, element("summary", {}, svg("think"), "Thinking", svg("chev")), element("div", { class: "thinking-body" }, markdown(part.text))));
-        else if (part.type === "image") nodes.push(picture(part.image));
-        else if (part.type === "question") nodes.push(questionCard(part));
-        else if (part.type === "event") nodes.push(eventRow(part));
-      }
+        const key = `part:${offset + index}`;
+        nodes.push(reuse(memo, key, () => JSON.stringify(part) + (part.type === "question" ? JSON.stringify(conversation.menu) : ""), () => partView(part, memo ? key : null)));
+      });
       flush();
       return nodes;
+    }
+
+    function partView(part, key) {
+      if (part.type === "text") return markdown(part.text);
+      if (part.type === "thinking") return element("details", { "data-chat-key": key ? `thinking:${key}` : null, class: "thinking" }, element("summary", {}, svg("think"), "Thinking", svg("chev")), element("div", { class: "thinking-body" }, markdown(part.text)));
+      if (part.type === "image") return picture(part.image);
+      if (part.type === "question") return questionCard(part);
+      return eventRow(part);
     }
 
     // A file attached from here is typed into the terminal as its path, and
@@ -1011,14 +1066,48 @@
 
     /** A message the API merged from several (a command, then what the person
      *  wrote) shows as separate things: events apart from the words. */
-    function turnViews(turn, options) {
+    function turnViews(turn, options = {}) {
       const runs = [];
       for (const part of turn.parts) {
         const event = part.type === "event";
         if (!runs.length || runs.at(-1).event !== event) runs.push({ event, parts: [] });
         runs.at(-1).parts.push(part);
       }
-      return runs.map((run) => turnView({ ...turn, parts: run.parts }, options));
+      const views = runs.map((run) => turnView({ ...turn, parts: run.parts }, options));
+      if (turn.omitted > 0 && options.earlier != null && views.length) views[0].querySelector(".turn-body").prepend(earlierButton(options.earlier, turn.omitted));
+      return views;
+    }
+
+    /** The way to the steps of a turn that come before the ones the page has. */
+    function earlierButton(key, count) {
+      return element("button", { type: "button", class: "show-all turn-earlier", "data-parts": String(key), disabled: askingParts.has(key) || undefined, onclick: () => loadEarlierParts(key) },
+        element("span", { class: "earlier-label" }, `Load earlier steps (${count})`),
+        element("span", { class: "earlier-loading" }, spinner(), "Loading earlier steps…"));
+    }
+
+    // The answer being written is drawn in a node of its own, kept from one
+    // update to the next with the steps that did not change.
+    const draftMemo = { cache: new Map(), used: new Set() };
+    const draftBody = element("div", { class: "turn-body" });
+    const draftTurn = element("div", { class: "turn assistant" }, draftBody);
+    let draftEarlier = null;
+    let draftNodes = [];
+    function draftViews() {
+      const parts = conversation.draft;
+      // A command or a compaction in the answer: drawn as a turn is (rare).
+      if (parts.some((part) => part.type === "event")) return turnViews({ role: "assistant", parts, omitted: draftFirst }, { live: true, earlier: "draft" });
+      draftMemo.used.clear();
+      const nodes = partsView(parts, { live: true, memo: draftMemo, offset: draftFirst });
+      for (const key of draftMemo.cache.keys()) if (!draftMemo.used.has(key)) draftMemo.cache.delete(key);
+      if (draftFirst > 0) {
+        if (draftEarlier?.dataset.count !== String(draftFirst)) {
+          draftEarlier = earlierButton("draft", draftFirst);
+          draftEarlier.dataset.count = String(draftFirst);
+        }
+        nodes.unshift(draftEarlier);
+      }
+      reconcile(draftBody, nodes);
+      return [draftTurn];
     }
 
     // Streaming updates rebuild the feed. Keep interactive state by identity,
@@ -1054,7 +1143,7 @@
         + (hasAgent ? JSON.stringify(conversation.agents) : "") + (hasQuestion ? JSON.stringify(conversation.menu) : "");
       const hit = turnCache.get(index);
       if (hit?.signature === signature) return hit.nodes;
-      const nodes = turnViews(turn);
+      const nodes = turnViews(turn, { earlier: index });
       for (const node of nodes) node.dataset.turn = String(index);
       turnCache.set(index, { signature, nodes });
       return nodes;
@@ -1119,6 +1208,59 @@
         const index = message.from + offset;
         if (!loaded.has(index)) { loaded.set(index, turn); seenAt.set(index, Date.now()); }
       });
+    }
+
+    /** The steps of the answer being written that changed or came. The steps
+     *  before `first` are no longer sent: they go once the person is back at the
+     *  end; until then what they may be reading stays. */
+    function applyDraft(message) {
+      let parts = conversation.draft.slice();
+      if (message.reset || message.first > draftFirst + parts.length) {
+        parts = [];
+        draftFirst = message.first;
+        askingParts.delete("draft");
+      } else if (message.first > draftFirst && following) {
+        parts = parts.slice(message.first - draftFirst);
+        draftFirst = message.first;
+      }
+      parts.length = Math.max(0, message.len - draftFirst);
+      for (const { i, part } of message.changes) if (i >= draftFirst) parts[i - draftFirst] = part;
+      conversation.draft = parts;
+    }
+
+    /** Asks for the steps before the ones the page has, of a turn or of the
+     *  answer being written ("draft"). */
+    function loadEarlierParts(key) {
+      const start = key === "draft" ? draftFirst : loaded.get(key)?.omitted || 0;
+      if (start <= 0 || askingParts.has(key)) return;
+      if (!send({ t: "parts", turn: key === "draft" ? null : key, from: Math.max(0, start - PART_CHUNK), to: start })) return;
+      askingParts.add(key);
+      for (const button of feed.querySelectorAll(`.turn-earlier[data-parts="${key}"]`)) button.disabled = true;
+    }
+
+    /** Earlier steps that join the ones the page has, with nothing missing between. */
+    function takeParts(message) {
+      const key = message.turn ?? "draft";
+      askingParts.delete(key);
+      const joins = (start) => start > 0 && message.from <= start && message.from + message.parts.length >= start;
+      const turn = key === "draft" ? null : loaded.get(key);
+      const start = key === "draft" ? draftFirst : turn?.omitted || 0;
+      // What was read stays where it is: the steps come above it.
+      const last = () => (key === "draft" ? draftNodes : turnCache.get(key)?.nodes)?.at(-1);
+      const before = following ? null : last()?.getBoundingClientRect().bottom;
+      if (joins(start)) {
+        const earlier = message.parts.slice(0, start - message.from);
+        if (key === "draft") { conversation.draft = earlier.concat(conversation.draft); draftFirst = message.from; }
+        else loaded.set(key, { ...turn, parts: earlier.concat(turn.parts), omitted: message.from });
+      } else if (key === "draft") {
+        draftEarlier = null;
+      } else if (turn) {
+        // The turn changed meanwhile: draw it again, with its button back.
+        turnCache.delete(key);
+      }
+      renderFeed();
+      const after = before == null ? null : last()?.getBoundingClientRect().bottom;
+      if (after != null) feed.scrollTop += after - before;
     }
 
     const averageHeight = () => {
@@ -1241,6 +1383,8 @@
       // turn on screen stays where it was.
       const anchor = nearBottom ? null : anchorTurn();
       const anchorTop = anchor?.getBoundingClientRect().top;
+      // Before the answer being written is drawn: it is drawn in place.
+      const restore = preserveControls(feed);
       const nodes = [];
       const wanted = new Set();
       let next = 0;
@@ -1252,7 +1396,8 @@
       if (next < total) { const gap = gapNode(next, total); wanted.add(gap); nodes.push(gap); }
       for (const [key, node] of gaps) if (!wanted.has(node)) gaps.delete(key);
       if (conversation.pending) nodes.push(...cachedTurnViews(conversation.pending, total));
-      if (conversation.draft.length) nodes.push(...turnViews({ role: "assistant", parts: conversation.draft }, { live: true }));
+      draftNodes = conversation.draft.length ? draftViews() : [];
+      nodes.push(...draftNodes);
       if (!nodes.length) {
         // An agent that does not start says why here, where it is seen.
         if (conversation.notice) nodes.push(element("div", { class: "chat-empty error" }, svg("warn"), element("p", { class: "chat-empty-notice" }, conversation.notice)));
@@ -1260,7 +1405,6 @@
         else nodes.push(element("div", { class: "chat-empty" }, svg("chat"), element("p", {}, "Write a message to start.")));
 
       }
-      const restore = preserveControls(feed);
       reconcile(feed, nodes);
       restore();
       if (nearBottom) feed.scrollTop = feed.scrollHeight;
@@ -1369,7 +1513,7 @@
 
     function pendingQuestion() {
       const last = conversation.draft.length ? conversation.draft : (conversation.pending ?? loaded.get(total - 1))?.parts || [];
-      for (let index = last.length - 1; index >= 0; index--) if (last[index].type === "question" && last[index].answer == null) return last[index];
+      for (let index = last.length - 1; index >= 0; index--) if (last[index]?.type === "question" && last[index].answer == null) return last[index];
       return null;
     }
 

@@ -4,6 +4,24 @@ What changed in each version, and what to do when upgrading. The documents in
 `docs/` describe the current version only; anything that depends on a
 particular version belongs here.
 
+## Unreleased
+
+### Fixed
+
+- A turn of hundreds of steps, as an agent that works alone makes, no longer
+  slows the browser down. A turn comes with its last 40 steps, and
+  **Load earlier steps** fetches the ones before, 40 at a time. While the agent
+  works, only the steps that changed are sent and drawn again, and the steps
+  that leave the last 40 are no longer updated. A group of steps or a step you
+  opened or closed stays that way while the agent writes.
+
+### Changed
+
+- **Reload open tabs after upgrading.** The `draft` message carries the steps
+  that changed (`first`, `len`, `changes`, `reset`), `state` includes
+  `draft_first`, a turn may carry `omitted`, and the page asks for earlier
+  steps with `parts`.
+
 ## 0.6.0 - 2026-12-30
 
 ### Added

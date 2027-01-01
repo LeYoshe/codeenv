@@ -1,17 +1,30 @@
 //! One browser's view of an ACP session.
 //!
 //! Messages exchanged with the browser:
-//!   server → client  {"t":"state", turns, first, total, draft, working, model, notice, menu, …}
+//!   server → client  {"t":"state", turns, first, total, draft, draft_first, working, model, notice, menu, …}
 //!                                                 `turns` are the last ones only: the
 //!                                                 first of them is number `first` of
-//!                                                 `total`
+//!                                                 `total`. A turn of many steps has
+//!                                                 its last ones, and "omitted" is how
+//!                                                 many come before them; so has the
+//!                                                 answer being written, from step
+//!                                                 `draft_first`
 //!                    {"t":"turns","total":N,"changes":[{"i":N,"turn":{…}}]}
 //!                                                 the turns that changed, or came
 //!                                                 new
 //!                    {"t":"range","from":N,"turns":[…],"total":N}
 //!                                                 the turns asked for with `range`
 //!                    {"t":"tool","id":…,"tool":{…}|null}     a call, whole, asked for with `tool`
-//!                    {"t":"draft","parts":[…]}   the answer being written
+//!                    {"t":"draft","first":N,"len":N,"changes":[{"i":N,"part":{…}}],"reset":bool}
+//!                                                 the steps of the answer being
+//!                                                 written that changed or came,
+//!                                                 from step `first` (the ones before
+//!                                                 it are no longer followed); `reset`:
+//!                                                 the page had none of it
+//!                    {"t":"parts","turn":N|null,"from":N,"parts":[…]}
+//!                                                 steps of a turn asked for with
+//!                                                 `parts`; `turn` null is the answer
+//!                                                 being written
 //!                    {"t":"working","value":bool}
 //!                    {"t":"notice","text":…|null}
 //!                    {"t":"menu","menu":{…}|null}  a permission to give
@@ -33,6 +46,7 @@
 //!                                                 steps of a helper the page asked for
 //!   client → server  {"t":"range","from":N,"to":N}   turns the page does not have
 //!                    {"t":"agent_range","id":…,"from":N,"to":N}   earlier steps of a helper
+//!                    {"t":"parts","turn":N|null,"from":N,"to":N}   earlier steps of a turn
 //!                    {"t":"tool","id":…}          a call whose long texts were cut
 //!                    {"t":"send","text":…,"files":[path…]}
 //!                    {"t":"choose","index":N}   pick an option (tick it, when several)
@@ -65,7 +79,7 @@ use serde_json::{Value, json};
 use tokio::sync::broadcast::error::RecvError;
 
 use super::Session;
-use super::model::{Turn, limited_parts};
+use super::model::{Part, Turn, limited_parts};
 use super::state::{Phase, State};
 use crate::App;
 
@@ -80,6 +94,14 @@ const WINDOW: usize = 40;
 
 /// The most turns one request for a range gets.
 const MAX_RANGE: usize = 60;
+
+/// A turn is sent with its last steps only. An agent that works alone can make
+/// a turn of thousands of calls, and the answer being written goes again at
+/// each change: the page asks for the earlier steps when the person wants them.
+const PARTS: usize = 40;
+
+/// The most steps one request for the earlier steps of a turn gets.
+const MAX_PARTS_RANGE: usize = 60;
 
 /// Views are updated at most this often, however fast the agent writes.
 const PACE: Duration = Duration::from_millis(80);
@@ -155,6 +177,13 @@ enum Command {
     Tool {
         id: String,
     },
+    /// Steps of a turn that the page does not have, from the first to before
+    /// the last. No turn: the answer being written.
+    Parts {
+        turn: Option<usize>,
+        from: usize,
+        to: usize,
+    },
     Interrupt,
     /// Commands of the terminal view that have no meaning here.
     #[serde(other)]
@@ -167,7 +196,10 @@ struct Sent {
     generation: u64,
     /// The version of the state when the turns were last sent.
     turns_version: u64,
-    draft: String,
+    /// The first step of the answer being written that the page follows, and
+    /// each step from there as it was sent.
+    draft_first: usize,
+    draft: Vec<String>,
     working: bool,
     ready: bool,
     notice: Option<String>,
@@ -344,6 +376,9 @@ fn answer(session: &Session, command: &Command) -> Option<String> {
             Some(session.read(|state| agent_range_json(state, id, *from, *to).to_string()))
         }
         Command::Tool { id } => Some(session.read(|state| tool_json(state, id).to_string())),
+        Command::Parts { turn, from, to } => {
+            Some(session.read(|state| parts_json(state, *turn, *from, *to).to_string()))
+        }
         _ => None,
     }
 }
@@ -355,8 +390,31 @@ pub(super) fn range_json(state: &State, from: usize, to: usize) -> Value {
     let to = to.clamp(from, total).min(from + MAX_RANGE);
     json!({
         "t": "range", "from": from, "total": total,
-        "turns": state.turns[from..to].iter().map(Turn::limited).collect::<Vec<_>>(),
+        "turns": state.turns[from..to].iter().map(turn_json).collect::<Vec<_>>(),
     })
+}
+
+/// A turn as the page gets it: its last steps, their long texts cut (see
+/// [`Turn::limited`]), and how many steps come before them.
+fn turn_json(turn: &Turn) -> Value {
+    let omitted = turn.parts.len().saturating_sub(PARTS);
+    let mut value = json!({"role": turn.role, "parts": limited_parts(&turn.parts[omitted..])});
+    if omitted > 0 {
+        value["omitted"] = json!(omitted);
+    }
+    value
+}
+
+/// The steps of a turn from `from` to before `to`, at most [`MAX_PARTS_RANGE`]
+/// of them. No turn: the answer being written.
+pub(super) fn parts_json(state: &State, turn: Option<usize>, from: usize, to: usize) -> Value {
+    let parts: &[Part] = match turn {
+        Some(index) => state.turns.get(index).map_or(&[], |turn| &turn.parts),
+        None => &state.draft,
+    };
+    let from = from.min(parts.len());
+    let to = to.clamp(from, parts.len()).min(from + MAX_PARTS_RANGE);
+    json!({"t": "parts", "turn": turn, "from": from, "parts": limited_parts(&parts[from..to])})
 }
 
 /// The steps of a helper from `from`, as [`range_json`] does for the turns.
@@ -377,9 +435,54 @@ pub(super) fn first_shown(state: &State) -> usize {
     state.turns.len().saturating_sub(WINDOW)
 }
 
-/// The answer being written, as the page gets it.
-fn draft_json(state: &State) -> Value {
-    json!(limited_parts(&state.draft))
+/// The first step of the answer being written that a page that has none of it gets.
+fn draft_start(state: &State) -> usize {
+    state.draft.len().saturating_sub(PARTS)
+}
+
+fn part_string(part: &Part) -> String {
+    serde_json::to_string(&part.limited()).unwrap_or_default()
+}
+
+/// The steps of the answer being written that the page does not have as they
+/// are. The steps that leave the last [`PARTS`] are no longer followed: the
+/// page keeps them as they were, or lets them go.
+fn draft_changes(state: &State, sent: &mut Sent) -> Option<String> {
+    let len = state.draft.len();
+    let known = sent.draft_first + sent.draft.len();
+    let reset = sent.draft.is_empty() || len < sent.draft_first;
+    if reset && len == 0 {
+        // Nothing was written, or the page was told it is over.
+        return (!sent.draft.is_empty() || known > 0).then(|| {
+            sent.draft.clear();
+            sent.draft_first = 0;
+            json!({"t": "draft", "first": 0, "len": 0, "changes": [], "reset": true}).to_string()
+        });
+    }
+    let first = if reset {
+        draft_start(state)
+    } else {
+        sent.draft_first.max(draft_start(state))
+    };
+    let mut changes = Vec::new();
+    let mut now = Vec::with_capacity(len - first);
+    for (index, part) in state.draft.iter().enumerate().skip(first) {
+        let text = part_string(part);
+        let before = (!reset && index < known).then(|| &sent.draft[index - sent.draft_first]);
+        if before != Some(&text) {
+            changes.push(json!({"i": index, "part": part.limited()}));
+        }
+        now.push(text);
+    }
+    if !reset && first == sent.draft_first && len == known && changes.is_empty() {
+        return None;
+    }
+    sent.draft_first = first;
+    sent.draft = now;
+    Some(
+        json!({"t": "draft", "first": first, "len": len, "changes": changes, "reset": reset})
+            .to_string(),
+    )
 }
 
 /// The whole state, for a browser that connects.
@@ -388,7 +491,11 @@ fn snapshot(session: &Session, sent: &mut Sent) -> String {
         *sent = Sent {
             generation: session.generation(),
             turns_version: state.version,
-            draft: draft_json(state).to_string(),
+            draft_first: draft_start(state),
+            draft: state.draft[draft_start(state)..]
+                .iter()
+                .map(part_string)
+                .collect(),
             working: state.working(),
             ready: state.phase == Phase::Ready,
             notice: state.notice.clone(),
@@ -412,10 +519,11 @@ fn snapshot(session: &Session, sent: &mut Sent) -> String {
             "t": "state",
             "agent": "claude",
             "acp": true,
-            "turns": state.turns[first..].iter().map(Turn::limited).collect::<Vec<_>>(),
+            "turns": state.turns[first..].iter().map(turn_json).collect::<Vec<_>>(),
             "first": first,
             "total": state.turns.len(),
-            "draft": draft_json(state),
+            "draft": limited_parts(&state.draft[draft_start(state)..]),
+            "draft_first": draft_start(state),
             "working": sent.working,
             "model": state.model,
             "notice": state.notice,
@@ -451,19 +559,18 @@ fn changes(session: &Session, sent: &mut Sent) -> Vec<String> {
         if !changed.is_empty() {
             sent.turns_version = state.version;
             // The browser empties its draft when it receives the turns.
-            sent.draft = "[]".into();
+            sent.draft.clear();
+            sent.draft_first = 0;
             let changes: Vec<Value> = changed
                 .iter()
-                .map(|index| json!({"i": index, "turn": state.turns[*index].limited()}))
+                .map(|index| json!({"i": index, "turn": turn_json(&state.turns[*index])}))
                 .collect();
             messages.push(
                 json!({"t": "turns", "total": state.turns.len(), "changes": changes}).to_string(),
             );
         }
-        let draft = draft_json(state).to_string();
-        if draft != sent.draft {
-            messages.push(json!({"t": "draft", "parts": draft_json(state)}).to_string());
-            sent.draft = draft;
+        if let Some(message) = draft_changes(state, sent) {
+            messages.push(message);
         }
         if state.working() != sent.working {
             sent.working = state.working();
@@ -565,6 +672,7 @@ async fn run(app: &Arc<App>, session: &Session, id: &str, command: Command) -> R
         Command::Range { .. }
         | Command::AgentRange { .. }
         | Command::Tool { .. }
+        | Command::Parts { .. }
         | Command::Unsupported => Ok(()),
     }
 }
@@ -680,5 +788,109 @@ mod tests {
                     == json!({"t":"model", "name":"New model"}))
         );
         assert!(changes(&session, &mut sent).is_empty());
+    }
+
+    fn text(words: &str) -> Part {
+        Part::Text { text: words.into() }
+    }
+
+    fn draft_message(state: &State, sent: &mut Sent) -> Option<Value> {
+        draft_changes(state, sent).map(|message| serde_json::from_str(&message).unwrap())
+    }
+
+    #[test]
+    fn the_answer_being_written_is_sent_by_its_changes() {
+        let mut state = State::default();
+        let mut sent = Sent::default();
+        assert_eq!(draft_message(&state, &mut sent), None);
+        state.draft = vec![text("a"), text("b"), text("c")];
+        let message = draft_message(&state, &mut sent).unwrap();
+        assert_eq!(
+            (
+                message["reset"].clone(),
+                message["first"].clone(),
+                message["len"].clone()
+            ),
+            (json!(true), json!(0), json!(3))
+        );
+        assert_eq!(message["changes"].as_array().unwrap().len(), 3);
+        // Only the step that changed goes again.
+        state.draft[2] = text("c, more");
+        let message = draft_message(&state, &mut sent).unwrap();
+        assert_eq!(message["reset"], false);
+        assert_eq!(
+            message["changes"],
+            json!([{"i": 2, "part": {"type": "text", "text": "c, more"}}])
+        );
+        assert_eq!(draft_message(&state, &mut sent), None);
+        // Many steps later the page follows the last ones only.
+        state
+            .draft
+            .extend((0..60).map(|index| text(&index.to_string())));
+        let message = draft_message(&state, &mut sent).unwrap();
+        assert_eq!(
+            (message["first"].clone(), message["len"].clone()),
+            (json!(23), json!(63))
+        );
+        assert!(
+            message["changes"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .all(|change| change["i"].as_u64().unwrap() >= 23)
+        );
+        assert_eq!(sent.draft.len(), PARTS);
+        // After the turns, which empty the page's draft, it comes whole again.
+        sent.draft.clear();
+        sent.draft_first = 0;
+        let message = draft_message(&state, &mut sent).unwrap();
+        assert_eq!(
+            (message["reset"].clone(), message["first"].clone()),
+            (json!(true), json!(23))
+        );
+        assert_eq!(message["changes"].as_array().unwrap().len(), PARTS);
+        // An answer that ends without the turns says so once.
+        state.draft.clear();
+        assert_eq!(draft_message(&state, &mut sent).unwrap()["len"], 0);
+        assert_eq!(draft_message(&state, &mut sent), None);
+    }
+
+    #[test]
+    fn a_long_turn_comes_with_its_last_steps_and_the_others_on_demand() {
+        let mut state = State::default();
+        let parts: Vec<Part> = (0..100).map(|index| text(&index.to_string())).collect();
+        state.turns.push(Turn {
+            role: super::super::model::Role::Assistant,
+            parts: parts.clone(),
+        });
+        let turn = turn_json(&state.turns[0]);
+        assert_eq!(turn["omitted"], 60);
+        assert_eq!(turn["parts"].as_array().unwrap().len(), PARTS);
+        assert_eq!(turn["parts"][0]["text"], "60");
+        let short = turn_json(&Turn {
+            role: super::super::model::Role::User,
+            parts: vec![text("hi")],
+        });
+        assert!(short.get("omitted").is_none());
+        let earlier = parts_json(&state, Some(0), 0, 60);
+        assert_eq!(
+            (earlier["turn"].clone(), earlier["from"].clone()),
+            (json!(0), json!(0))
+        );
+        assert_eq!(earlier["parts"].as_array().unwrap().len(), MAX_PARTS_RANGE);
+        assert_eq!(
+            parts_json(&state, Some(0), 20, 500)["parts"]
+                .as_array()
+                .unwrap()
+                .len(),
+            60
+        );
+        assert_eq!(parts_json(&state, Some(9), 0, 10)["parts"], json!([]));
+        state.draft = parts;
+        let draft = parts_json(&state, None, 50, 52);
+        assert_eq!(
+            (draft["turn"].clone(), draft["parts"][1]["text"].clone()),
+            (Value::Null, json!("51"))
+        );
     }
 }

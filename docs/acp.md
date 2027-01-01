@@ -259,7 +259,12 @@ agent allows it.
   scrollbar stays true, and it is fetched again if the person comes back. The
   end of the conversation is never let go, nor what is near the screen. A turn
   that changes is sent alone; a turn the page does not have is fetched fresh
-  when it is scrolled to. The long texts of a call (the file it wrote, the
+  when it is scrolled to. A turn of many steps (an agent that works alone can
+  make thousands of calls in one) comes with its last 40 steps, and
+  **Load earlier steps** fetches the ones before, 40 at a time. While the agent
+  works, only the steps of its answer that changed are sent and drawn again;
+  the steps that leave the last 40 are no longer updated until the turn ends.
+  The long texts of a call (the file it wrote, the
   output of a command: more than 8,000 characters) are cut when sent, and the
   call says so with a button, **Show everything**, that fetches it whole. The
   content of a step is drawn when it is opened. None of this changes the log

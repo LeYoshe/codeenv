@@ -120,6 +120,7 @@ impl Server {
             mux,
             turns: Vec::new(),
             draft: Vec::new(),
+            draft_first: 0,
             menu: Value::Null,
             modes: Value::Null,
             ready: false,
@@ -137,6 +138,8 @@ struct Chat {
     mux: Mux,
     turns: Vec<Value>,
     draft: Vec<Value>,
+    /// The step of the answer being written that `draft` starts with.
+    draft_first: usize,
     menu: Value,
     modes: Value,
     ready: bool,
@@ -154,6 +157,7 @@ impl Chat {
             Some("state") => {
                 self.turns = array(&message["turns"]);
                 self.draft = array(&message["draft"]);
+                self.draft_first = message["draft_first"].as_u64().unwrap_or(0) as usize;
                 self.menu = message["menu"].clone();
                 self.modes = message["modes"].clone();
                 self.ready = message["ready"] == true;
@@ -177,7 +181,25 @@ impl Chat {
                 }
                 self.draft.clear();
             }
-            Some("draft") => self.draft = array(&message["parts"]),
+            // The steps that changed or came, from `first`.
+            Some("draft") => {
+                let first = message["first"].as_u64().unwrap() as usize;
+                if message["reset"] == true {
+                    self.draft.clear();
+                    self.draft_first = first;
+                } else if first > self.draft_first {
+                    self.draft
+                        .drain(..(first - self.draft_first).min(self.draft.len()));
+                    self.draft_first = first;
+                }
+                let len = message["len"].as_u64().unwrap() as usize;
+                self.draft
+                    .resize(len.saturating_sub(self.draft_first), Value::Null);
+                for change in array(&message["changes"]) {
+                    let index = change["i"].as_u64().unwrap() as usize;
+                    self.draft[index - self.draft_first] = change["part"].clone();
+                }
+            }
             Some("menu") => self.menu = message["menu"].clone(),
             Some("modes") => self.modes = message["modes"].clone(),
             Some("ready") => self.ready = message["value"] == true,

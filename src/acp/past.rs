@@ -265,12 +265,19 @@ mod tests {
 
     #[tokio::test]
     async fn listing_uses_the_configured_shell_and_session_environment() {
-        use std::os::unix::fs::PermissionsExt;
         let dir = std::env::temp_dir().join(format!("ce-past-shell-{}", rand::random::<u64>()));
         std::fs::create_dir(&dir).unwrap();
+        std::fs::write(dir.join("shell.txt"), "#!/bin/sh\nprintf '%s\n' \"$1\" \"$2\" > shell-args\nexport LISTING_SHELL=1\nexec /bin/sh \"$@\"\n").unwrap();
+        // A child process makes the script: while this process holds a file
+        // open for writing, the processes other tests start inherit it until
+        // they exec, and running the file fails with "Text file busy".
+        let made = std::process::Command::new("/bin/sh")
+            .args(["-c", "cp shell.txt shell && chmod 700 shell"])
+            .current_dir(&dir)
+            .status()
+            .unwrap();
+        assert!(made.success());
         let shell = dir.join("shell");
-        std::fs::write(&shell, "#!/bin/sh\nprintf '%s\n' \"$1\" \"$2\" > shell-args\nexport LISTING_SHELL=1\nexec /bin/sh \"$@\"\n").unwrap();
-        std::fs::set_permissions(&shell, std::fs::Permissions::from_mode(0o700)).unwrap();
         let command = r#"test "$LISTING_SHELL:$CODEENV:$CODEENV_USER" = '1:1:reader@example.com' || exit 1
             read request
             printf '%s\n' '{"id":1,"result":{"protocolVersion":2,"capabilities":{}}}'"#;
@@ -282,10 +289,10 @@ mod tests {
             "1",
         )
         .await;
-        let args = std::fs::read_to_string(dir.join("shell-args")).unwrap();
+        let args = std::fs::read_to_string(dir.join("shell-args"));
         let _ = std::fs::remove_dir_all(dir);
         assert_eq!(result.unwrap(), Vec::new());
-        assert_eq!(args, "-l\n-i\n");
+        assert_eq!(args.unwrap(), "-l\n-i\n");
     }
 
     #[test]

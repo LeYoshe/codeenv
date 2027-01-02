@@ -4,6 +4,15 @@ What changed in each version, and what to do when upgrading. The documents in
 `docs/` describe the current version only; anything that depends on a
 particular version belongs here.
 
+## Unreleased
+
+### Fixed
+
+- In the explorer, a click or a drag could get lost just after a rename or a
+  move: when the server reported the change the tree already showed, the tree
+  was drawn again and its rows replaced. A folder reported changed that lists
+  the same entries no longer redraws the tree.
+
 ## 0.7.0 - 2027-01-01
 
 ### Fixed

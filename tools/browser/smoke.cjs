@@ -354,21 +354,8 @@ const json = obj => frame(1, JSON.stringify(obj));
   await ui.locator('.node.file .name', { hasText: /^child.txt$/ }).waitFor();
   console.log('PASS renaming an expanded directory keeps its contents visible');
 
-  // The page's drag events are sent here rather than through the browser's own
-  // drag: on CI, Chromium's drag under Playwright sometimes stops after
-  // `dragstart`, with no `dragenter`, `drop` or `dragend`.
   ui.once('dialog', dialog => dialog.accept());
-  await ui.evaluate(() => {
-    const row = [...document.querySelectorAll('.node.file')].find(node => node.dataset.path.endsWith('/renamed/child.txt'));
-    const rootLine = document.querySelector('#fs-root');
-    const data = new DataTransfer();
-    const send = (target, type) => target.dispatchEvent(new DragEvent(type, { bubbles: true, cancelable: true, dataTransfer: data }));
-    send(row, 'dragstart');
-    send(rootLine, 'dragenter');
-    send(rootLine, 'dragover');
-    send(rootLine, 'drop');
-    send(row, 'dragend');
-  });
+  await ui.locator('.node.file', { hasText: 'child.txt' }).dragTo(ui.locator('#fs-root'));
   await ui.waitForFunction(() => [...document.querySelectorAll('.node.file')].some(row =>
     row.dataset.path.endsWith('/child.txt') && !row.dataset.path.endsWith('/renamed/child.txt') || row.dataset.path === 'child.txt'));
   assert.equal(await fs.readFile(path.join(files, 'child.txt'), 'utf8'), 'child\n');

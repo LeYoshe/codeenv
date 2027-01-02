@@ -1973,6 +1973,11 @@
       const listing = await api("GET", `/api/fs?path=${encodeURIComponent(path)}`);
       const entry = state.listings.get(path);
       if (!entry) return;
+      // Rebuilding the rows for nothing would also end a click or a drag that
+      // started on one of them.
+      const same = !entry.error && entry.truncated === listing.truncated &&
+        JSON.stringify(entry.entries) === JSON.stringify(listing.entries);
+      if (same) return;
       entry.entries = listing.entries;
       entry.truncated = listing.truncated;
       entry.error = null;
